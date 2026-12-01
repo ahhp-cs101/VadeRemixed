@@ -1,0 +1,182 @@
+name: Build & Release Vade Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag to publish a GitHub Release (e.g. v1.6.0). Leave empty for artifact-only build.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies, test & build web bundle
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+          npm run lint
+          npx tsx --test src/lib/*.test.ts
+          npm run build
+          npx cap sync android
+
+      - name: Accept Android SDK licenses
+        working-directory: android
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            (yes 2>/dev/null || true) | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+          chmod +x gradlew
+
+      - name: Run Android JUnit / Robolectric unit tests
+        working-directory: android
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload Android JUnit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vade-Android-Unit-Test-Reports
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Build Android APK
+        id: build_apk
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VADE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VADE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VADE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$VADE_KEYSTORE_PASSWORD" ] && [ -n "$VADE_KEY_ALIAS" ] && [ -n "$VADE_KEY_PASSWORD" ]; then
+            export VADE_KEYSTORE_PATH="${RUNNER_TEMP}/vade-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$VADE_KEYSTORE_PATH"
+            ./gradlew assembleRelease --no-daemon
+            echo "apk_path=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Persistent signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are not configured. Building with an ephemeral debug key (requires uninstalling previous APK before installing). See ANDROID_BUILD.md to enable seamless in-place upgrades."
+            ./gradlew assembleDebug --no-daemon
+            echo "apk_path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/vade-release.keystore"
+
+      - name: Prepare versioned APK asset & release notes
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            SHOULD_RELEASE="true"
+            FORCE_UPLOAD="true"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+            SHOULD_RELEASE="true"
+            FORCE_UPLOAD="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            TAG="pr-${{ github.event.pull_request.number }}-v${PKG_VERSION}"
+            SHOULD_RELEASE="false"
+            FORCE_UPLOAD="false"
+          else
+            TAG="v${PKG_VERSION}"
+            FORCE_UPLOAD="false"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              SHOULD_RELEASE="false"
+            else
+              SHOULD_RELEASE="true"
+            fi
+          fi
+
+          APK_NAME="Vade-${TAG}.apk"
+          cp "${{ steps.build_apk.outputs.apk_path }}" "${APK_NAME}"
+
+          # Extract only the matching release section from CHANGELOG.md when available
+          if [ -f CHANGELOG.md ]; then
+            node -e '
+              const fs = require("fs");
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const tag = process.argv[1] || "";
+              const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp("(^## " + escaped + "\\b[\\s\\S]*?)(?=^## v|(?![\\s\\S]))", "m");
+              const m = md.match(re);
+              fs.writeFileSync("release-notes.md", (m ? m[1].trim() : md.trim()) + "\n");
+            ' "$TAG"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "force_upload=${FORCE_UPLOAD}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Vade APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vade-Android-APK-${{ steps.meta.outputs.tag }}
+          path: ${{ steps.meta.outputs.apk_name }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request' && steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "${{ steps.meta.outputs.force_upload }}" == "true" ]; then
+              gh release upload "$TAG" "$APK" --clobber
+            fi
+          else
+            if [ -f release-notes.md ]; then
+              gh release create "$TAG" "$APK" \
+                --target "${GITHUB_SHA}" \
+                --title "Vade ${TAG}" \
+                --notes-file release-notes.md
+            else
+              gh release create "$TAG" "$APK" \
+                --target "${GITHUB_SHA}" \
+                --title "Vade ${TAG}" \
+                --generate-notes
+            fi
+          fi

@@ -1,0 +1,348 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyCorePageRange,
+  buildTopicsFromHeadings,
+  buildTopicsFromOutline,
+  classifyBoilerplateTitle,
+  classifyPageLayout,
+  computeBookProgress,
+  computeTopicProgress,
+  detectTopicTransition,
+  findTopicForPage,
+  pickTodaysRead,
+  recordVisitedPage,
+  recordVisitedPagesBatch,
+  scheduleFsrsCard,
+  scheduleTopicResurface,
+} from './topicEngine';
+import type { PageTextSample, RawOutlineNode, StudyCard, TextbookMeta } from '../types/vade';
+
+test('classifyBoilerplateTitle quarantines front and back matter while keeping clinical topics', () => {
+  assert.equal(classifyBoilerplateTitle('Preface'), 'front_matter_title');
+  assert.equal(classifyBoilerplateTitle('Table of Contents'), 'front_matter_toc');
+  assert.equal(classifyBoilerplateTitle('Contributors'), 'front_matter_title');
+  assert.equal(classifyBoilerplateTitle('References'), 'back_matter_references');
+  assert.equal(classifyBoilerplateTitle('Subject Index'), 'back_matter_index');
+  assert.equal(classifyBoilerplateTitle('1. Neuromuscular Blockade & Sugammadex Reversal'), null);
+  assert.equal(classifyBoilerplateTitle('Vasopressors in Septic Shock'), null);
+});
+
+test('classifyPageLayout detects unbookmarked TOC, Index, and References pages', () => {
+  const tocSample: PageTextSample = {
+    pageNumber: 3,
+    text: 'Contents\n1. Airway Management ......... 12\n2. Thoracic Anesthesia ....... 48\n3. Shock States .............. 88\n4. Pharmacology .............. 124',
+    wordCount: 24,
+  };
+  assert.equal(classifyPageLayout(tocSample, 300), 'front_matter_toc');
+
+  const indexSample: PageTextSample = {
+    pageNumber: 295,
+    text: 'Propofol, 112, 118–124\nRocuronium, 42, 48t\nSevoflurane, 88, 91\nSugammadex, 44, 45–47\nVasopressin, 210, 214',
+    wordCount: 25,
+  };
+  assert.equal(classifyPageLayout(indexSample, 300), 'back_matter_index');
+
+  const refSample: PageTextSample = {
+    pageNumber: 280,
+    text: '1. Thilen SR, et al. Anesthesiology. 2023;138:13-41.\n2. Evans L, et al. Intensive Care Med. 2021;47:1181.\n3. Chrimes N. Br J Anaesth. 2016;117:i20.\n4. Stewart PA. Can J Physiol. 1983;61:1444.',
+    wordCount: 38,
+  };
+  assert.equal(classifyPageLayout(refSample, 300), 'back_matter_references');
+
+  const clinicalSample: PageTextSample = {
+    pageNumber: 42,
+    text: 'During one-lung ventilation in the lateral decubitus position, hypoxic pulmonary vasoconstriction diverts blood flow away from the non-dependent collapsed lung to limit transpulmonary shunt and preserve arterial oxygenation.',
+    wordCount: 31,
+  };
+  assert.equal(classifyPageLayout(clinicalSample, 300), null);
+});
+
+test('buildTopicsFromOutline splits huge chapters into subsections and quarantines boilerplate', () => {
+  const outline: RawOutlineNode[] = [
+    { title: 'Cover', pageNumber: 1, children: [] },
+    { title: 'Preface', pageNumber: 2, children: [] },
+    { title: 'Table of Contents', pageNumber: 3, children: [] },
+    {
+      title: 'Chapter 1: Inhaled Anesthetics',
+      pageNumber: 10,
+      children: [
+        { title: '1.1 MAC and Potency', pageNumber: 10, children: [] },
+        { title: '1.2 Cardiovascular Effects', pageNumber: 18, children: [] },
+        { title: '1.3 Biotransformation and Toxicity', pageNumber: 26, children: [] },
+      ],
+    },
+    { title: 'Chapter 2: Malignant Hyperthermia', pageNumber: 35, children: [] },
+    { title: 'References', pageNumber: 45, children: [] },
+    { title: 'Index', pageNumber: 48, children: [] },
+  ];
+
+  const { topics, coreStartPage, coreEndPage } = buildTopicsFromOutline('book1', outline, 50);
+  const active = topics.filter((t) => !t.excluded);
+  const quarantined = topics.filter((t) => t.excluded);
+
+  assert.equal(active.length, 4); // 3 subsections of Ch1 (>16p split) + Ch2
+  assert.equal(quarantined.length, 5); // Cover, Preface, TOC, References, Index
+  assert.equal(coreStartPage, 10);
+  assert.equal(coreEndPage, 44);
+  assert.ok(active.every((t) => !/preface|contents|index|references|cover/i.test(t.title)));
+});
+
+test('buildTopicsFromHeadings builds topics for bookmark-less PDFs and applyCorePageRange trims cleanly', () => {
+  const result = buildTopicsFromHeadings(
+    'book2',
+    [
+      { title: 'Preface', pageNumber: 2, fontSizeRatio: 1.8 },
+      { title: 'Chapter 1 Airway Physiology', pageNumber: 8, fontSizeRatio: 1.7 },
+      { title: 'Chapter 2 Mechanical Ventilation', pageNumber: 16, fontSizeRatio: 1.7 },
+      { title: 'Index', pageNumber: 28, fontSizeRatio: 1.7 },
+    ],
+    30
+  );
+
+  assert.equal(result.detectionMethod, 'typography');
+  assert.equal(result.topics.filter((t) => !t.excluded).length, 2);
+
+  const mockBook: TextbookMeta = {
+    id: 'book2',
+    title: 'Ventilation Manual',
+    fileName: 'vent.pdf',
+    fileSizeBytes: 5_000_000,
+    totalPages: 30,
+    addedAt: 1,
+    detectionMethod: result.detectionMethod,
+    coreStartPage: result.coreStartPage,
+    coreEndPage: result.coreEndPage,
+    topics: result.topics,
+    unsavedAnnotationCount: 0,
+  };
+
+  const trimmed = applyCorePageRange(mockBook, 15, 25);
+  assert.equal(trimmed.topics.filter((t) => !t.excluded).length, 1);
+  assert.equal(trimmed.topics.filter((t) => !t.excluded)[0].title, 'Chapter 2 Mechanical Ventilation');
+});
+
+test('pickTodaysRead never selects quarantined topics and respects length preference', () => {
+  const books: TextbookMeta[] = [
+    {
+      id: 'b1',
+      title: 'Miller Test',
+      fileName: 'miller.pdf',
+      fileSizeBytes: 120_000_000,
+      totalPages: 100,
+      addedAt: 1,
+      detectionMethod: 'outline',
+      coreStartPage: 10,
+      coreEndPage: 90,
+      unsavedAnnotationCount: 0,
+      topics: [
+        { id: 't_pref', bookId: 'b1', title: 'Preface', startPage: 2, endPage: 4, pageCount: 3, depth: 0, excluded: true, quarantineReason: 'front_matter_title', status: 'unread', readCount: 0 },
+        { id: 't_short', bookId: 'b1', title: 'Sugammadex Dosing', startPage: 10, endPage: 12, pageCount: 3, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+        { id: 't_deep', bookId: 'b1', title: 'Cardiopulmonary Bypass', startPage: 20, endPage: 34, pageCount: 15, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+      ],
+    },
+  ];
+
+  const shortPick = pickTodaysRead(books, { lengthPreference: 'short', seed: 42 });
+  assert.ok(shortPick);
+  assert.equal(shortPick.topic.id, 't_short');
+
+  const deepPick = pickTodaysRead(books, { lengthPreference: 'deep', seed: 42 });
+  assert.ok(deepPick);
+  assert.equal(deepPick.topic.id, 't_deep');
+});
+
+test('FSRS card scheduling and topic resurfacing order intervals accurately', () => {
+  const now = 1_700_000_000_000;
+  const baseCard: StudyCard = {
+    id: 'c1',
+    bookId: 'b1',
+    bookTitle: 'Test Book',
+    topicId: 't1',
+    topicTitle: 'MH Crisis',
+    pageNumber: 12,
+    front: 'Initial dantrolene bolus?',
+    back: '2.5 mg/kg IV rapid push',
+    createdAt: now - 1000,
+    stabilityDays: 1,
+    difficulty: 5,
+    reps: 0,
+    lapses: 0,
+    dueAt: now,
+  };
+
+  const again = scheduleFsrsCard(baseCard, 'again', now).updated;
+  const hard = scheduleFsrsCard(baseCard, 'hard', now).updated;
+  const good = scheduleFsrsCard(baseCard, 'good', now).updated;
+  const easy = scheduleFsrsCard(baseCard, 'easy', now).updated;
+
+  assert.ok(again.dueAt < hard.dueAt);
+  assert.ok(hard.dueAt < good.dueAt);
+  assert.ok(good.dueAt < easy.dueAt);
+  assert.equal(again.lapses, 1);
+
+  const topic = {
+    id: 't1',
+    bookId: 'b1',
+    title: 'MH',
+    startPage: 12,
+    endPage: 13,
+    pageCount: 2,
+    depth: 0,
+    excluded: false,
+    status: 'unread' as const,
+    readCount: 0,
+  };
+  const shaky = scheduleTopicResurface(topic, 'shaky', now);
+  const mastered = scheduleTopicResurface(topic, 'mastered', now);
+  assert.ok((shaky.nextDueAt ?? 0) < (mastered.nextDueAt ?? 0));
+});
+
+test('recordVisitedPage and computeTopicProgress track partial, full, and completed topic coverage', () => {
+  const r1 = recordVisitedPage(undefined, 12);
+  assert.deepEqual(r1.next, [12]);
+  assert.equal(r1.changed, true);
+
+  const rDup = recordVisitedPage(r1.next, 12);
+  assert.equal(rDup.changed, false);
+
+  const r2 = recordVisitedPage(r1.next, 10);
+  assert.deepEqual(r2.next, [10, 12]);
+
+  const topic = {
+    id: 't_prog',
+    bookId: 'b1',
+    title: 'Airway Management',
+    startPage: 10,
+    endPage: 13,
+    pageCount: 4,
+    depth: 0,
+    excluded: false,
+    status: 'unread' as const,
+    readCount: 0,
+  };
+
+  assert.deepEqual(computeTopicProgress(topic, []), {
+    pagesRead: 0,
+    totalPages: 4,
+    percent: 0,
+    state: 'unread',
+  });
+
+  assert.deepEqual(computeTopicProgress(topic, [10, 12]), {
+    pagesRead: 2,
+    totalPages: 4,
+    percent: 50,
+    state: 'in_progress',
+  });
+
+  assert.deepEqual(computeTopicProgress({ ...topic, status: 'completed' }, []), {
+    pagesRead: 4,
+    totalPages: 4,
+    percent: 100,
+    state: 'completed',
+  });
+
+  const bookProgress = computeBookProgress({
+    id: 'b1',
+    title: 'Test',
+    fileName: 't.pdf',
+    fileSizeBytes: 1000,
+    totalPages: 20,
+    addedAt: 0,
+    detectionMethod: 'outline',
+    coreStartPage: 1,
+    coreEndPage: 20,
+    unsavedAnnotationCount: 0,
+    visitedPages: [10, 11],
+    topics: [
+      topic,
+      { ...topic, id: 't2', startPage: 14, endPage: 15, pageCount: 2, status: 'completed' },
+      { ...topic, id: 't_ex', startPage: 1, endPage: 2, pageCount: 2, excluded: true },
+    ],
+  });
+  assert.equal(bookProgress.totalTopics, 2);
+  assert.equal(bookProgress.completedCount, 1);
+  assert.equal(bookProgress.overallPercent, 75);
+});
+
+test('findTopicForPage and detectTopicTransition detect topic boundary crossings accurately', () => {
+  const topics = [
+    { id: 't_front', bookId: 'b1', title: 'Preface', startPage: 1, endPage: 3, pageCount: 3, depth: 0, excluded: true, status: 'unread' as const, readCount: 0 },
+    { id: 't1', bookId: 'b1', title: '1. Airway Physiology', startPage: 4, endPage: 5, pageCount: 2, depth: 0, excluded: false, status: 'unread' as const, readCount: 0 },
+    { id: 't2', bookId: 'b1', title: '2. Volatile Anesthetics', startPage: 6, endPage: 8, pageCount: 3, depth: 0, excluded: false, status: 'unread' as const, readCount: 0 },
+  ];
+
+  // Preferred topic stays active while on its pages, then hands off when crossing into next topic
+  assert.equal(findTopicForPage(topics, 5, 't1')?.id, 't1');
+  assert.equal(findTopicForPage(topics, 6, 't1')?.id, 't2');
+
+  // Same topic navigation returns null
+  assert.equal(detectTopicTransition(topics, 4, 5), null);
+  assert.equal(detectTopicTransition(topics, 5, 5), null);
+
+  // Forward crossing from t1 -> t2
+  const fwd = detectTopicTransition(topics, 5, 6);
+  assert.ok(fwd);
+  assert.equal(fwd.direction, 'forward');
+  assert.equal(fwd.fromTopic?.id, 't1');
+  assert.equal(fwd.toTopic.id, 't2');
+
+  // Backward crossing from t2 -> t1
+  const bwd = detectTopicTransition(topics, 6, 5);
+  assert.ok(bwd);
+  assert.equal(bwd.direction, 'backward');
+  assert.equal(bwd.fromTopic?.id, 't2');
+  assert.equal(bwd.toTopic.id, 't1');
+
+  // Crossing from excluded front matter into first topic
+  const enterCore = detectTopicTransition(topics, 3, 4);
+  assert.ok(enterCore);
+  assert.equal(enterCore.fromTopic, undefined);
+  assert.equal(enterCore.toTopic.id, 't1');
+
+  // Moving into excluded front matter returns null
+  assert.equal(detectTopicTransition(topics, 4, 3), null);
+});
+
+test('recordVisitedPagesBatch deduplicates, sorts, and reports unchanged batches cleanly', () => {
+  const first = recordVisitedPagesBatch([10, 20], [15, 10, 5, 25, 15, 0, -2]);
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.next, [5, 10, 15, 20, 25]);
+
+  const dup = recordVisitedPagesBatch(first.next, [10, 25]);
+  assert.equal(dup.changed, false);
+  assert.equal(dup.next, first.next);
+});
+
+test('findTopicForPage and detectTopicTransition scale accurately across 3,000+ topics via binary search', () => {
+  const largeTopics = Array.from({ length: 3000 }, (_, i) => ({
+    id: `t_${i + 1}`,
+    bookId: 'mega',
+    title: `Topic ${i + 1}`,
+    startPage: i * 4 + 1,
+    endPage: i * 4 + 4,
+    pageCount: 4,
+    depth: 0,
+    excluded: i === 0 || i === 2999,
+    status: 'unread' as const,
+    readCount: 0,
+  }));
+
+  // Excluded boundary topics are skipped
+  assert.equal(findTopicForPage(largeTopics, 2), undefined);
+  assert.equal(findTopicForPage(largeTopics, 12000), undefined);
+
+  // Exact lookup in the middle and tail
+  assert.equal(findTopicForPage(largeTopics, 5)?.id, 't_2');
+  assert.equal(findTopicForPage(largeTopics, 6002)?.id, 't_1501');
+  assert.equal(findTopicForPage(largeTopics, 11996)?.id, 't_2999');
+
+  // Boundary transition across deep pages
+  const transition = detectTopicTransition(largeTopics, 6000, 6001);
+  assert.ok(transition);
+  assert.equal(transition.direction, 'forward');
+  assert.equal(transition.fromTopic?.id, 't_1500');
+  assert.equal(transition.toTopic.id, 't_1501');
+});
+

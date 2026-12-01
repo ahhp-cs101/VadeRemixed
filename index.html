@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Vade — Clinical Textbook Reading & Recall</title>
+    <meta name="description" content="Calm, offline-first medical textbook discovery, native PDF annotation, and spaced active-recall companion for Anesthesia and Critical Care." />
+    <meta property="og:title" content="Vade — Clinical Textbook Reading & Recall" />
+    <meta property="og:description" content="Calm, offline-first medical textbook discovery, native PDF annotation, and spaced active-recall companion for Anesthesia and Critical Care." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#1E4D45" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Vade" />
+    <link rel="icon" type="image/png" media="(prefers-color-scheme: light)" href="/vade-icon-light.png" />
+    <link rel="icon" type="image/png" media="(prefers-color-scheme: dark)" href="/vade-icon-dark.png" />
+    <link id="vade-dynamic-favicon" rel="icon" type="image/png" href="/vade-icon-light.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        var bootErrors = [];
+        window.addEventListener('error', function (ev) {
+          if (ev && ev.message) bootErrors.push(String(ev.message));
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason;
+          if (reason) bootErrors.push(String(reason.message || reason));
+        });
+
+        // Pre-module WebView compatibility shims for HarmonyOS 3.0 / Chromium 91–125
+        // (runs before <script type="module"> so hoisted ES module evaluation never throws)
+        try {
+          if (typeof Object.hasOwn !== 'function') {
+            Object.hasOwn = function (obj, prop) {
+              return Object.prototype.hasOwnProperty.call(Object(obj), prop);
+            };
+          }
+          if (typeof globalThis.Iterator === 'undefined') {
+            var iterProto =
+              typeof Symbol !== 'undefined' && Symbol.iterator && [][Symbol.iterator]
+                ? Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))
+                : Object.prototype;
+            var IteratorShim = function Iterator() {};
+            IteratorShim.prototype = iterProto || {};
+            if (typeof IteratorShim.from !== 'function') {
+              IteratorShim.from = function (obj) {
+                if (obj != null && typeof Symbol !== 'undefined' && typeof obj[Symbol.iterator] === 'function') {
+                  return obj[Symbol.iterator]();
+                }
+                return obj;
+              };
+            }
+            globalThis.Iterator = IteratorShim;
+          }
+          if (globalThis.Iterator && globalThis.Iterator.prototype && typeof globalThis.Iterator.prototype.join !== 'function') {
+            globalThis.Iterator.prototype.join = function (sep) {
+              return Array.from(this).join(sep);
+            };
+          }
+          if (typeof Promise.withResolvers !== 'function') {
+            Promise.withResolvers = function () {
+              var resolve, reject;
+              var promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
+              return { promise: promise, resolve: resolve, reject: reject };
+            };
+          }
+          if (typeof Promise.try !== 'function') {
+            Promise.try = function (fn) {
+              var args = Array.prototype.slice.call(arguments, 1);
+              return new Promise(function (resolve, reject) {
+                try { resolve(fn.apply(undefined, args)); } catch (err) { reject(err); }
+              });
+            };
+          }
+          if (typeof URL !== 'undefined' && typeof URL.parse !== 'function') {
+            URL.parse = function (u, base) {
+              try { return base !== undefined ? new URL(u, base) : new URL(u); } catch (e) { return null; }
+            };
+          }
+        } catch (e) {}
+
+        try {
+          var saved = localStorage.getItem('vade_theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          var fav = document.getElementById('vade-dynamic-favicon');
+          if (saved === 'eink-dark') {
+            document.documentElement.classList.add('dark', 'eink-dark');
+            document.documentElement.classList.remove('eink');
+            if (meta) meta.setAttribute('content', '#000000');
+            if (fav) fav.setAttribute('href', '/vade-icon-dark.png');
+          } else if (saved === 'eink') {
+            document.documentElement.classList.add('eink');
+            document.documentElement.classList.remove('dark', 'eink-dark');
+            if (meta) meta.setAttribute('content', '#FFFFFF');
+            if (fav) fav.setAttribute('href', '/vade-icon-light.png');
+          } else if (saved === 'dark' || (!saved && prefersDark)) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.classList.remove('eink', 'eink-dark');
+            if (meta) meta.setAttribute('content', '#0B0E11');
+            if (fav) fav.setAttribute('href', '/vade-icon-dark.png');
+          } else {
+            document.documentElement.classList.remove('dark', 'eink', 'eink-dark');
+            if (meta) meta.setAttribute('content', '#1E4D45');
+            if (fav) fav.setAttribute('href', '/vade-icon-light.png');
+          }
+        } catch (e) {}
+
+        // Capacitor Android APKs bundle all assets locally — unregister any stale v1.5 Service Worker
+        // so APK upgrades never serve orphaned hashed bundles and hang on a blank screen.
+        try {
+          var isNativeCap = Boolean(
+            window.Capacitor &&
+            typeof window.Capacitor.isNativePlatform === 'function' &&
+            window.Capacitor.isNativePlatform()
+          );
+          if ('serviceWorker' in navigator && isNativeCap) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (regs && regs.length > 0) {
+                Promise.all(regs.map(function (r) { return r.unregister(); })).then(function () {
+                  if ('caches' in window) {
+                    caches.keys().then(function (keys) {
+                      return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                    }).finally(function () {
+                      if (!sessionStorage.getItem('vade_sw_cleared')) {
+                        sessionStorage.setItem('vade_sw_cleared', '1');
+                        window.location.reload();
+                      }
+                    });
+                  } else if (!sessionStorage.getItem('vade_sw_cleared')) {
+                    sessionStorage.setItem('vade_sw_cleared', '1');
+                    window.location.reload();
+                  }
+                });
+              }
+            }).catch(function () {});
+          }
+        } catch (e) {}
+
+        // Boot watchdog: if React fails to mount within 6s, show a calm recovery card instead of a blank screen
+        window.setTimeout(function () {
+          try {
+            var root = document.getElementById('root');
+            if (window.__vadeBooted || (root && root.childElementCount > 0)) return;
+            var detail = bootErrors.length ? bootErrors[0] : 'Application bundle did not finish loading.';
+            var isDark = document.documentElement.classList.contains('dark');
+            if (root) {
+              root.innerHTML =
+                '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:' +
+                (isDark ? '#0B0E11;color:#E8EDF2' : '#F7F8FA;color:#14191F') +
+                '">' +
+                '<div style="max-width:380px;width:100%;padding:24px;border-radius:16px;border:1px solid ' +
+                (isDark ? '#232B35;background:#14191F' : '#E2E8F0;background:#FFFFFF') +
+                '">' +
+                '<h2 style="margin:0 0 8px;font-size:18px;font-weight:600">Vade could not finish starting</h2>' +
+                '<p style="margin:0 0 12px;font-size:13px;line-height:1.5;opacity:0.8">Your local textbooks and notes are safe. Tap below to clear stale web cache and reload.</p>' +
+                '<div style="margin:0 0 16px;padding:10px;border-radius:10px;font-size:11px;font-family:monospace;word-break:break-word;background:' +
+                (isDark ? '#0B0E11;color:#FDA4AF' : '#F1F5F9;color:#9F1239') +
+                '">' +
+                detail.replace(/[<>&]/g, '') +
+                '</div>' +
+                '<button id="vade-recover-btn" type="button" style="width:100%;padding:12px 16px;border:none;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;background:' +
+                (isDark ? '#4DA897;color:#0B0E11' : '#1E4D45;color:#FFFFFF') +
+                '">Reset Cache &amp; Reload</button>' +
+                '</div></div>';
+              var btn = document.getElementById('vade-recover-btn');
+              if (btn) {
+                btn.addEventListener('click', function () {
+                  var done = function () { window.location.reload(); };
+                  if ('serviceWorker' in navigator) {
+                    navigator.serviceWorker.getRegistrations().then(function (regs) {
+                      return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                    }).finally(function () {
+                      if ('caches' in window) {
+                        caches.keys().then(function (keys) {
+                          return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                        }).finally(done);
+                      } else {
+                        done();
+                      }
+                    });
+                  } else {
+                    done();
+                  }
+                });
+              }
+            }
+          } catch (e) {}
+        }, 6000);
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F7F8FA] text-[#14191F] dark:bg-[#0B0E11] dark:text-[#E8EDF2] eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white antialiased selection:bg-[#1E4D45]/20 dark:selection:bg-[#4DA897]/30 eink:selection:bg-black/20 eink-dark:selection:bg-white/25">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

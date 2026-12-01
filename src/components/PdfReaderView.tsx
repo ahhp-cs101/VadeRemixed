@@ -1,0 +1,3765 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  FilePlus2,
+  Highlighter,
+  Library,
+  MessageSquarePlus,
+  Underline as UnderlineIcon,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type {
+  BookBookmarkCategory,
+  ConfidenceLevel,
+  DisplayTheme,
+  HighlightColor,
+  ImageOcclusionMask,
+  JobAlertItem,
+  PdfAnnotation,
+  PdfInkPoint,
+  PdfRect,
+  ReaderPaperMode,
+  ReaderScrollMode,
+  StudyCard,
+  TextbookMeta,
+  TopicSection,
+} from '../types/vade';
+import {
+  evaluateEinkTapZone,
+  getDefaultReaderPaperMode,
+  mapHardwareKeyToPageAction,
+} from '../lib/displayTheme';
+import {
+  pdfTopYToFraction,
+  popJumpHistory,
+  pushJumpHistory,
+  resolveNamedAction,
+  type PdfInternalLink,
+  type PdfJumpHistoryEntry,
+} from '../lib/pdfInternalLinks';
+import {
+  embedAnnotationsIntoPdf,
+  exportAnnotationsAsXfdf,
+} from '../lib/pdfAnnotationWriter';
+import {
+  getPdfBlob,
+  saveCardImageBlob,
+  savePdfBlob,
+} from '../lib/vadeStorage';
+import {
+  isNativeAndroid,
+  readFullPdfBytesFromNativeSaf,
+  type ReaderOrientationMode,
+  setNativePdfReaderActive,
+  setNativeSystemBarsVisible,
+  setReaderOrientation,
+  writePdfBytesInPlaceToNativeSaf,
+} from '../lib/nativeSafBridge';
+import { copyTextWithFallback } from '../lib/clipboard';
+import {
+  computeBookProgress,
+  detectTopicTransition,
+  findTopicForPage,
+} from '../lib/topicEngine';
+import { useBackHandler } from '../lib/backNavigation';
+import {
+  clampPdfZoom,
+  computeFocalScrollPosition,
+  computePinchZoom,
+  formatZoomPercent,
+  MAX_PDF_ZOOM,
+  stepPdfZoom,
+} from '../lib/pdfZoom';
+import { evaluatePageSwipe } from '../lib/pdfSwipe';
+import {
+  extractTextForPdfRects,
+  type PositionedPdfTextItem,
+} from '../lib/pdfTextExtract';
+import {
+  buildPageWordSpatialIndex,
+  type PageWordSpatialIndex,
+} from '../lib/pdfWordSelection';
+import {
+  computeInkStrokeBounds,
+  normalizeHighlightRects,
+  shouldAcceptAnnotationPointer,
+  simplifyInkStroke,
+} from '../lib/annotationGeometry';
+import {
+  buildOcclusionStudyCards,
+  type OcclusionCardMode,
+} from '../lib/imageOcclusion';
+import { canvasToWebpBlob } from '../lib/cardImageCodec';
+import {
+  buildStraightLineHighlightBox,
+  type ColumnSnapState,
+  computeColumnSnapTarget,
+  findHitInkStrokeAnnotation,
+} from '../lib/pdfSmartViewport';
+import type { IndexedPageTextEntry } from '../lib/searchIndexEngine';
+import {
+  canUseTwoPageSpread,
+  stepSpreadPage,
+} from '../lib/readerSpread';
+import {
+  addOrUpdateBookmark,
+  applyBookmarksToBook,
+  findBookmarkForPage,
+  removeBookmark,
+} from '../lib/readerBookmarks';
+import { usePdfDocumentLifecycle } from '../hooks/usePdfDocumentLifecycle';
+import { nowPerfMs } from '../lib/pageFlipPerf';
+import { HIGHLIGHT_STYLES, type ReaderTool } from './reader/highlightPalette';
+import { ReaderTopBar } from './reader/ReaderTopBar';
+import { ReaderAnnotationLayer } from './reader/ReaderAnnotationLayer';
+import {
+  ReaderSelectionOverlay,
+  type ReaderSelectionOverlayHandle,
+} from './reader/ReaderSelectionOverlay';
+import { ReaderAnnotationInspector } from './reader/ReaderAnnotationInspector';
+import { ReaderBookmarksDrawer } from './reader/ReaderBookmarksDrawer';
+import { ReaderSpreadSecondaryPage } from './reader/ReaderSpreadSecondaryPage';
+import { ReaderBottomDock } from './reader/ReaderBottomDock';
+import { ReaderReflowView } from './reader/ReaderReflowView';
+import { ReaderVerticalScrollView } from './reader/ReaderVerticalScrollView';
+import { ReaderCrossLookupDrawer } from './reader/ReaderCrossLookupDrawer';
+import {
+  ReaderCardComposerModal,
+  ReaderCompleteSectionModal,
+  ReaderSavePdfModal,
+  ReaderTocPanel,
+  type ReaderSnipDraft,
+} from './reader/ReaderOverlays';
+import type { ReaderHandedness } from '../lib/ergonomicsPreferences';
+
+export interface CrossBookReturnEntry {
+  bookId: string;
+  bookTitle: string;
+  pageNumber: number;
+  topicId?: string;
+  reflowMode?: boolean;
+}
+
+interface PdfReaderViewProps {
+  book: TextbookMeta;
+  initialPage: number;
+  initialReflowMode?: boolean;
+  activeTopicId?: string;
+  targetYFraction?: number;
+  targetPassageLabel?: string;
+  annotations: PdfAnnotation[];
+  topicCards: StudyCard[];
+  allBooks?: TextbookMeta[];
+  allAnnotations?: PdfAnnotation[];
+  allCards?: StudyCard[];
+  indexedPagesByBook?: Record<string, IndexedPageTextEntry[]>;
+  crossBookReturnEntry?: CrossBookReturnEntry | null;
+  displayTheme: DisplayTheme;
+  readerHandedness?: ReaderHandedness;
+  onChangeDisplayTheme: (theme: DisplayTheme) => void;
+  onBack: () => void;
+  onPageChange: (page: number, visitedPagesBatch?: number[]) => void;
+  onAddAnnotation: (ann: PdfAnnotation) => void;
+  onUpdateAnnotation: (ann: PdfAnnotation) => void;
+  onDeleteAnnotation: (id: string) => void;
+  onMarkAnnotationsSynced: (bookId: string, updatedFileSizeBytes?: number) => void;
+  onUpdateBook: (updated: TextbookMeta) => void;
+  onRelinkPdf?: (bookId: string) => void;
+  onAddCard: (card: Omit<StudyCard, 'id' | 'createdAt' | 'stabilityDays' | 'difficulty' | 'reps' | 'lapses' | 'dueAt'>) => void;
+  onAddCards: (cards: Omit<StudyCard, 'id' | 'createdAt' | 'stabilityDays' | 'difficulty' | 'reps' | 'lapses' | 'dueAt'>[]) => void;
+  onCompleteTopic: (bookId: string, topicId: string, confidence: ConfidenceLevel, cardsCount: number) => void;
+  onExcludeTopic: (bookId: string, topicId: string) => void;
+  onOpenGlobalSearch: () => void;
+  onCrossBookJump?: (
+    target: { bookId: string; pageNumber: number; topicId?: string },
+    origin: CrossBookReturnEntry
+  ) => void;
+  onReturnToOriginBook?: () => void;
+  onRequestLoadIndexedPages?: () => void;
+  onOpenIndexSettings?: () => void;
+  onPassivePageIndexed?: (bookId: string, pageNumber: number) => void;
+  onJobError?: (alert: JobAlertItem) => void;
+}
+
+type SnipDraft = ReaderSnipDraft;
+
+export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
+  book,
+  initialPage,
+  initialReflowMode = false,
+  activeTopicId,
+  targetYFraction,
+  targetPassageLabel,
+  annotations,
+  topicCards,
+  allBooks,
+  allAnnotations,
+  allCards,
+  indexedPagesByBook,
+  crossBookReturnEntry,
+  displayTheme,
+  readerHandedness = 'right',
+  onChangeDisplayTheme,
+  onBack,
+  onPageChange,
+  onAddAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onMarkAnnotationsSynced,
+  onUpdateBook,
+  onRelinkPdf,
+  onAddCard,
+  onAddCards,
+  onCompleteTopic,
+  onExcludeTopic,
+  onOpenGlobalSearch,
+  onCrossBookJump,
+  onReturnToOriginBook,
+  onRequestLoadIndexedPages,
+  onOpenIndexSettings,
+  onPassivePageIndexed,
+  onJobError,
+}) => {
+  const [pageNumber, setPageNumber] = useState<number>(initialPage);
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [paperMode, setPaperMode] = useState<ReaderPaperMode>(() =>
+    getDefaultReaderPaperMode(displayTheme)
+  );
+  const [reflowMode, setReflowMode] = useState<boolean>(initialReflowMode);
+  const [showCrossLookupDrawer, setShowCrossLookupDrawer] = useState<boolean>(false);
+  const [crossLookupInitialQuery, setCrossLookupInitialQuery] = useState<string>('');
+  const [scrollMode, setScrollMode] = useState<ReaderScrollMode>(() => {
+    try {
+      return localStorage.getItem('vade_reader_scroll_mode') === 'vertical'
+        ? 'vertical'
+        : 'horizontal';
+    } catch {
+      return 'horizontal';
+    }
+  });
+  const [pageFlipAnim, setPageFlipAnim] = useState<{
+    dir: 'next' | 'prev';
+    nonce: number;
+  } | null>(null);
+  const [einkTapZones, setEinkTapZones] = useState<boolean>(true);
+  const [einkRefreshing, setEinkRefreshing] = useState<boolean>(false);
+  const [tool, setTool] = useState<ReaderTool>('read');
+  const [highlightColor, setHighlightColor] = useState<HighlightColor>('amber');
+  const [straightLineHighlight, setStraightLineHighlight] = useState<boolean>(false);
+  const [penSubTool, setPenSubTool] = useState<'draw' | 'erase'>('draw');
+  const [penStrokeWidth, setPenStrokeWidth] = useState<number>(2.6);
+  const [palmRejection, setPalmRejection] = useState<boolean>(false);
+  const [stylusDetected, setStylusDetected] = useState<boolean>(false);
+  const [inkHistory, setInkHistory] = useState<{
+    undo: { type: 'add' | 'delete'; ann: PdfAnnotation }[];
+    redo: { type: 'add' | 'delete'; ann: PdfAnnotation }[];
+  }>({ undo: [], redo: [] });
+
+  // Automatic Margin Crop & 2-Column Smart Snap Zoom
+  const [autoCropMargins, setAutoCropMargins] = useState<boolean>(false);
+  const [columnSnap, setColumnSnap] = useState<ColumnSnapState>('full');
+
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const erasedIdsInDragRef = useRef<Set<string>>(new Set());
+
+  const isEinkLight = paperMode === 'eink';
+  const isEinkDark = paperMode === 'eink-dark';
+  const isEinkReader = isEinkLight || isEinkDark;
+  const nightPaper = paperMode === 'night';
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vade_reader_scroll_mode', scrollMode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [scrollMode]);
+
+  // Keep reader paper synced when global DisplayTheme changes (e.g. toggling E-Ink / E-Ink Dark)
+  useEffect(() => {
+    setPaperMode(getDefaultReaderPaperMode(displayTheme));
+  }, [displayTheme]);
+
+  const openCrossLookup = useCallback(
+    (seedQuery = '') => {
+      setShowOverflowMenu(false);
+      setCrossLookupInitialQuery(seedQuery.trim().slice(0, 120));
+      setShowCrossLookupDrawer(true);
+      onRequestLoadIndexedPages?.();
+    },
+    [onRequestLoadIndexedPages]
+  );
+
+  const handleSelectPaperMode = useCallback(
+    (nextMode: ReaderPaperMode) => {
+      setPaperMode(nextMode);
+      if (nextMode === 'eink') {
+        onChangeDisplayTheme('eink');
+      } else if (nextMode === 'eink-dark') {
+        onChangeDisplayTheme('eink-dark');
+      } else if (displayTheme === 'eink' || displayTheme === 'eink-dark') {
+        onChangeDisplayTheme(nextMode === 'night' ? 'dark' : 'light');
+      }
+    },
+    [displayTheme, onChangeDisplayTheme]
+  );
+
+  const triggerEinkFullRefresh = useCallback(() => {
+    setEinkRefreshing(true);
+    window.setTimeout(() => {
+      setEinkRefreshing(false);
+    }, 160);
+  }, []);
+
+  const [jumpHistory, setJumpHistory] = useState<PdfJumpHistoryEntry[]>([]);
+  const jumpHistoryRef = useRef<PdfJumpHistoryEntry[]>([]);
+  jumpHistoryRef.current = jumpHistory;
+  const [activeLinkLanding, setActiveLinkLanding] = useState<{
+    pageNumber: number;
+    destTopPdfY?: number;
+    yFraction?: number;
+    label: string;
+    nonce: number;
+  } | null>(null);
+  const activeLinkLandingRef = useRef<{
+    pageNumber: number;
+    destTopPdfY?: number;
+    yFraction?: number;
+    label: string;
+    nonce: number;
+  } | null>(null);
+  activeLinkLandingRef.current = activeLinkLanding;
+  const [markerDismissed, setMarkerDismissed] = useState(false);
+
+  // Live 60fps pinch-to-zoom visual state (commits to pdf.js crisp re-render on finger lift)
+  const [pinchVisual, setPinchVisual] = useState<{
+    scale: number;
+    originX: number;
+    originY: number;
+    liveZoom: number;
+  } | null>(null);
+  const zoomRef = useRef<number>(zoom);
+  zoomRef.current = zoom;
+  const pendingScrollRestoreRef = useRef<{ scrollLeft: number; scrollTop: number } | null>(null);
+  const lastAutoScrolledKeyRef = useRef<string | null>(null);
+
+  // Drag state for Highlight Box, Underline Box, or Diagram Snip
+  const [dragBox, setDragBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const dragOverlayRef = useRef<HTMLDivElement>(null);
+  const [isActiveAnnotationStroke, setIsActiveAnnotationStroke] = useState(false);
+
+  // Freehand Pen / Stylus active ink stroke state
+  const [liveInkStroke, setLiveInkStroke] = useState<PdfInkPoint[] | null>(null);
+  const liveInkStrokeRef = useRef<PdfInkPoint[] | null>(null);
+  const autoInkPointerIdRef = useRef<number | null>(null);
+  const lastStylusSeenAtRef = useRef<number>(0);
+
+  // Read Mode 320ms stationary long-press word-snap trigger (alongside instant double-tap)
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+
+  // Native Android bypasses fragile Chromium DOM selection / system ActionMode in favor of custom word-snap handles
+  const nativeAndroid = useMemo(() => isNativeAndroid(), []);
+
+  // Text selection popover state
+  const [selectionDraft, setSelectionDraft] = useState<{
+    text: string;
+    rects: PdfRect[];
+    pageNumber?: number;
+  } | null>(null);
+  const selectionDraftRef = useRef(selectionDraft);
+  selectionDraftRef.current = selectionDraft;
+  const [selectionClearNonce, setSelectionClearNonce] = useState(0);
+
+  // 60fps imperative direct-DOM custom selection + 1-swipe word-snap highlight overlay
+  const selectionOverlayRef = useRef<ReaderSelectionOverlayHandle | null>(null);
+  const [isSelectionDragging, setIsSelectionDragging] = useState(false);
+  const spatialIndexCacheRef = useRef<{
+    itemsRef: PositionedPdfTextItem[];
+    pdfWidth: number;
+    index: PageWordSpatialIndex;
+  } | null>(null);
+  const activeSwipeHighlightPointerRef = useRef<number | null>(null);
+  const suppressNextTapUntilRef = useRef<number>(0);
+
+  const cancelPendingLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  const clearTextSelection = useCallback(() => {
+    cancelPendingLongPress();
+    activeSwipeHighlightPointerRef.current = null;
+    selectionOverlayRef.current?.clear();
+    setSelectionClearNonce((n) => n + 1);
+    setIsSelectionDragging(false);
+    setSelectionDraft(null);
+    window.getSelection()?.removeAllRanges();
+  }, [cancelPendingLongPress]);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingLongPress();
+    };
+  }, [cancelPendingLongPress]);
+
+  const handleSelectionDraggingChange = useCallback((dragging: boolean) => {
+    setIsSelectionDragging(dragging);
+    if (!dragging) {
+      suppressNextTapUntilRef.current = Date.now() + 450;
+    }
+  }, []);
+
+  const getPageSpatialIndex = useCallback((): PageWordSpatialIndex => {
+    const vp = pageViewportRef.current;
+    const pdfWidth = vp?.pdfWidth ?? 612;
+    const items = pageTextItemsRef.current;
+    const cached = spatialIndexCacheRef.current;
+    if (cached && cached.itemsRef === items && cached.pdfWidth === pdfWidth) {
+      return cached.index;
+    }
+    const index = buildPageWordSpatialIndex(items, pdfWidth);
+    spatialIndexCacheRef.current = { itemsRef: items, pdfWidth, index };
+    return index;
+  }, []);
+
+  // Drawers & Modals
+  const [showToc, setShowToc] = useState(false);
+  const [showBookmarksDrawer, setShowBookmarksDrawer] = useState(false);
+  const [twoPageSpread, setTwoPageSpread] = useState(false);
+  const [showCardModal, setShowCardModal] = useState(false);
+  const [cardFront, setCardFront] = useState('');
+  const [cardBack, setCardBack] = useState('');
+  const [snipDraft, setSnipDraft] = useState<SnipDraft | null>(null);
+  const [occlusionMasks, setOcclusionMasks] = useState<ImageOcclusionMask[]>([]);
+  const [occlusionCardMode, setOcclusionCardMode] = useState<OcclusionCardMode>('all_in_one');
+  const [cardSaving, setCardSaving] = useState(false);
+  const [cardError, setCardError] = useState('');
+
+  const [showCompleteSheet, setShowCompleteSheet] = useState(false);
+  const [selectedConfidence, setSelectedConfidence] = useState<ConfidenceLevel>('solid');
+  const [quickPearlFront, setQuickPearlFront] = useState('');
+  const [quickPearlBack, setQuickPearlBack] = useState('');
+  const [completeError, setCompleteError] = useState('');
+
+  const [showSaveSheet, setShowSaveSheet] = useState(false);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [activeAnnotNoteId, setActiveAnnotNoteId] = useState<string | null>(null);
+  const [autoEditAnnotNote, setAutoEditAnnotNote] = useState(false);
+  const [reflowSelectedAnnot, setReflowSelectedAnnot] = useState<PdfAnnotation | null>(null);
+  const [reflowSelectionActive, setReflowSelectionActive] = useState(false);
+  const [secondaryEmbeddedAnnots, setSecondaryEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
+
+  // Immersive auto-hide chrome, orientation toggle, and topic boundary hint
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [chromeActivityNonce, setChromeActivityNonce] = useState(0);
+  const [orientationMode, setOrientationMode] = useState<ReaderOrientationMode>('auto');
+  const [isLandscapeViewport, setIsLandscapeViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : false
+  );
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 900
+  );
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 680
+  );
+  const [topicTransitionHint, setTopicTransitionHint] = useState<{
+    id: number;
+    toTitle: string;
+    pageRange: string;
+    direction: 'forward' | 'backward';
+  } | null>(null);
+  const [swipeHint, setSwipeHint] = useState<{
+    direction: 'next' | 'prev';
+    targetPage: number;
+  } | null>(null);
+  const [pageJumpInput, setPageJumpInput] = useState<string>(String(initialPage));
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pageContainerRef = useRef<HTMLDivElement>(null);
+  const pageTextItemsRef = useRef<PositionedPdfTextItem[]>([]);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  const prevPageRef = useRef<number>(initialPage);
+  const pageNumberRef = useRef<number>(pageNumber);
+  pageNumberRef.current = pageNumber;
+  const pageFlipRequestedAtRef = useRef<number>(nowPerfMs());
+  const pendingVisitedPagesRef = useRef<Set<number>>(new Set());
+  const lastFlushedPageRef = useRef<number>(initialPage);
+  const lastSyncedBookIdRef = useRef<string>(book.id);
+  const persistTimerRef = useRef<number | null>(null);
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
+  const toolRef = useRef<ReaderTool>(tool);
+  toolRef.current = tool;
+  const palmRejectionRef = useRef<boolean>(palmRejection);
+  palmRejectionRef.current = palmRejection;
+  const lastScrollTopRef = useRef<number>(0);
+  const ignoreScrollHideUntilRef = useRef<number>(0);
+  const lastPinchEndAtRef = useRef<number>(0);
+  const lastSwipeFlipAtRef = useRef<number>(0);
+  const transitionTimerRef = useRef<number | null>(null);
+
+  const flushPendingPagePersistence = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const currentPg = pageNumberRef.current;
+    const pendingSet = pendingVisitedPagesRef.current;
+    if (pendingSet.size === 0 && currentPg === lastFlushedPageRef.current) {
+      return;
+    }
+    const batch = Array.from(pendingSet);
+    pendingSet.clear();
+    lastFlushedPageRef.current = currentPg;
+    onPageChangeRef.current(currentPg, batch);
+  }, []);
+
+  const handleExitReader = useCallback(() => {
+    flushPendingPagePersistence();
+    onBack();
+  }, [flushPendingPagePersistence, onBack]);
+
+  const snipPreviewUrlRef = useRef<string | null>(null);
+  snipPreviewUrlRef.current = snipDraft?.previewUrl ?? null;
+
+  useEffect(() => {
+    return () => {
+      if (snipPreviewUrlRef.current) {
+        URL.revokeObjectURL(snipPreviewUrlRef.current);
+      }
+    };
+  }, []);
+
+  const clearSnipDraft = useCallback(() => {
+    setSnipDraft((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+    setOcclusionMasks([]);
+    setOcclusionCardMode('all_in_one');
+  }, []);
+
+  const currentTopic: TopicSection | undefined = useMemo(
+    () => findTopicForPage(book.topics, pageNumber, activeTopicId),
+    [book.topics, pageNumber, activeTopicId]
+  );
+
+  const unsavedVadeAnnots = useMemo(
+    () => annotations.filter((a) => a.source === 'vade' && !a.syncedToPdf),
+    [annotations]
+  );
+
+  const canSpread = canUseTwoPageSpread(containerWidth, viewportHeight);
+  const effectiveTwoPageSpread =
+    twoPageSpread &&
+    canSpread &&
+    tool === 'read' &&
+    columnSnap === 'full' &&
+    !reflowMode &&
+    scrollMode === 'horizontal';
+  const effectiveTwoPageSpreadRef = useRef<boolean>(effectiveTwoPageSpread);
+  effectiveTwoPageSpreadRef.current = effectiveTwoPageSpread;
+
+  const {
+    pdfDoc,
+    totalPages,
+    spreadPair,
+    primaryDisplayPage,
+    loadError,
+    pageViewport,
+    embeddedPageAnnots,
+    pageLinks,
+    headingMarkerFrac,
+    setHeadingMarkerFrac,
+    marginCrop,
+    setMarginCrop,
+    lastRenderCacheHit,
+    cachedPagesList,
+    showDocSearch,
+    setShowDocSearch,
+    docSearchQuery,
+    setDocSearchQuery,
+    docSearchMatches,
+    docSearchIdx,
+    docSearchScanning,
+    docSearchInputRef,
+    activeDocSearchMatch,
+    pageDocSearchMatches,
+    secondaryDocSearchMatches,
+    searchMatchesByPage,
+    handleStepDocSearchMatch,
+  } = usePdfDocumentLifecycle({
+    book,
+    initialPage,
+    pageNumber,
+    setPageNumber,
+    pageNumberRef,
+    pageFlipRequestedAtRef,
+    effectiveTwoPageSpread,
+    zoom,
+    containerWidth,
+    currentTopic,
+    autoCropMargins,
+    columnSnap,
+    targetYFraction,
+    isEinkReader,
+    reflowMode,
+    scrollMode,
+    canvasRef,
+    textLayerRef,
+    scrollContainerRef,
+    pageTextItemsRef,
+    pendingScrollRestoreRef,
+    lastScrollTopRef,
+    ignoreScrollHideUntilRef,
+    lastAutoScrolledKeyRef,
+    activeLinkLandingRef,
+    setActiveLinkLanding,
+    onPassivePageIndexed,
+  });
+
+  const totalPagesRef = useRef<number>(totalPages);
+  totalPagesRef.current = totalPages;
+  const pageViewportRef = useRef(pageViewport);
+  pageViewportRef.current = pageViewport;
+
+  // Clear active custom selection whenever tool, reflow mode, or scroll mode changes
+  useEffect(() => {
+    clearTextSelection();
+  }, [tool, reflowMode, scrollMode, clearTextSelection]);
+
+  const pageVadeAnnots = useMemo(
+    () => annotations.filter((a) => a.pageNumber === primaryDisplayPage),
+    [annotations, primaryDisplayPage]
+  );
+
+  const visiblePageAnnots = useMemo(
+    () => [...embeddedPageAnnots, ...pageVadeAnnots],
+    [embeddedPageAnnots, pageVadeAnnots]
+  );
+
+  // Only compute full 2,600+ topic progress breakdown when the TOC drawer is open
+  const bookProgress = useMemo(
+    () =>
+      showToc
+        ? computeBookProgress(book)
+        : { completedCount: 0, totalTopics: 0, overallPercent: 0 },
+    [book, showToc]
+  );
+
+  const bookBookmarks = book.bookmarks ?? [];
+  const isCurrentPageBookmarked = useMemo(
+    () => Boolean(findBookmarkForPage(bookBookmarks, pageNumber)),
+    [bookBookmarks, pageNumber]
+  );
+
+  const hasPinnedOverlay =
+    tool !== 'read' ||
+    showDocSearch ||
+    showBookmarksDrawer ||
+    showOverflowMenu ||
+    showToc ||
+    showCardModal ||
+    showCompleteSheet ||
+    showSaveSheet ||
+    Boolean(selectionDraft) ||
+    Boolean(activeAnnotNoteId) ||
+    reflowSelectionActive ||
+    Boolean(loadError);
+
+  const effectiveChromeVisible = chromeVisible || hasPinnedOverlay;
+  const isVisualLandscape =
+    orientationMode === 'landscape' || (orientationMode === 'auto' && isLandscapeViewport);
+
+  const keepChromeAwake = useCallback(() => {
+    setChromeVisible(true);
+    setChromeActivityNonce((n) => n + 1);
+  }, []);
+
+  const flashNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => {
+      setStatusNotice((prev) => (prev === msg ? null : prev));
+    }, 3600);
+  }, []);
+
+  const handleToggleOrientation = useCallback(() => {
+    const nextMode: ReaderOrientationMode = isVisualLandscape ? 'portrait' : 'landscape';
+    setOrientationMode(nextMode);
+    setShowOverflowMenu(false);
+    keepChromeAwake();
+    void setReaderOrientation(nextMode);
+    flashNotice(
+      nextMode === 'landscape' ? 'Landscape reading mode' : 'Portrait reading mode'
+    );
+  }, [isVisualLandscape, keepChromeAwake, flashNotice]);
+
+  const handleJumpBack = useCallback(() => {
+    const { entry, nextStack } = popJumpHistory(jumpHistoryRef.current);
+    if (!entry) return;
+    setJumpHistory(nextStack);
+    setActiveLinkLanding(null);
+    activeLinkLandingRef.current = null;
+    pendingScrollRestoreRef.current = {
+      scrollLeft: entry.scrollLeft,
+      scrollTop: entry.scrollTop,
+    };
+    keepChromeAwake();
+    if (entry.pageNumber === pageNumberRef.current && scrollContainerRef.current) {
+      const targetScroll = pendingScrollRestoreRef.current;
+      pendingScrollRestoreRef.current = null;
+      ignoreScrollHideUntilRef.current = Date.now() + 600;
+      scrollContainerRef.current.scrollTo({
+        top: targetScroll.scrollTop,
+        left: targetScroll.scrollLeft,
+        behavior: isEinkReader ? 'auto' : 'smooth',
+      });
+    } else {
+      setPageNumber(entry.pageNumber);
+    }
+    flashNotice(`Returned to p. ${entry.pageNumber}`);
+  }, [flashNotice, isEinkReader, keepChromeAwake]);
+
+  const handleActivatePdfLink = useCallback(
+    (link: PdfInternalLink) => {
+      const currentPg = pageNumberRef.current;
+      const maxPages = totalPagesRef.current;
+      const container = scrollContainerRef.current;
+      const originEntry: PdfJumpHistoryEntry = {
+        pageNumber: currentPg,
+        scrollTop: container?.scrollTop ?? 0,
+        scrollLeft: container?.scrollLeft ?? 0,
+        fromLabel: currentTopic?.title,
+      };
+
+      if (link.kind === 'named_action' && link.namedAction) {
+        const resolved = resolveNamedAction(link.namedAction, currentPg, maxPages);
+        if (!resolved) return;
+        if (resolved.type === 'back') {
+          if (jumpHistoryRef.current.length > 0) {
+            handleJumpBack();
+          }
+          return;
+        }
+        if (resolved.pageNumber !== currentPg) {
+          if (link.namedAction === 'FirstPage' || link.namedAction === 'LastPage') {
+            setJumpHistory((prev) => pushJumpHistory(prev, originEntry));
+          }
+          setActiveLinkLanding(null);
+          activeLinkLandingRef.current = null;
+          setPageNumber(resolved.pageNumber);
+          keepChromeAwake();
+        }
+        return;
+      }
+
+      if (link.kind === 'internal' && typeof link.targetPage === 'number') {
+        const target = Math.max(1, Math.min(maxPages, link.targetPage));
+        setJumpHistory((prev) => pushJumpHistory(prev, originEntry));
+        setMarkerDismissed(false);
+        keepChromeAwake();
+
+        const hasExplicitY =
+          typeof link.destTopPdfY === 'number' || typeof link.targetYFraction === 'number';
+        const landing = hasExplicitY
+          ? {
+              pageNumber: target,
+              destTopPdfY: link.destTopPdfY,
+              yFraction: link.targetYFraction,
+              label: `Linked destination · p. ${target}`,
+              nonce: Date.now(),
+            }
+          : null;
+
+        setActiveLinkLanding(landing);
+        activeLinkLandingRef.current = landing;
+
+        if (target === currentPg) {
+          if (landing && pageViewport && container) {
+            const frac =
+              pdfTopYToFraction(landing.destTopPdfY, pageViewport.pdfHeight) ??
+              landing.yFraction ??
+              0;
+            setHeadingMarkerFrac(frac);
+            ignoreScrollHideUntilRef.current = Date.now() + 750;
+            container.scrollTo({
+              top: Math.max(0, frac * pageViewport.height - 36),
+              behavior: isEinkReader ? 'auto' : 'smooth',
+            });
+          }
+          flashNotice(`Jumped within p. ${target}`);
+        } else {
+          if (!landing) {
+            pendingScrollRestoreRef.current = { scrollLeft: 0, scrollTop: 0 };
+          }
+          setPageNumber(target);
+          flashNotice(`Jumped to p. ${target} (from p. ${currentPg})`);
+        }
+      }
+    },
+    [
+      currentTopic?.title,
+      flashNotice,
+      handleJumpBack,
+      isEinkReader,
+      keepChromeAwake,
+      pageViewport,
+      setHeadingMarkerFrac,
+    ]
+  );
+
+  const pageFlipContainerRef = useRef<HTMLDivElement>(null);
+
+  // Replay CSS page-flip transition on the existing wrapper without remounting the <canvas> subtree
+  useEffect(() => {
+    const el = pageFlipContainerRef.current;
+    if (!el) return;
+    el.classList.remove('vade-page-flip-next', 'vade-page-flip-prev');
+    if (isEinkReader || !pageFlipAnim) return;
+    // Force a single style flush so consecutive flips in the same direction replay smoothly
+    void el.offsetWidth;
+    el.classList.add(pageFlipAnim.dir === 'next' ? 'vade-page-flip-next' : 'vade-page-flip-prev');
+  }, [pageFlipAnim, isEinkReader]);
+
+  // Android back gesture priority: base exits reader, top layer dismisses menus/modals/tools/reflow/link-history first
+  useBackHandler(() => {
+    handleExitReader();
+    return true;
+  }, true);
+
+  useBackHandler(
+    () => {
+      if (showOverflowMenu) {
+        setShowOverflowMenu(false);
+        return true;
+      }
+      if (showDocSearch) {
+        setShowDocSearch(false);
+        return true;
+      }
+      if (showSaveSheet) {
+        setShowSaveSheet(false);
+        return true;
+      }
+      if (showCompleteSheet) {
+        setShowCompleteSheet(false);
+        return true;
+      }
+      if (showCardModal) {
+        setShowCardModal(false);
+        clearSnipDraft();
+        return true;
+      }
+      if (showBookmarksDrawer) {
+        setShowBookmarksDrawer(false);
+        return true;
+      }
+      if (showToc) {
+        setShowToc(false);
+        return true;
+      }
+      if (activeAnnotNoteId) {
+        setActiveAnnotNoteId(null);
+        return true;
+      }
+      if (selectionDraft || selectionOverlayRef.current?.isActive()) {
+        clearTextSelection();
+        return true;
+      }
+      if (tool !== 'read') {
+        setTool('read');
+        return true;
+      }
+      if (reflowMode) {
+        setReflowMode(false);
+        return true;
+      }
+      if (jumpHistoryRef.current.length > 0) {
+        handleJumpBack();
+        return true;
+      }
+      return false;
+    },
+    true,
+    { dismissOnEscape: true }
+  );
+
+  // Sync native Android system bars & native text-selection ActionMode context menu
+  useEffect(() => {
+    void setNativeSystemBarsVisible(effectiveChromeVisible);
+  }, [effectiveChromeVisible]);
+
+  useEffect(() => {
+    // Native Android Page View and Reflow Mode use Vade's custom word-snap handles directly,
+    // so keep native WebView ActionMode injection disabled to avoid polluting <input>/<textarea> menus.
+    void setNativePdfReaderActive(false);
+    return () => {
+      void setNativePdfReaderActive(false);
+      void setNativeSystemBarsVisible(true);
+      void setReaderOrientation('auto');
+      if (transitionTimerRef.current) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Flush buffered page persistence on unmount, tab backgrounding, or pagehide
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingPagePersistence();
+      }
+    };
+    const handlePageHide = () => {
+      flushPendingPagePersistence();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      flushPendingPagePersistence();
+    };
+  }, [flushPendingPagePersistence]);
+
+  // Reset link jump history only when switching to a different textbook
+  useEffect(() => {
+    setJumpHistory([]);
+    setActiveLinkLanding(null);
+    activeLinkLandingRef.current = null;
+  }, [book.id]);
+
+  // Sync pageNumber when parent jumps to a specific location (e.g. from Global Search),
+  // ignoring echoes caused by our own debounced persistence flush
+  useEffect(() => {
+    const bookChanged = lastSyncedBookIdRef.current !== book.id;
+    lastSyncedBookIdRef.current = book.id;
+    if (!bookChanged && initialPage === lastFlushedPageRef.current) {
+      return;
+    }
+    lastFlushedPageRef.current = initialPage;
+    pendingVisitedPagesRef.current.clear();
+    pageFlipRequestedAtRef.current = nowPerfMs();
+    setPageNumber(initialPage);
+    setPageJumpInput(String(initialPage));
+  }, [initialPage, book.id]);
+
+  // Auto-hide reader bars after calm inactivity while reading
+  useEffect(() => {
+    if (!chromeVisible || hasPinnedOverlay) return;
+    const timer = window.setTimeout(() => {
+      setChromeVisible(false);
+    }, 3800);
+    return () => window.clearTimeout(timer);
+  }, [chromeVisible, hasPinnedOverlay, chromeActivityNonce]);
+
+  // Close overflow menu when tapping outside it
+  useEffect(() => {
+    if (!showOverflowMenu) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        overflowMenuRef.current?.contains(target) ||
+        overflowTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowOverflowMenu(false);
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [showOverflowMenu]);
+
+  // Track viewport orientation & scroll container width so PDF page auto-refits on rotate
+  useEffect(() => {
+    const updateOrientation = () => {
+      setIsLandscapeViewport(window.innerWidth > window.innerHeight);
+      setViewportHeight(window.innerHeight);
+    };
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+
+    const el = scrollContainerRef.current;
+    let resizeTimer: number | null = null;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
+        if (w <= 0) return;
+        if (resizeTimer) window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          setContainerWidth((prev) => (Math.abs(prev - w) >= 8 ? w : prev));
+        }, 100);
+      });
+      ro.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      ro?.disconnect();
+    };
+  }, [reflowMode, scrollMode, loadError]);
+
+  // Document open/destroy, active page rendering, pre-render cache, and in-doc search are managed by usePdfDocumentLifecycle.
+
+  const handleToggleAutoCrop = useCallback(() => {
+    setAutoCropMargins((prev) => {
+      const next = !prev;
+      if (next) {
+        // Apply a crisp initial 1.18x margin-trim boost (auto-refined per page)
+        if (zoomRef.current < 1.15) {
+          zoomRef.current = 1.18;
+          setZoom(1.18);
+        }
+        flashNotice('Auto-Crop Margins ON — wide margins trimmed');
+      } else {
+        setMarginCrop(null);
+        if (columnSnap === 'full' && Math.abs(zoomRef.current - 1.18) < 0.05) {
+          zoomRef.current = 1.0;
+          setZoom(1.0);
+        }
+        flashNotice('Auto-Crop Margins OFF');
+      }
+      return next;
+    });
+  }, [columnSnap, flashNotice]);
+
+  const handleColumnSnap = useCallback(
+    (tapXRatio: number) => {
+      const result = computeColumnSnapTarget({
+        tapXRatio,
+        currentlySnapped: columnSnap,
+        autoCropWidthRatio: marginCrop?.effectiveWidthRatio ?? 1,
+        maxZoom: MAX_PDF_ZOOM,
+      });
+      setColumnSnap(result.column);
+      const nextZoom = clampPdfZoom(result.targetZoom);
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+
+      const container = scrollContainerRef.current;
+      if (container) {
+        const estMaxLeft = Math.max(0, container.clientWidth * (nextZoom - 1));
+        const targetLeft =
+          result.column === 'full'
+            ? 0
+            : Math.round(estMaxLeft * result.scrollLeftFraction);
+        pendingScrollRestoreRef.current = {
+          scrollLeft: targetLeft,
+          scrollTop: container.scrollTop,
+        };
+      }
+      flashNotice(
+        result.column === 'full'
+          ? 'Full page width (100%)'
+          : result.column === 'left'
+          ? `Left column snap (${formatZoomPercent(nextZoom)})`
+          : `Right column snap (${formatZoomPercent(nextZoom)})`
+      );
+    },
+    [columnSnap, marginCrop?.effectiveWidthRatio, flashNotice]
+  );
+
+  // Buffer visited pages locally and flush to workspace/IndexedDB only after 1,350 ms settle
+  useEffect(() => {
+    const prevPage = prevPageRef.current;
+    prevPageRef.current = pageNumber;
+    setPageJumpInput(String(pageNumber));
+
+    // Only clear text selection if a selection/handle is actually active (avoids extra re-render per flip)
+    if (selectionDraftRef.current || selectionOverlayRef.current?.isActive()) {
+      clearTextSelection();
+    }
+    setActiveAnnotNoteId((prev) => (prev !== null ? null : prev));
+    setMarkerDismissed((prev) => (prev ? false : prev));
+
+    if (prevPage !== pageNumber) {
+      pendingVisitedPagesRef.current.add(pageNumber);
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+      persistTimerRef.current = window.setTimeout(() => {
+        flushPendingPagePersistence();
+      }, 1350);
+
+      if (!reflowMode && scrollMode === 'horizontal' && !isEinkReader) {
+        setPageFlipAnim({
+          dir: pageNumber > prevPage ? 'next' : 'prev',
+          nonce: Date.now(),
+        });
+      }
+      if (scrollContainerRef.current && scrollMode === 'horizontal' && !reflowMode) {
+        ignoreScrollHideUntilRef.current = Date.now() + 450;
+        scrollContainerRef.current.scrollTop = 0;
+        scrollContainerRef.current.scrollLeft = 0;
+        lastScrollTopRef.current = 0;
+      }
+
+      const transition = detectTopicTransition(book.topics, prevPage, pageNumber);
+      if (transition) {
+        const { toTopic, direction } = transition;
+        const pageRange =
+          toTopic.endPage > toTopic.startPage
+            ? `pp. ${toTopic.startPage}–${toTopic.endPage}`
+            : `p. ${toTopic.startPage}`;
+        setTopicTransitionHint({
+          id: Date.now(),
+          toTitle: toTopic.title,
+          pageRange,
+          direction,
+        });
+        if (transitionTimerRef.current) {
+          window.clearTimeout(transitionTimerRef.current);
+        }
+        transitionTimerRef.current = window.setTimeout(() => {
+          setTopicTransitionHint(null);
+        }, 3200);
+      }
+    }
+  }, [
+    pageNumber,
+    book.topics,
+    reflowMode,
+    scrollMode,
+    isEinkReader,
+    clearTextSelection,
+    flushPendingPagePersistence,
+  ]);
+
+  const applyZoomKeepingFocalPoint = useCallback(
+    (nextZoomRaw: number, focalX?: number, focalY?: number) => {
+      const prevZoom = zoomRef.current;
+      const nextZoom = clampPdfZoom(nextZoomRaw);
+      if (nextZoom === prevZoom) return;
+      const container = scrollContainerRef.current;
+      if (container) {
+        const fx = focalX ?? container.clientWidth / 2;
+        const fy = focalY ?? container.clientHeight / 2;
+        pendingScrollRestoreRef.current = computeFocalScrollPosition({
+          scrollLeft: container.scrollLeft,
+          scrollTop: container.scrollTop,
+          focalX: fx,
+          focalY: fy,
+          previousZoom: prevZoom,
+          nextZoom,
+        });
+      }
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+    },
+    []
+  );
+
+  const handleSaveBookmark = useCallback(
+    (input: { pageNumber: number; label: string; category: BookBookmarkCategory }) => {
+      const nextBookmarks = addOrUpdateBookmark(book.bookmarks, input);
+      onUpdateBook(applyBookmarksToBook(book, nextBookmarks));
+      flashNotice(`Pinned "${input.label}" (p. ${input.pageNumber})`);
+    },
+    [book, onUpdateBook, flashNotice]
+  );
+
+  const handleDeleteBookmark = useCallback(
+    (bookmarkId: string) => {
+      const nextBookmarks = removeBookmark(book.bookmarks, bookmarkId);
+      onUpdateBook(applyBookmarksToBook(book, nextBookmarks));
+      flashNotice('Removed pinned bookmark');
+    },
+    [book, onUpdateBook, flashNotice]
+  );
+
+  const handleToggleTwoPageSpread = useCallback(() => {
+    setTwoPageSpread((prev) => {
+      const next = !prev;
+      if (next) {
+        setTool('read');
+        setColumnSnap('full');
+        setZoom(1.0);
+        zoomRef.current = 1.0;
+        flashNotice('2-Page Landscape Spread ON');
+      } else {
+        flashNotice('Single-Page View ON');
+      }
+      return next;
+    });
+    setShowOverflowMenu(false);
+    keepChromeAwake();
+  }, [flashNotice, keepChromeAwake]);
+
+  const handleToggleReflowMode = useCallback(() => {
+    setReflowMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setTool((cur) => (cur === 'pen' || cur === 'snip' ? 'read' : cur));
+        setTwoPageSpread(false);
+        flashNotice('Reading Mode ON — semantic text, inline figures & annotations');
+      } else {
+        flashNotice('Returned to PDF Page Layout');
+      }
+      return next;
+    });
+    setShowOverflowMenu(false);
+    keepChromeAwake();
+  }, [flashNotice, keepChromeAwake]);
+
+  const handleChangeScrollMode = useCallback(
+    (nextMode: ReaderScrollMode) => {
+      setScrollMode(nextMode);
+      if (nextMode === 'vertical') {
+        setTwoPageSpread(false);
+        setTool('read');
+        flashNotice('Continuous Vertical Scroll ON');
+      } else {
+        flashNotice('Horizontal Page Flip ON');
+      }
+      setShowOverflowMenu(false);
+      keepChromeAwake();
+    },
+    [flashNotice, keepChromeAwake]
+  );
+
+  const handleStepPage = useCallback((delta: -1 | 1) => {
+    pageFlipRequestedAtRef.current = nowPerfMs();
+    setPageNumber((p) =>
+      stepSpreadPage(p, delta, totalPagesRef.current, effectiveTwoPageSpreadRef.current)
+    );
+  }, []);
+
+  // Two-finger pinch-to-zoom + Single-finger horizontal swipe-to-flip pages + Ctrl/Cmd+Wheel
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    let activePinch: {
+      initialZoom: number;
+      initialDistance: number;
+      focalX: number;
+      focalY: number;
+      originX: number;
+      originY: number;
+      latestZoom: number;
+    } | null = null;
+
+    let activeSwipe: {
+      startX: number;
+      startY: number;
+      startTime: number;
+      startScrollLeft: number;
+    } | null = null;
+
+    const getTouchDistance = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (
+        selectionOverlayRef.current?.isDragging() ||
+        activePointerIdRef.current !== null ||
+        autoInkPointerIdRef.current !== null
+      ) {
+        cancelPendingLongPress();
+        activeSwipe = null;
+        return;
+      }
+
+      if (e.touches.length >= 2) {
+        cancelPendingLongPress();
+      }
+
+      if (e.touches.length === 2) {
+        activeSwipe = null;
+        setSwipeHint(null);
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = getTouchDistance(t1, t2);
+        if (dist < 10) return;
+
+        const containerRect = container.getBoundingClientRect();
+        const midClientX = (t1.clientX + t2.clientX) / 2;
+        const midClientY = (t1.clientY + t2.clientY) / 2;
+        const focalX = midClientX - containerRect.left;
+        const focalY = midClientY - containerRect.top;
+
+        const pageEl = pageContainerRef.current;
+        const pageRect = pageEl?.getBoundingClientRect();
+        const originX = pageRect ? midClientX - pageRect.left : focalX;
+        const originY = pageRect ? midClientY - pageRect.top : focalY;
+
+        activePinch = {
+          initialZoom: zoomRef.current,
+          initialDistance: dist,
+          focalX,
+          focalY,
+          originX,
+          originY,
+          latestZoom: zoomRef.current,
+        };
+        return;
+      }
+
+      if (e.touches.length === 1 && toolRef.current === 'read') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(
+            'button, a, input, textarea, [role="dialog"], [role="menu"], [data-selection-handle]'
+          )
+        ) {
+          activeSwipe = null;
+          return;
+        }
+        if (selectionOverlayRef.current?.isActive()) {
+          activeSwipe = null;
+          return;
+        }
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          activeSwipe = null;
+          return;
+        }
+        const t = e.touches[0];
+        activeSwipe = {
+          startX: t.clientX,
+          startY: t.clientY,
+          startTime: Date.now(),
+          startScrollLeft: container.scrollLeft,
+        };
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      // CRITICAL Android WebView fix: block native scroll/fling gesture hijack (pointercancel)
+      // during custom handle drags, 1-swipe marking, active annotation strokes, or Stylus Auto-Ink
+      if (
+        selectionOverlayRef.current?.isDragging() ||
+        activePointerIdRef.current !== null ||
+        autoInkPointerIdRef.current !== null
+      ) {
+        e.preventDefault();
+        activeSwipe = null;
+        setSwipeHint(null);
+        return;
+      }
+
+      if (activePinch && e.touches.length === 2) {
+        e.preventDefault();
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const { targetZoom, previewScale } = computePinchZoom(
+          activePinch.initialZoom,
+          activePinch.initialDistance,
+          dist
+        );
+        activePinch.latestZoom = targetZoom;
+        setPinchVisual({
+          scale: previewScale,
+          originX: activePinch.originX,
+          originY: activePinch.originY,
+          liveZoom: targetZoom,
+        });
+        return;
+      }
+
+      if (activeSwipe && e.touches.length === 1 && toolRef.current === 'read') {
+        if (selectionOverlayRef.current?.isActive()) {
+          activeSwipe = null;
+          setSwipeHint(null);
+          return;
+        }
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          activeSwipe = null;
+          setSwipeHint(null);
+          return;
+        }
+        const t = e.touches[0];
+        const dx = t.clientX - activeSwipe.startX;
+        const dy = t.clientY - activeSwipe.startY;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+
+        if (absX > 26 && absX > absY * 1.4) {
+          const dir = dx < 0 ? 'next' : 'prev';
+          const curPage = pageNumberRef.current;
+          const maxPage = totalPagesRef.current;
+          const canGo = dir === 'next' ? curPage < maxPage : curPage > 1;
+          const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+          const atEdge =
+            zoomRef.current <= 1.02 ||
+            maxScrollLeft <= 6 ||
+            (dir === 'next' && activeSwipe.startScrollLeft >= maxScrollLeft - 6) ||
+            (dir === 'prev' && activeSwipe.startScrollLeft <= 6);
+
+          if (canGo && atEdge) {
+            setSwipeHint({
+              direction: dir,
+              targetPage: dir === 'next' ? curPage + 1 : curPage - 1,
+            });
+          } else {
+            setSwipeHint(null);
+          }
+        } else {
+          setSwipeHint(null);
+        }
+      }
+    };
+
+    const finishPinch = () => {
+      if (!activePinch) return;
+      const finished = activePinch;
+      activePinch = null;
+      lastPinchEndAtRef.current = Date.now();
+      setPinchVisual(null);
+      if (Math.abs(finished.latestZoom - finished.initialZoom) >= 0.02) {
+        applyZoomKeepingFocalPoint(finished.latestZoom, finished.focalX, finished.focalY);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (activePinch && e.touches.length < 2) {
+        finishPinch();
+        activeSwipe = null;
+        setSwipeHint(null);
+        return;
+      }
+
+      if (activeSwipe && e.touches.length === 0 && e.changedTouches.length > 0) {
+        const swipe = activeSwipe;
+        activeSwipe = null;
+        setSwipeHint(null);
+
+        if (
+          selectionOverlayRef.current?.isDragging() ||
+          selectionOverlayRef.current?.isActive()
+        ) {
+          return;
+        }
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          return;
+        }
+
+        const t = e.changedTouches[0];
+        const decision = evaluatePageSwipe({
+          deltaX: t.clientX - swipe.startX,
+          deltaY: t.clientY - swipe.startY,
+          durationMs: Date.now() - swipe.startTime,
+          zoom: zoomRef.current,
+          scrollLeft: swipe.startScrollLeft,
+          scrollWidth: container.scrollWidth,
+          clientWidth: container.clientWidth,
+        });
+
+        if (decision === 'next' && pageNumberRef.current < totalPagesRef.current) {
+          lastSwipeFlipAtRef.current = Date.now();
+          setPageNumber((p) =>
+            stepSpreadPage(p, 1, totalPagesRef.current, effectiveTwoPageSpreadRef.current)
+          );
+        } else if (decision === 'prev' && pageNumberRef.current > 1) {
+          lastSwipeFlipAtRef.current = Date.now();
+          setPageNumber((p) =>
+            stepSpreadPage(p, -1, totalPagesRef.current, effectiveTwoPageSpreadRef.current)
+          );
+        }
+      }
+    };
+
+    const handleTouchCancel = () => {
+      finishPinch();
+      activeSwipe = null;
+      setSwipeHint(null);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const containerRect = container.getBoundingClientRect();
+      const factor = Math.exp(-e.deltaY * 0.004);
+      applyZoomKeepingFocalPoint(
+        zoomRef.current * factor,
+        e.clientX - containerRect.left,
+        e.clientY - containerRect.top
+      );
+    };
+
+    const handleContainerScroll = () => {
+      cancelPendingLongPress();
+    };
+
+    container.addEventListener('touchstart', handleTouchStart, { passive: true });
+    container.addEventListener('touchmove', handleTouchMove, { passive: false });
+    container.addEventListener('touchend', handleTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    container.addEventListener('scroll', handleContainerScroll, { passive: true });
+
+    return () => {
+      container.removeEventListener('touchstart', handleTouchStart);
+      container.removeEventListener('touchmove', handleTouchMove);
+      container.removeEventListener('touchend', handleTouchEnd);
+      container.removeEventListener('touchcancel', handleTouchCancel);
+      container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('scroll', handleContainerScroll);
+    };
+  }, [applyZoomKeepingFocalPoint, cancelPendingLongPress, reflowMode, scrollMode, loadError]);
+
+  // Non-passive touch protection on the active annotation drag overlay so finger/stylus strokes
+  // never get hijacked or cancelled by Android WebView touch-pan scroll recognition.
+  useEffect(() => {
+    const overlay = dragOverlayRef.current;
+    if (!overlay || tool === 'read') return;
+
+    const isStylusTouch = (list: TouchList): boolean => {
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i] as Touch & { touchType?: string };
+        if (t.touchType === 'stylus') return true;
+      }
+      return false;
+    };
+
+    const onOverlayTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (!palmRejectionRef.current || isStylusTouch(e.touches)) {
+        e.preventDefault();
+      }
+    };
+
+    const onOverlayTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (
+        !palmRejectionRef.current ||
+        activePointerIdRef.current !== null ||
+        selectionOverlayRef.current?.isDragging() ||
+        isStylusTouch(e.touches)
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    overlay.addEventListener('touchstart', onOverlayTouchStart, { passive: false });
+    overlay.addEventListener('touchmove', onOverlayTouchMove, { passive: false });
+    return () => {
+      overlay.removeEventListener('touchstart', onOverlayTouchStart);
+      overlay.removeEventListener('touchmove', onOverlayTouchMove);
+    };
+  }, [tool, reflowMode, scrollMode, loadError]);
+
+  // Non-passive stylus touchstart guard on the page surface for Read Mode Stylus Auto-Ink
+  useEffect(() => {
+    const pageEl = pageContainerRef.current;
+    if (!pageEl || tool !== 'read') return;
+    const onSurfaceTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0] as Touch & { touchType?: string };
+      if (t.touchType === 'stylus') {
+        e.preventDefault();
+      }
+    };
+    pageEl.addEventListener('touchstart', onSurfaceTouchStart, { passive: false });
+    return () => {
+      pageEl.removeEventListener('touchstart', onSurfaceTouchStart);
+    };
+  }, [tool, reflowMode, scrollMode, loadError]);
+
+  // Keyboard shortcuts (Ctrl/Cmd+F search, + / - / 0 for zoom, ArrowLeft / ArrowRight for page turns)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowDocSearch(true);
+        keepChromeAwake();
+        window.setTimeout(() => docSearchInputRef.current?.focus(), 40);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowLeft' && jumpHistoryRef.current.length > 0) {
+        e.preventDefault();
+        handleJumpBack();
+        return;
+      }
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'in'));
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'out'));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setColumnSnap('full');
+        applyZoomKeepingFocalPoint(1.0);
+      } else if (!showCardModal && !showCompleteSheet && !showSaveSheet) {
+        const pageAction = mapHardwareKeyToPageAction(e.key);
+        if (pageAction === 'next') {
+          e.preventDefault();
+          setPageNumber((p) =>
+            stepSpreadPage(p, 1, totalPagesRef.current, effectiveTwoPageSpreadRef.current)
+          );
+        } else if (pageAction === 'prev') {
+          e.preventDefault();
+          setPageNumber((p) =>
+            stepSpreadPage(p, -1, totalPagesRef.current, effectiveTwoPageSpreadRef.current)
+          );
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [applyZoomKeepingFocalPoint, handleJumpBack, keepChromeAwake, showCardModal, showCompleteSheet, showSaveSheet]);
+
+  const resolveAnnotationText = useCallback((ann: PdfAnnotation): string => {
+    const direct = ann.selectedText?.trim() || ann.noteText?.trim();
+    if (direct) return direct;
+    return extractTextForPdfRects(pageTextItemsRef.current, ann.rects);
+  }, []);
+
+  const openCardModalFromHighlight = useCallback(
+    (highlightedText: string, pageNum: number) => {
+      const cleaned = highlightedText.trim();
+      const cueLabel = currentTopic?.title ?? book.title;
+      setCardFront(cleaned ? `Key takeaway from ${cueLabel} (p. ${pageNum}):` : '');
+      setCardBack(cleaned);
+      clearSnipDraft();
+      setCardError('');
+      setShowCardModal(true);
+    },
+    [currentTopic?.title, book.title, clearSnipDraft]
+  );
+
+  // Extract live selection bounds inside the PDF text layer (supports Android selection handles)
+  const readCurrentSelectionDraft = useCallback((): { text: string; rects: PdfRect[] } | null => {
+    if (toolRef.current !== 'read' || !pageViewport || !pageContainerRef.current) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+
+    const range = sel.getRangeAt(0);
+    if (
+      textLayerRef.current &&
+      !textLayerRef.current.contains(range.commonAncestorContainer) &&
+      !pageContainerRef.current.contains(range.commonAncestorContainer)
+    ) {
+      return null;
+    }
+
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (text.length < 2) return null;
+
+    const containerRect = pageContainerRef.current.getBoundingClientRect();
+    const clientRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 2 && r.height > 2
+    );
+
+    const rawPdfRects: PdfRect[] = clientRects.map((r) => {
+      const lx1 = r.left - containerRect.left;
+      const lx2 = r.right - containerRect.left;
+      const ly1 = r.top - containerRect.top;
+      const ly2 = r.bottom - containerRect.top;
+      return {
+        x1: Math.max(0, lx1 / pageViewport.scale),
+        x2: Math.min(pageViewport.pdfWidth, lx2 / pageViewport.scale),
+        y1: Math.max(0, pageViewport.pdfHeight - ly2 / pageViewport.scale),
+        y2: Math.min(pageViewport.pdfHeight, pageViewport.pdfHeight - ly1 / pageViewport.scale),
+      };
+    });
+
+    const normalized = normalizeHighlightRects(rawPdfRects);
+    if (normalized.length === 0) return null;
+    return { text, rects: normalized };
+  }, [pageViewport]);
+
+  const handleTextSelectionCheck = useCallback(() => {
+    if (nativeAndroid || selectionOverlayRef.current?.isActive()) return;
+    setSelectionDraft(readCurrentSelectionDraft());
+  }, [nativeAndroid, readCurrentSelectionDraft]);
+
+  // Continuous selectionchange listener on non-Android desktop browsers (Android uses custom word-snap handles)
+  useEffect(() => {
+    if (nativeAndroid || tool !== 'read' || !pageViewport || reflowMode || scrollMode === 'vertical') {
+      return;
+    }
+    let timer: number | null = null;
+    const onSelectionChange = () => {
+      if (selectionOverlayRef.current?.isActive()) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (selectionOverlayRef.current?.isActive()) return;
+        setSelectionDraft(readCurrentSelectionDraft());
+      }, 110);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [nativeAndroid, tool, pageViewport, reflowMode, scrollMode, readCurrentSelectionDraft]);
+
+  const commitTextSelectionAnnotation = useCallback(
+    (
+      kind: 'highlight' | 'underline',
+      alsoOpenCard: boolean,
+      overrideColor?: HighlightColor
+    ) => {
+      const draft = selectionDraft ?? (nativeAndroid ? null : readCurrentSelectionDraft());
+      if (!draft) return;
+      const targetPage =
+        'pageNumber' in draft && typeof draft.pageNumber === 'number'
+          ? draft.pageNumber
+          : primaryDisplayPage;
+      const chosenColor = overrideColor ?? highlightColor;
+      const newAnn: PdfAnnotation = {
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: book.id,
+        pageNumber: targetPage,
+        kind,
+        color: chosenColor,
+        rects: normalizeHighlightRects(draft.rects),
+        selectedText: draft.text,
+        createdAt: Date.now(),
+        syncedToPdf: false,
+        source: 'vade',
+      };
+      onAddAnnotation(newAnn);
+      clearTextSelection();
+      flashNotice(
+        kind === 'underline'
+          ? `Underline saved offline on p. ${targetPage} — tap Save PDF to embed`
+          : `Highlight saved offline on p. ${targetPage} — tap Save PDF to embed`
+      );
+
+      if (alsoOpenCard) {
+        openCardModalFromHighlight(draft.text, targetPage);
+      }
+    },
+    [
+      selectionDraft,
+      nativeAndroid,
+      readCurrentSelectionDraft,
+      highlightColor,
+      book.id,
+      primaryDisplayPage,
+      onAddAnnotation,
+      clearTextSelection,
+      flashNotice,
+      openCardModalFromHighlight,
+    ]
+  );
+
+  const handleSwipeAnnotationCommit = useCallback(
+    (
+      kind: 'highlight' | 'underline',
+      draft: { text: string; rects: PdfRect[]; pageNumber?: number }
+    ) => {
+      const normalizedRects = normalizeHighlightRects(draft.rects);
+      if (normalizedRects.length === 0) return;
+      const targetPage = draft.pageNumber ?? primaryDisplayPage;
+      onAddAnnotation({
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: book.id,
+        pageNumber: targetPage,
+        kind,
+        color: highlightColor,
+        rects: normalizedRects,
+        selectedText: draft.text || undefined,
+        createdAt: Date.now(),
+        syncedToPdf: false,
+        source: 'vade',
+      });
+      flashNotice(
+        kind === 'underline'
+          ? `Underline saved on p. ${targetPage} with captured text`
+          : `Highlight saved on p. ${targetPage} with captured text`
+      );
+    },
+    [book.id, primaryDisplayPage, highlightColor, onAddAnnotation, flashNotice]
+  );
+
+  const handleExternalPageSelectionCommit = useCallback(
+    (draft: { text: string; rects: PdfRect[]; pageNumber: number } | null) => {
+      if (draft) {
+        selectionOverlayRef.current?.clear();
+        setSelectionDraft(draft);
+        keepChromeAwake();
+      } else {
+        setSelectionDraft(null);
+      }
+    },
+    [keepChromeAwake]
+  );
+
+  // Bind Android native floating ActionMode context menu callbacks ("Highlight" / "Make Card")
+  useEffect(() => {
+    const win = window as unknown as {
+      __vadeContextAction?: (action: 'highlight' | 'highlight_card') => void;
+    };
+    win.__vadeContextAction = (action) => {
+      commitTextSelectionAnnotation('highlight', action === 'highlight_card');
+    };
+    return () => {
+      delete win.__vadeContextAction;
+    };
+  }, [commitTextSelectionAnnotation]);
+
+  // Pointer coordinate helpers (CSS px & PDF user-space points)
+  const getRelativePoint = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = pageContainerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
+      y: Math.max(0, Math.min(rect.height, e.clientY - rect.top)),
+    };
+  };
+
+  const toPdfInkPoint = useCallback(
+    (pt: { x: number; y: number }, pressure?: number): PdfInkPoint | null => {
+      if (!pageViewport) return null;
+      return {
+        x: Math.max(0, Math.min(pageViewport.pdfWidth, pt.x / pageViewport.scale)),
+        y: Math.max(
+          0,
+          Math.min(pageViewport.pdfHeight, pageViewport.pdfHeight - pt.y / pageViewport.scale)
+        ),
+        p: typeof pressure === 'number' && pressure > 0 ? Number(pressure.toFixed(3)) : undefined,
+      };
+    },
+    [pageViewport]
+  );
+
+  const commitInkStroke = useCallback(
+    (rawStroke: PdfInkPoint[]) => {
+      if (rawStroke.length < 2) return;
+      const simplified = simplifyInkStroke(rawStroke, 1.2);
+      const bounds = computeInkStrokeBounds([simplified], Math.max(2, penStrokeWidth));
+      if (!bounds) return;
+
+      // Average stylus pressure gently modulates saved stroke width
+      const pressures = simplified
+        .map((pt) => pt.p)
+        .filter((p): p is number => typeof p === 'number' && p > 0);
+      const avgP =
+        pressures.length > 0
+          ? pressures.reduce((acc, v) => acc + v, 0) / pressures.length
+          : undefined;
+      const effectiveWidthPdf = avgP
+        ? Number((penStrokeWidth * (0.7 + avgP * 0.65)).toFixed(2))
+        : penStrokeWidth;
+
+      const newInkAnnot: PdfAnnotation = {
+        id: `ink_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: book.id,
+        pageNumber: primaryDisplayPage,
+        kind: 'ink',
+        color: highlightColor,
+        rects: [bounds],
+        strokes: [simplified],
+        strokeWidth: effectiveWidthPdf,
+        createdAt: Date.now(),
+        syncedToPdf: false,
+        source: 'vade',
+      };
+      onAddAnnotation(newInkAnnot);
+      setInkHistory((prev) => ({
+        undo: [...prev.undo.slice(-39), { type: 'add', ann: newInkAnnot }],
+        redo: [],
+      }));
+    },
+    [book.id, primaryDisplayPage, highlightColor, penStrokeWidth, onAddAnnotation]
+  );
+
+  const tryEraseInkStrokeAt = useCallback(
+    (pdfPt: PdfInkPoint) => {
+      const hitId = findHitInkStrokeAnnotation(annotations, primaryDisplayPage, pdfPt, 16);
+      if (!hitId || erasedIdsInDragRef.current.has(hitId)) return;
+      const targetAnn = annotations.find((a) => a.id === hitId);
+      if (!targetAnn) return;
+      erasedIdsInDragRef.current.add(hitId);
+      onDeleteAnnotation(hitId);
+      setInkHistory((prev) => ({
+        undo: [...prev.undo.slice(-39), { type: 'delete', ann: targetAnn }],
+        redo: [],
+      }));
+    },
+    [annotations, primaryDisplayPage, onDeleteAnnotation]
+  );
+
+  const noteStylusActivity = useCallback(() => {
+    lastStylusSeenAtRef.current = Date.now();
+    if (!stylusDetected) {
+      setStylusDetected(true);
+      if (!palmRejectionRef.current) {
+        setPalmRejection(true);
+        flashNotice('Stylus detected — Palm Rejection enabled');
+      }
+    }
+  }, [stylusDetected, flashNotice]);
+
+  // Read Mode surface handlers: Stylus Auto-Ink + 320ms stationary long-press word-snap selection
+  const handlePageSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool !== 'read' || !pageViewport) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, [data-selection-handle]')) return;
+
+    const gate = shouldAcceptAnnotationPointer({
+      pointerType: e.pointerType,
+      tool: 'read',
+      palmRejectionEnabled: palmRejection,
+      lastStylusSeenAt: lastStylusSeenAtRef.current,
+      nowMs: Date.now(),
+      contactWidth: e.width,
+      contactHeight: e.height,
+    });
+    if (gate.accept && gate.autoInk) {
+      cancelPendingLongPress();
+      noteStylusActivity();
+
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic or already-ended pointer id
+      }
+      autoInkPointerIdRef.current = e.pointerId;
+      setIsActiveAnnotationStroke(true);
+      const pt = getRelativePoint(e);
+      const pdfPt = toPdfInkPoint(pt, e.pressure);
+      if (pdfPt) {
+        const stroke = [pdfPt];
+        liveInkStrokeRef.current = stroke;
+        setLiveInkStroke(stroke);
+      }
+      return;
+    }
+
+    // 320ms stationary long-press word-snap selection (alongside instant double-tap)
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (reflowMode || scrollMode === 'vertical') return;
+    cancelPendingLongPress();
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    longPressOriginRef.current = { pointerId, clientX: startX, clientY: startY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      const origin = longPressOriginRef.current;
+      longPressOriginRef.current = null;
+      if (!origin || origin.pointerId !== pointerId) return;
+      if (toolRef.current !== 'read') return;
+      const pageRect = pageContainerRef.current?.getBoundingClientRect();
+      if (!pageRect || pageRect.width <= 0) return;
+      if (
+        selectionOverlayRef.current?.startLongPressWordSelection(
+          origin.pointerId,
+          origin.clientX,
+          origin.clientY,
+          pageRect
+        )
+      ) {
+        window.getSelection()?.removeAllRanges();
+        suppressNextTapUntilRef.current = Date.now() + 650;
+        keepChromeAwake();
+      }
+    }, 320);
+  };
+
+  const handlePageSurfacePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const lp = longPressOriginRef.current;
+    if (lp && lp.pointerId === e.pointerId) {
+      if (Math.hypot(e.clientX - lp.clientX, e.clientY - lp.clientY) > 10) {
+        cancelPendingLongPress();
+      }
+    }
+
+    if (autoInkPointerIdRef.current === e.pointerId && liveInkStrokeRef.current) {
+      e.preventDefault();
+      const pt = getRelativePoint(e);
+      const pdfPt = toPdfInkPoint(pt, e.pressure);
+      if (!pdfPt) return;
+      const prev = liveInkStrokeRef.current;
+      const last = prev[prev.length - 1];
+      if (Math.hypot(pdfPt.x - last.x, pdfPt.y - last.y) >= 0.8) {
+        const next = [...prev, pdfPt];
+        liveInkStrokeRef.current = next;
+        setLiveInkStroke(next);
+      }
+    }
+  };
+
+  const handlePageSurfacePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (longPressOriginRef.current?.pointerId === e.pointerId) {
+      cancelPendingLongPress();
+    }
+    if (autoInkPointerIdRef.current === e.pointerId) {
+      autoInkPointerIdRef.current = null;
+      setIsActiveAnnotationStroke(false);
+      const stroke = liveInkStrokeRef.current;
+      liveInkStrokeRef.current = null;
+      setLiveInkStroke(null);
+      if (stroke && stroke.length >= 2) {
+        commitInkStroke(stroke);
+      }
+    }
+  };
+
+  // Overlay pointer handlers for 1-Swipe Word-Snap Highlight/Underline, Freehand Pen, and Diagram Snip (with Palm Rejection)
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'read' || !pageViewport) return;
+
+    const gate = shouldAcceptAnnotationPointer({
+      pointerType: e.pointerType,
+      tool,
+      palmRejectionEnabled: palmRejection,
+      lastStylusSeenAt: lastStylusSeenAtRef.current,
+      nowMs: Date.now(),
+      contactWidth: e.width,
+      contactHeight: e.height,
+    });
+
+    if (gate.isStylus) {
+      noteStylusActivity();
+    }
+
+    if (!gate.accept) {
+      // Palm or finger rejected under Palm Rejection -> do not capture pointer so user can scroll/pinch cleanly
+      return;
+    }
+
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic or already-ended pointer id
+    }
+    activePointerIdRef.current = e.pointerId;
+    setIsActiveAnnotationStroke(true);
+
+    // 1-Swipe 60fps Word-Snap Highlight / Underline (falls back cleanly to box-drag on scanned/blank areas or straight-line mode)
+    if ((tool === 'highlight' && !straightLineHighlight) || tool === 'underline') {
+      const pageRect = pageContainerRef.current?.getBoundingClientRect();
+      if (
+        pageRect &&
+        selectionOverlayRef.current?.startSwipeSelection(
+          tool,
+          e.pointerId,
+          e.clientX,
+          e.clientY,
+          pageRect
+        )
+      ) {
+        activeSwipeHighlightPointerRef.current = e.pointerId;
+        return;
+      }
+    }
+
+    const pt = getRelativePoint(e);
+
+    if (tool === 'pen') {
+      const pdfPt = toPdfInkPoint(pt, e.pressure);
+      if (penSubTool === 'erase') {
+        erasedIdsInDragRef.current = new Set();
+        if (pdfPt) tryEraseInkStrokeAt(pdfPt);
+        return;
+      }
+      if (pdfPt) {
+        const stroke = [pdfPt];
+        liveInkStrokeRef.current = stroke;
+        setLiveInkStroke(stroke);
+      }
+      return;
+    }
+
+    dragOriginRef.current = pt;
+    if (tool === 'highlight' && straightLineHighlight) {
+      const box = buildStraightLineHighlightBox({
+        startX: pt.x,
+        startY: pt.y,
+        currentX: pt.x,
+        lineHeightPx: 18,
+      });
+      setDragBox({ x1: box.x, y1: box.y, x2: box.x + box.width, y2: box.y + box.height });
+    } else {
+      setDragBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+    }
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+
+    if (activeSwipeHighlightPointerRef.current === e.pointerId) {
+      selectionOverlayRef.current?.updateSwipeSelection(e.pointerId, e.clientX, e.clientY);
+      return;
+    }
+
+    const pt = getRelativePoint(e);
+
+    if (tool === 'pen') {
+      const pdfPt = toPdfInkPoint(pt, e.pressure);
+      if (penSubTool === 'erase') {
+        if (pdfPt) tryEraseInkStrokeAt(pdfPt);
+        return;
+      }
+      if (!liveInkStrokeRef.current || !pdfPt) return;
+      const prev = liveInkStrokeRef.current;
+      const last = prev[prev.length - 1];
+      if (Math.hypot(pdfPt.x - last.x, pdfPt.y - last.y) >= 0.8) {
+        const next = [...prev, pdfPt];
+        liveInkStrokeRef.current = next;
+        setLiveInkStroke(next);
+      }
+      return;
+    }
+
+    if (!dragOriginRef.current) return;
+    if (tool === 'highlight' && straightLineHighlight) {
+      const box = buildStraightLineHighlightBox({
+        startX: dragOriginRef.current.x,
+        startY: dragOriginRef.current.y,
+        currentX: pt.x,
+        lineHeightPx: 18,
+      });
+      setDragBox({
+        x1: box.x,
+        y1: box.y,
+        x2: box.x + box.width,
+        y2: box.y + box.height,
+      });
+      return;
+    }
+    setDragBox({
+      x1: dragOriginRef.current.x,
+      y1: dragOriginRef.current.y,
+      x2: pt.x,
+      y2: pt.y,
+    });
+  };
+
+  const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
+    setIsActiveAnnotationStroke(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (activeSwipeHighlightPointerRef.current === e.pointerId) {
+      activeSwipeHighlightPointerRef.current = null;
+      selectionOverlayRef.current?.finishSwipeSelection(e.pointerId);
+      return;
+    }
+
+    if (tool === 'pen') {
+      if (penSubTool === 'erase') {
+        if (erasedIdsInDragRef.current.size > 0) {
+          flashNotice(
+            `Erased ${erasedIdsInDragRef.current.size} pen stroke${erasedIdsInDragRef.current.size === 1 ? '' : 's'}`
+          );
+        }
+        erasedIdsInDragRef.current = new Set();
+        return;
+      }
+      const stroke = liveInkStrokeRef.current;
+      liveInkStrokeRef.current = null;
+      setLiveInkStroke(null);
+      if (stroke && stroke.length >= 2) {
+        commitInkStroke(stroke);
+      }
+      return;
+    }
+
+    if (!dragBox || !pageViewport) {
+      dragOriginRef.current = null;
+      setDragBox(null);
+      return;
+    }
+
+    const left = Math.min(dragBox.x1, dragBox.x2);
+    const right = Math.max(dragBox.x1, dragBox.x2);
+    const top = Math.min(dragBox.y1, dragBox.y2);
+    const bottom = Math.max(dragBox.y1, dragBox.y2);
+    const w = right - left;
+    const h = bottom - top;
+
+    dragOriginRef.current = null;
+    setDragBox(null);
+
+    if (w < 14) return;
+    if (tool === 'snip' && h < 8) return;
+
+    if (tool === 'highlight' || tool === 'underline') {
+      const effectiveTop = h < 14 ? Math.max(0, (top + bottom) / 2 - 9) : top;
+      const effectiveBottom = h < 14 ? Math.min(pageViewport.height, (top + bottom) / 2 + 9) : bottom;
+      const pdfRect: PdfRect = {
+        x1: left / pageViewport.scale,
+        x2: right / pageViewport.scale,
+        y1: pageViewport.pdfHeight - effectiveBottom / pageViewport.scale,
+        y2: pageViewport.pdfHeight - effectiveTop / pageViewport.scale,
+      };
+      const extractedText = extractTextForPdfRects(pageTextItemsRef.current, [pdfRect]);
+      onAddAnnotation({
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: book.id,
+        pageNumber: primaryDisplayPage,
+        kind: tool,
+        color: highlightColor,
+        rects: normalizeHighlightRects([pdfRect]),
+        selectedText: extractedText || undefined,
+        createdAt: Date.now(),
+        syncedToPdf: false,
+        source: 'vade',
+      });
+      flashNotice(
+        tool === 'underline'
+          ? extractedText
+            ? 'Underline saved with captured text'
+            : 'Underline added to page (ready to embed into PDF)'
+          : extractedText
+          ? 'Highlight saved with captured text'
+          : 'Highlight added to page (ready to embed into PDF)'
+      );
+    } else if (tool === 'snip' && canvasRef.current) {
+      // Crop high-res diagram from rendered PDF canvas and compress to binary WebP Blob (q=0.85)
+      const srcCanvas = canvasRef.current;
+      const dprX = srcCanvas.width / pageViewport.width;
+      const dprY = srcCanvas.height / pageViewport.height;
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = Math.max(1, Math.round(w * dprX));
+      cropCanvas.height = Math.max(1, Math.round(h * dprY));
+      const cctx = cropCanvas.getContext('2d');
+      if (cctx) {
+        cctx.drawImage(
+          srcCanvas,
+          left * dprX,
+          top * dprY,
+          w * dprX,
+          h * dprY,
+          0,
+          0,
+          cropCanvas.width,
+          cropCanvas.height
+        );
+        void canvasToWebpBlob(cropCanvas, 0.85).then(({ blob, mimeType }) => {
+          const previewUrl = URL.createObjectURL(blob);
+          clearSnipDraft();
+          setSnipDraft({
+            blob,
+            previewUrl,
+            mimeType,
+            sizeBytes: blob.size,
+          });
+          setCardFront(
+            currentTopic
+              ? `Recall the key labels/steps in ${currentTopic.title} (p. ${pageNumber})`
+              : `Clinical figure from ${book.title} (p. ${pageNumber})`
+          );
+          setCardBack('');
+          setCardError('');
+          setShowCardModal(true);
+          setTool('read');
+        });
+      }
+    }
+  };
+
+  const pageLocalInkAnnots = useMemo(
+    () =>
+      pageVadeAnnots
+        .filter((a) => a.kind === 'ink' && a.source === 'vade')
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [pageVadeAnnots]
+  );
+
+  const handleUndoLastInkStroke = () => {
+    if (inkHistory.undo.length > 0) {
+      const entry = inkHistory.undo[inkHistory.undo.length - 1];
+      setInkHistory((prev) => ({
+        undo: prev.undo.slice(0, -1),
+        redo: [...prev.redo.slice(-39), entry],
+      }));
+      if (entry.type === 'add') {
+        onDeleteAnnotation(entry.ann.id);
+        flashNotice('Undid pen stroke');
+      } else {
+        onAddAnnotation(entry.ann);
+        flashNotice('Restored erased pen stroke');
+      }
+      return;
+    }
+    const latest = pageLocalInkAnnots[0];
+    if (!latest) return;
+    onDeleteAnnotation(latest.id);
+    setInkHistory((prev) => ({
+      undo: prev.undo,
+      redo: [...prev.redo.slice(-39), { type: 'add', ann: latest }],
+    }));
+    flashNotice('Undid last pen stroke');
+  };
+
+  const handleRedoInkStroke = () => {
+    if (inkHistory.redo.length === 0) return;
+    const entry = inkHistory.redo[inkHistory.redo.length - 1];
+    setInkHistory((prev) => ({
+      undo: [...prev.undo.slice(-39), entry],
+      redo: prev.redo.slice(0, -1),
+    }));
+    if (entry.type === 'add') {
+      onAddAnnotation(entry.ann);
+      flashNotice('Redid pen stroke');
+    } else {
+      onDeleteAnnotation(entry.ann.id);
+      flashNotice('Re-erased pen stroke');
+    }
+  };
+
+  const handleSaveCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const hasMasks = Boolean(snipDraft && occlusionMasks.length > 0);
+    if (cardFront.trim().length < 4 || (!hasMasks && cardBack.trim().length < 4)) {
+      setCardError(
+        hasMasks
+          ? 'Please add a short clinical prompt (at least 4 characters).'
+          : 'Please add both a clinical prompt and answer (at least 4 characters each).'
+      );
+      return;
+    }
+
+    setCardSaving(true);
+    try {
+      let imageBlobId: string | undefined;
+      if (snipDraft) {
+        imageBlobId = `cimg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        await saveCardImageBlob(imageBlobId, snipDraft.blob);
+      }
+
+      const drafts = buildOcclusionStudyCards({
+        baseDraft: {
+          bookId: book.id,
+          bookTitle: book.title,
+          topicId: currentTopic?.id ?? `${book.id}_p${pageNumber}`,
+          topicTitle: currentTopic?.title ?? `Page ${pageNumber}`,
+          pageNumber,
+          front: cardFront.trim(),
+          back: cardBack.trim(),
+          imageBlobId,
+        },
+        masks: snipDraft ? occlusionMasks : [],
+        mode: occlusionCardMode,
+      });
+
+      if (drafts.length > 1) {
+        onAddCards(drafts);
+      } else if (drafts.length === 1) {
+        onAddCard(drafts[0]);
+      }
+
+      setShowCardModal(false);
+      setCardFront('');
+      setCardBack('');
+      clearSnipDraft();
+      flashNotice(
+        drafts.length > 1
+          ? `Saved ${drafts.length} image-occlusion flashcards (WebP)`
+          : hasMasks
+          ? 'Image occlusion card saved to your recall deck (WebP)'
+          : 'Clinical pearl saved to your spaced-review deck'
+      );
+    } catch {
+      setCardError('Could not save diagram image locally. Please try again.');
+    } finally {
+      setCardSaving(false);
+    }
+  };
+
+  // Real ISO 32000 PDF annotation embedding + Native Android SAF In-Place Overwrite (or Web Share / Download)
+  const handleEmbedAndExportPdf = async () => {
+    setSaveBusy(true);
+    try {
+      const useNativeSafWrite = isNativeAndroid() && Boolean(book.nativeSafUri);
+
+      if (useNativeSafWrite && book.nativeSafUri) {
+        const originalBytes = await readFullPdfBytesFromNativeSaf(
+          book.nativeSafUri,
+          book.fileSizeBytes
+        );
+        const { bytes: savedBytes, embeddedCount } = await embedAnnotationsIntoPdf(
+          originalBytes,
+          annotations
+        );
+        await writePdfBytesInPlaceToNativeSaf(book.nativeSafUri, savedBytes);
+        onMarkAnnotationsSynced(book.id, savedBytes.byteLength);
+        setShowSaveSheet(false);
+        flashNotice(
+          `Saved ${embeddedCount} ISO PDF annotation${embeddedCount === 1 ? '' : 's'} directly into ${book.fileName} on device storage`
+        );
+        return;
+      }
+
+      const blob = await getPdfBlob(book.id);
+      if (!blob) throw new Error('Original PDF not found offline.');
+      const originalBytes = new Uint8Array(await blob.arrayBuffer());
+      const { bytes: savedBytes, embeddedCount } = await embedAnnotationsIntoPdf(
+        originalBytes,
+        annotations
+      );
+
+      const updatedBlob = new Blob([new Uint8Array(savedBytes)], { type: 'application/pdf' });
+      // Persist updated annotated PDF back into IndexedDB so future opens include real PDF /Annots
+      await savePdfBlob(book.id, updatedBlob);
+      onMarkAnnotationsSynced(book.id, updatedBlob.size);
+
+      const outFileName = book.fileName.toLowerCase().endsWith('.pdf')
+        ? book.fileName
+        : `${book.fileName}.pdf`;
+      const pdfFile = new File([updatedBlob], outFileName, { type: 'application/pdf' });
+
+      const triggerBlobDownload = (dlBlob: Blob, dlName: string) => {
+        const url = URL.createObjectURL(dlBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = dlName;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, 15_000);
+      };
+
+      // Prefer native Android Share Sheet on OnePlus Ace 5 if supported, else standard download
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [pdfFile] })
+      ) {
+        try {
+          await navigator.share({
+            files: [pdfFile],
+            title: book.title,
+            text: `${embeddedCount} PDF annotations embedded by Vade`,
+          });
+        } catch {
+          // User dismissed share sheet; still provide direct download fallback
+          triggerBlobDownload(updatedBlob, outFileName);
+        }
+      } else {
+        triggerBlobDownload(updatedBlob, outFileName);
+      }
+
+      setShowSaveSheet(false);
+      flashNotice(
+        embeddedCount > 0
+          ? `Embedded ${embeddedCount} native PDF annotation${embeddedCount === 1 ? '' : 's'} into ${outFileName}`
+          : `Exported annotated ${outFileName}`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Memory limit reached — try XFDF export for 400+ MB files.';
+      flashNotice(`Could not write PDF: ${msg}`);
+      onJobError?.({
+        id: `pdf-save-err-${Date.now()}`,
+        title: 'Could Not Save Annotated PDF',
+        summary: `Vade could not embed annotations directly into "${book.fileName}".`,
+        details: [msg, 'Tip: Use Export .XFDF Sidecar for very large (400+ MB) PDF textbooks.'],
+        severity: 'error',
+      });
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
+  const handleExportXfdf = () => {
+    const xfdf = exportAnnotationsAsXfdf(book.fileName, annotations);
+    const blob = new Blob([xfdf], { type: 'application/vnd.adobe.xfdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${book.fileName.replace(/\.pdf$/i, '')}.xfdf`;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 15_000);
+    setShowSaveSheet(false);
+    flashNotice('Exported Xodo/Adobe .xfdf annotation sidecar');
+  };
+
+  // Gentle active-recall completion gate
+  const handleConfirmComplete = () => {
+    if (!currentTopic) return;
+    let totalCardsForTopic = topicCards.length;
+
+    if (totalCardsForTopic === 0) {
+      if (quickPearlFront.trim().length < 4 || quickPearlBack.trim().length < 4) {
+        setCompleteError(
+          'Capture at least 1 clinical pearl or card (prompt + takeaway) to lock in active recall.'
+        );
+        return;
+      }
+      onAddCard({
+        bookId: book.id,
+        bookTitle: book.title,
+        topicId: currentTopic.id,
+        topicTitle: currentTopic.title,
+        pageNumber,
+        front: quickPearlFront.trim(),
+        back: quickPearlBack.trim(),
+      });
+      totalCardsForTopic = 1;
+    }
+
+    onCompleteTopic(book.id, currentTopic.id, selectedConfidence, totalCardsForTopic);
+    setQuickPearlFront('');
+    setQuickPearlBack('');
+    setCompleteError('');
+    setShowCompleteSheet(false);
+    flashNotice(`Marked "${currentTopic.title}" complete (${selectedConfidence})`);
+  };
+
+  const handleScrollViewport = (e: React.UIEvent<HTMLDivElement>) => {
+    const top = e.currentTarget.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = top;
+
+    if (Date.now() < ignoreScrollHideUntilRef.current || hasPinnedOverlay) {
+      return;
+    }
+    if (top - prevTop > 36 && top > 44 && chromeVisible) {
+      setChromeVisible(false);
+    }
+  };
+
+  const handleViewportTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (tool !== 'read' || loadError) return;
+    if (Date.now() < suppressNextTapUntilRef.current) return;
+    if (Date.now() - lastPinchEndAtRef.current < 320) return;
+    if (Date.now() - lastSwipeFlipAtRef.current < 320) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, textarea, [role="dialog"], [role="menu"], [data-selection-handle]'
+      )
+    ) {
+      return;
+    }
+
+    const blockingModalOpen =
+      showDocSearch ||
+      showBookmarksDrawer ||
+      showToc ||
+      showCardModal ||
+      showCompleteSheet ||
+      showSaveSheet ||
+      Boolean(activeAnnotNoteId) ||
+      reflowSelectionActive;
+
+    const isOnSecondarySpread = Boolean(
+      target?.closest('[data-testid="pdf-spread-secondary-page"]')
+    );
+    const now = Date.now();
+    const prevTap = lastTapRef.current;
+    const isDoubleTap =
+      !isOnSecondarySpread &&
+      !blockingModalOpen &&
+      !showOverflowMenu &&
+      prevTap !== null &&
+      now - prevTap.time <= 320 &&
+      Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) <= 44;
+
+    // Instant double-tap: select word under finger (< 16ms) with 60fps teardrop handles;
+    // double-tapping blank margin / whitespace preserves 2-column smart zoom snap.
+    if (isDoubleTap) {
+      lastTapRef.current = null;
+      cancelPendingLongPress();
+      const pageRect = pageContainerRef.current?.getBoundingClientRect();
+      const vp = pageViewportRef.current;
+      if (pageRect && pageRect.width > 0) {
+        if (
+          vp &&
+          !reflowMode &&
+          scrollMode !== 'vertical' &&
+          e.clientX >= pageRect.left &&
+          e.clientX <= pageRect.right &&
+          e.clientY >= pageRect.top &&
+          e.clientY <= pageRect.bottom
+        ) {
+          const relX = e.clientX - pageRect.left;
+          const relY = e.clientY - pageRect.top;
+          const pdfX = relX / vp.scale;
+          const pdfY = vp.pdfHeight - relY / vp.scale;
+          if (selectionOverlayRef.current?.selectWordAtPdfPoint(pdfX, pdfY, 18)) {
+            window.getSelection()?.removeAllRanges();
+            keepChromeAwake();
+            return;
+          }
+        }
+        if (selectionOverlayRef.current?.isActive()) {
+          clearTextSelection();
+        }
+        const tapXRatio = Math.max(
+          0,
+          Math.min(1, (e.clientX - pageRect.left) / pageRect.width)
+        );
+        handleColumnSnap(tapXRatio);
+        return;
+      }
+    }
+
+    // Single tap while custom selection is active: dismiss cleanly (while still recording tap so double-tap on another word works seamlessly)
+    if (selectionOverlayRef.current?.isActive()) {
+      lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      clearTextSelection();
+      return;
+    }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      return;
+    }
+    if (showOverflowMenu) {
+      setShowOverflowMenu(false);
+      return;
+    }
+    if (hasPinnedOverlay) return;
+
+    lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+
+    // E-Ink hardware ergonomics: left/right margin taps flip pages without swipe ghosting
+    if (isEinkReader && einkTapZones) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width > 0) {
+        const xFrac = (e.clientX - rect.left) / rect.width;
+        const zone = evaluateEinkTapZone(xFrac, true);
+        if (zone === 'next' && pageNumber < totalPages) {
+          handleStepPage(1);
+          return;
+        }
+        if (zone === 'prev' && pageNumber > 1) {
+          handleStepPage(-1);
+          return;
+        }
+      }
+    }
+
+    setChromeVisible((visible) => {
+      const next = !visible;
+      if (next) {
+        setChromeActivityNonce((n) => n + 1);
+      }
+      return next;
+    });
+  };
+
+  const handlePageJumpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(pageJumpInput, 10);
+    if (!Number.isFinite(parsed)) {
+      setPageJumpInput(String(pageNumber));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(totalPages, parsed));
+    setPageNumber(clamped);
+    setPageJumpInput(String(clamped));
+    setShowOverflowMenu(false);
+    keepChromeAwake();
+  };
+
+  return (
+    <div
+      data-chrome-visible={effectiveChromeVisible ? 'true' : 'false'}
+      data-eink-mode={isEinkReader ? 'true' : 'false'}
+      data-eink-dark={isEinkDark ? 'true' : 'false'}
+      data-reflow-mode={reflowMode ? 'true' : 'false'}
+      data-scroll-mode={scrollMode}
+      data-eink-tap-zones={isEinkReader && einkTapZones ? 'true' : 'false'}
+      data-auto-crop={autoCropMargins ? 'true' : 'false'}
+      data-column-snap={columnSnap}
+      data-spread-mode={spreadPair.isSpreadActive && spreadPair.rightPage !== null ? 'two-page' : 'single'}
+      className="fixed inset-0 z-40 overflow-hidden touch-manipulation bg-[#F2F4F7] dark:bg-[#090C0F] eink:bg-white eink-dark:bg-black lg:flex"
+    >
+      {/* Optional brief full-black/white flash to clear residual E-Ink display ghosting */}
+      {einkRefreshing && (
+        <div
+          aria-hidden="true"
+          data-testid="eink-refresh-flash"
+          className={`fixed inset-0 z-[100] pointer-events-none ${isEinkDark ? 'bg-white' : 'bg-black'}`}
+        />
+      )}
+
+      {/* Table of Contents: Modal slide-over on phones, Docked Left Split-Pane on Tablets (>=1024px) */}
+      <ReaderTocPanel
+        open={showToc}
+        book={book}
+        currentTopic={currentTopic}
+        bookProgress={bookProgress}
+        onClose={() => setShowToc(false)}
+        onSelectTopic={(t) => setPageNumber(t.startPage)}
+        onExcludeTopic={onExcludeTopic}
+        onNotice={flashNotice}
+      />
+
+      {/* Center Live PDF Viewport Pane (shrinks gracefully alongside docked Tablet panes) */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+      {/* Modular Memoized Top Reader Bar (Search, Bookmarks, 2-Page Spread, TOC, Save PDF, Tool Sub-bar) */}
+      <ReaderTopBar
+        visible={effectiveChromeVisible}
+        bookTitle={book.title}
+        currentTopic={currentTopic ?? null}
+        spreadPair={spreadPair}
+        totalPages={totalPages}
+        autoCropMargins={autoCropMargins}
+        columnSnap={columnSnap}
+        canSpread={canSpread}
+        twoPageSpread={twoPageSpread}
+        reflowMode={reflowMode}
+        bookmarkCount={bookBookmarks.length}
+        isCurrentPageBookmarked={isCurrentPageBookmarked}
+        showDocSearch={showDocSearch}
+        showBookmarksDrawer={showBookmarksDrawer}
+        showToc={showToc}
+        unsavedAnnotCount={unsavedVadeAnnots.length}
+        docSearchInputRef={docSearchInputRef}
+        docSearchQuery={docSearchQuery}
+        docSearchScanning={docSearchScanning}
+        docSearchMatchCount={docSearchMatches.length}
+        docSearchIdx={docSearchIdx}
+        onChangeDocSearchQuery={setDocSearchQuery}
+        onStepDocSearchMatch={handleStepDocSearchMatch}
+        onCloseDocSearch={() => setShowDocSearch(false)}
+        tool={tool}
+        highlightColor={highlightColor}
+        straightLineHighlight={straightLineHighlight}
+        penSubTool={penSubTool}
+        penStrokeWidth={penStrokeWidth}
+        palmRejection={palmRejection}
+        canUndoInk={inkHistory.undo.length > 0 || pageLocalInkAnnots.length > 0}
+        canRedoInk={inkHistory.redo.length > 0}
+        onBack={handleExitReader}
+        onToggleDocSearch={() => {
+          setShowOverflowMenu(false);
+          setShowDocSearch((open) => {
+            const next = !open;
+            if (next) {
+              window.setTimeout(() => docSearchInputRef.current?.focus(), 40);
+            }
+            return next;
+          });
+        }}
+        onToggleBookmarks={() => {
+          setShowOverflowMenu(false);
+          setShowBookmarksDrawer((open) => !open);
+        }}
+        onToggleTwoPageSpread={handleToggleTwoPageSpread}
+        onToggleReflowMode={handleToggleReflowMode}
+        onToggleToc={() => {
+          setShowOverflowMenu(false);
+          setShowToc((open) => !open);
+        }}
+        onOpenSaveSheet={() => {
+          setShowOverflowMenu(false);
+          setShowSaveSheet(true);
+        }}
+        onSelectColor={(col) => {
+          setHighlightColor(col);
+          if (tool === 'pen' && penSubTool === 'erase') setPenSubTool('draw');
+        }}
+        onToggleStraightLineHighlight={() => {
+          setStraightLineHighlight((v) => {
+            const next = !v;
+            flashNotice(
+              next
+                ? 'Straight-Line Highlighter ON — drags lock horizontal'
+                : 'Straight-Line Highlighter OFF — free box mode'
+            );
+            return next;
+          });
+        }}
+        onSelectPenSubTool={setPenSubTool}
+        onSelectPenStrokeWidth={setPenStrokeWidth}
+        onUndoInk={handleUndoLastInkStroke}
+        onRedoInk={handleRedoInkStroke}
+        onTogglePalmRejection={() => {
+          setPalmRejection((v) => {
+            const next = !v;
+            flashNotice(
+              next
+                ? 'Palm Rejection ON — Stylus draws, finger scrolls'
+                : 'Palm Rejection OFF — Touch & stylus can draw'
+            );
+            return next;
+          });
+        }}
+        onFinishTool={() => setTool('read')}
+      />
+
+      {/* Cross-Book Return Trail & Internal Hyperlink Jump-Back Controls */}
+      {(crossBookReturnEntry || jumpHistory.length > 0) && !showDocSearch && (
+        <div
+          className={`fixed left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] transition-all duration-200 ${
+            effectiveChromeVisible
+              ? tool !== 'read'
+                ? 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'top-[calc(58px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : 'top-[calc(12px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+          }`}
+        >
+          {crossBookReturnEntry && onReturnToOriginBook && (
+            <button
+              type="button"
+              data-testid="cross-book-return-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReturnToOriginBook();
+              }}
+              aria-label={`Return to ${crossBookReturnEntry.bookTitle}, page ${crossBookReturnEntry.pageNumber}`}
+              className="inline-flex items-center gap-1.5 min-h-[36px] max-w-[280px] px-3 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-xs font-semibold text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black shadow-md hover:opacity-95 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Return: {crossBookReturnEntry.bookTitle}
+              </span>
+              <span className="font-mono-num shrink-0 opacity-85">
+                · p. {crossBookReturnEntry.pageNumber}
+              </span>
+            </button>
+          )}
+
+          {jumpHistory.length > 0 && (
+            <button
+              type="button"
+              data-testid="pdf-jump-back-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleJumpBack();
+              }}
+              aria-label={`Return to page ${jumpHistory[jumpHistory.length - 1].pageNumber}`}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white border border-[#1E4D45]/30 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-md backdrop-blur-md hover:bg-[#1E4D45]/8 dark:hover:bg-[#1F2A33] eink:hover:bg-neutral-100 whitespace-nowrap"
+            >
+              <Undo2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="font-mono-num">
+                Back to p. {jumpHistory[jumpHistory.length - 1].pageNumber}
+                {jumpHistory.length > 1 ? ` (${jumpHistory.length})` : ''}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Calm Visual Hint When Moving Between Topics (hidden while In-Doc Search bar is open) */}
+      {topicTransitionHint && !showDocSearch && (
+        <div
+          key={topicTransitionHint.id}
+          role="status"
+          aria-live="polite"
+          data-testid="topic-transition-hint"
+          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-sm transition-all duration-200 ${
+            effectiveChromeVisible
+              ? tool === 'highlight' || tool === 'underline' || tool === 'pen'
+                ? jumpHistory.length > 0
+                  ? 'top-[calc(146px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : jumpHistory.length > 0
+                ? 'top-[calc(100px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : jumpHistory.length > 0
+              ? 'top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : 'top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setTopicTransitionHint(null)}
+            aria-label={`Moved to topic ${topicTransitionHint.toTitle}. Tap to dismiss`}
+            className="w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#14191F]/94 dark:bg-[#172028]/96 eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white border border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg backdrop-blur-md"
+          >
+            <span className="w-6 h-6 rounded-lg bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#7CD0BF] eink:text-white eink-dark:text-black flex items-center justify-center shrink-0">
+              {topicTransitionHint.direction === 'forward' ? (
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#7CD0BF] eink:text-neutral-700 eink-dark:text-neutral-300 leading-none">
+                {topicTransitionHint.direction === 'forward' ? 'Next Topic' : 'Previous Topic'} · {topicTransitionHint.pageRange}
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-white eink:text-black eink-dark:text-white truncate leading-tight">
+                {topicTransitionHint.toTitle}
+              </p>
+            </div>
+            <X className="w-3.5 h-3.5 text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Subtle transient feedback banner */}
+      {statusNotice &&
+        !showOverflowMenu &&
+        !selectionDraft &&
+        !activeAnnotNoteId &&
+        !reflowSelectionActive && (
+        <div
+          role="status"
+          className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] px-4 py-2 rounded-xl text-center text-xs font-medium bg-[#1E4D45]/95 dark:bg-[#1F3A36]/95 eink:bg-black eink-dark:bg-white text-white dark:text-[#D5F0EA] eink:text-white eink-dark:text-black eink:border eink:border-black eink-dark:border eink-dark:border-white shadow-lg backdrop-blur-md transition-all duration-200 ${
+            effectiveChromeVisible
+              ? 'bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+              : 'bottom-[calc(16px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+          }`}
+        >
+          {statusNotice}
+        </div>
+      )}
+
+      {/* Full-Viewport Scrollable PDF Surface (Reflow Mode, Continuous Vertical Scroll, or Horizontal Flip) */}
+      <div className="relative h-full w-full flex flex-col min-h-0">
+        {!loadError && reflowMode && pdfDoc ? (
+          <div
+            className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
+              effectiveChromeVisible
+                ? 'pb-[calc(58px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'pb-[max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
+            } ${
+              !effectiveChromeVisible
+                ? 'pt-[max(0.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+                : showDocSearch && tool !== 'read'
+                ? 'pt-[calc(148px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : showDocSearch
+                ? 'pt-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : tool !== 'read'
+                ? 'pt-[calc(98px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(50px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+            }`}
+          >
+            <ReaderReflowView
+              pdfDoc={pdfDoc}
+              bookId={book.id}
+              totalPages={totalPages}
+              currentPage={pageNumber}
+              paperMode={paperMode}
+              annotations={annotations}
+              tool={tool}
+              highlightColor={highlightColor}
+              onSelectHighlightColor={setHighlightColor}
+              onVisiblePageChange={(pg) => {
+                setPageNumber(pg);
+              }}
+              onToggleChrome={() => setChromeVisible((v) => !v)}
+              onSelectionActiveChange={setReflowSelectionActive}
+              onOpenPageInLayout={(pg) => {
+                setPageNumber(pg);
+                setReflowMode(false);
+                flashNotice(`Opened p. ${pg} in Page View`);
+              }}
+              onCreateAnnotationFromReflow={({
+                pageNumber: pg,
+                kind,
+                color,
+                selectedText,
+                rects,
+                openNoteEditor,
+              }) => {
+                const newAnn: PdfAnnotation = {
+                  id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  bookId: book.id,
+                  pageNumber: pg,
+                  kind,
+                  color,
+                  rects,
+                  selectedText,
+                  createdAt: Date.now(),
+                  source: 'vade',
+                  syncedToPdf: false,
+                };
+                onAddAnnotation(newAnn);
+                if (openNoteEditor) {
+                  setReflowSelectedAnnot(newAnn);
+                  setAutoEditAnnotNote(true);
+                  setActiveAnnotNoteId(newAnn.id);
+                } else {
+                  flashNotice(
+                    kind === 'underline'
+                      ? `Underlined passage on p. ${pg}`
+                      : `Highlighted passage on p. ${pg}`
+                  );
+                }
+              }}
+              onSelectAnnotation={(ann, opts) => {
+                setReflowSelectedAnnot(ann);
+                setAutoEditAnnotNote(Boolean(opts?.autoEditNote));
+                setActiveAnnotNoteId(ann.id);
+              }}
+              onCreateCardFromText={(pg, text) => {
+                openCardModalFromHighlight(text, pg);
+              }}
+              onCompareAcrossBooks={(text) => {
+                openCrossLookup(text);
+              }}
+              onCopyPassage={() => {
+                flashNotice('Copied selected passage');
+              }}
+            />
+          </div>
+        ) : !loadError && scrollMode === 'vertical' && pdfDoc ? (
+          <div
+            className={`flex-1 flex flex-col min-h-0 pb-[calc(64px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
+              showDocSearch
+                ? 'pt-[calc(108px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+            }`}
+          >
+            <ReaderVerticalScrollView
+              pdfDoc={pdfDoc}
+              bookId={book.id}
+              totalPages={totalPages}
+              currentPage={pageNumber}
+              targetWidth={Math.max(260, Math.min(containerWidth - 24, 960))}
+              zoom={zoom}
+              paperMode={paperMode}
+              annotations={annotations}
+              searchMatchesByPage={searchMatchesByPage}
+              activeSearchMatchId={activeDocSearchMatch?.id ?? null}
+              highlightColor={highlightColor}
+              penStrokeWidth={penStrokeWidth}
+              tool={tool}
+              activeSelectionPage={selectionDraft?.pageNumber ?? null}
+              selectionClearNonce={selectionClearNonce}
+              onVisiblePageChange={(pg) => {
+                setPageNumber(pg);
+              }}
+              onSelectAnnotation={(id) =>
+                setActiveAnnotNoteId((prev) => (prev === id ? null : id))
+              }
+              onActivatePdfLink={handleActivatePdfLink}
+              onToggleChrome={() => setChromeVisible((v) => !v)}
+              onSelectionCommit={handleExternalPageSelectionCommit}
+              onSwipeAnnotationCommit={handleSwipeAnnotationCommit}
+              onSelectionDraggingChange={handleSelectionDraggingChange}
+            />
+          </div>
+        ) : (
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScrollViewport}
+          onClick={handleViewportTap}
+          className={`h-full w-full overflow-auto px-3 pb-[calc(84px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
+            showDocSearch
+              ? 'pt-[calc(112px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : 'pt-[calc(60px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+          }`}
+        >
+          {loadError ? (
+            <div
+              data-testid="reader-missing-pdf-card"
+              className="mx-auto my-12 max-w-md rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 text-center space-y-3"
+            >
+              <p className="text-sm font-medium text-rose-700 dark:text-rose-400 eink:text-black eink-dark:text-white break-words">
+                {loadError}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-white/80">
+                If this textbook was moved or restored from a backup onto a new device, relink the local PDF file to restore reading with all your highlights intact.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                {onRelinkPdf && (
+                  <button
+                    type="button"
+                    data-testid="reader-relink-pdf-btn"
+                    onClick={() => onRelinkPdf(book.id)}
+                    className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
+                  >
+                    <FilePlus2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Relink Local PDF</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExitReader}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white text-xs font-semibold"
+                >
+                  Return to Library
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={pageFlipContainerRef}
+              className={
+                spreadPair.isSpreadActive && spreadPair.rightPage !== null
+                  ? 'mx-auto flex items-start justify-center gap-3 w-fit'
+                  : 'w-fit mx-auto'
+              }
+            >
+            <div
+              ref={pageContainerRef}
+              data-testid="pdf-page-surface"
+              data-auto-crop={autoCropMargins ? 'on' : 'off'}
+              data-column-snap={columnSnap}
+              data-prerender-cache-hit={lastRenderCacheHit ? 'true' : 'false'}
+              data-prerender-cached-pages={cachedPagesList.join(',')}
+              data-native-custom-selection={nativeAndroid ? 'true' : 'false'}
+              onMouseUp={nativeAndroid ? undefined : handleTextSelectionCheck}
+              onTouchEnd={nativeAndroid ? undefined : handleTextSelectionCheck}
+              onContextMenu={(e) => {
+                if (nativeAndroid || selectionOverlayRef.current?.isActive()) {
+                  e.preventDefault();
+                }
+              }}
+              onPointerDown={handlePageSurfacePointerDown}
+              onPointerMove={handlePageSurfacePointerMove}
+              onPointerUp={handlePageSurfacePointerUp}
+              onPointerCancel={handlePageSurfacePointerUp}
+              className={`relative isolate ${
+                spreadPair.isSpreadActive && spreadPair.rightPage !== null ? 'shrink-0' : 'mx-auto'
+              } rounded-sm ${nativeAndroid ? 'select-none' : 'select-text'} ${
+                isSelectionDragging || isActiveAnnotationStroke ? 'touch-none' : ''
+              } ${
+                isEinkDark
+                  ? 'box-content bg-black border border-white'
+                  : isEinkLight
+                  ? 'box-content bg-white border border-black'
+                  : nightPaper
+                  ? 'bg-[#1C1F22] shadow-md'
+                  : 'bg-white shadow-md'
+              }`}
+              style={
+                pageViewport
+                  ? {
+                      width: `${pageViewport.width}px`,
+                      height: `${pageViewport.height}px`,
+                      transform: pinchVisual ? `scale(${pinchVisual.scale})` : undefined,
+                      transformOrigin: pinchVisual
+                        ? `${pinchVisual.originX}px ${pinchVisual.originY}px`
+                        : undefined,
+                      willChange: pinchVisual ? 'transform' : undefined,
+                    }
+                  : { minHeight: '72vh', width: 'min(92vw, 680px)' }
+              }
+            >
+            <canvas
+              ref={canvasRef}
+              className={`block ${
+                isEinkDark
+                  ? 'vade-pdf-eink-dark-paper'
+                  : isEinkLight
+                  ? 'vade-pdf-eink-paper'
+                  : nightPaper
+                  ? 'vade-pdf-night-paper'
+                  : ''
+              }`}
+            />
+
+            {/* Selectable transparent PDF text layer (disabled DOM user-select on native Android in favor of custom word-snap handles) */}
+            <div
+              ref={textLayerRef}
+              className={`vade-pdf-text-layer ${
+                nativeAndroid ? 'vade-pdf-text-layer--native-custom' : ''
+              } ${tool !== 'read' ? 'pointer-events-none' : ''}`}
+            />
+
+            {/* Non-occluding mid-page passage / internal link / section start bookmark */}
+            {headingMarkerFrac !== null && !markerDismissed && pageViewport && (() => {
+              const isLinkLanding =
+                activeLinkLanding !== null && activeLinkLanding.pageNumber === pageNumber;
+              const isTargetedPassage =
+                isLinkLanding ||
+                (pageNumber === initialPage && typeof targetYFraction === 'number');
+              const cueLabel = isLinkLanding
+                ? activeLinkLanding.label
+                : isTargetedPassage && targetPassageLabel
+                ? targetPassageLabel
+                : 'Section start';
+              return (
+                <div
+                  data-testid="pdf-passage-marker"
+                  className="pointer-events-none absolute left-0 right-0 z-10 border-t border-dashed border-[#1E4D45]/40 dark:border-[#66BFAF]/45 eink:border-black eink-dark:border-white"
+                  style={{ top: `${headingMarkerFrac * pageViewport.height}px` }}
+                >
+                  {isTargetedPassage && (
+                    <div
+                      aria-hidden="true"
+                      className="w-full h-20 bg-[#1E4D45]/[0.05] dark:bg-[#4DA897]/[0.08] eink:bg-transparent eink-dark:bg-transparent"
+                    />
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-0.5 w-[3px] h-6 rounded-r-full bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setMarkerDismissed(true)}
+                    aria-label={`Dismiss ${cueLabel} indicator`}
+                    className="pointer-events-auto absolute right-1.5 bottom-full mb-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/95 dark:bg-[#0E1318]/95 eink:bg-white eink-dark:bg-black border border-[#1E4D45]/30 dark:border-[#4DA897]/40 eink:border-black eink-dark:border-white text-[10px] font-medium tracking-wide text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white shadow-xs whitespace-nowrap"
+                  >
+                    <span>{cueLabel}</span>
+                    <X className="w-2.5 h-2.5 opacity-75" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* Isolated Memoized SVG Highlights, Search Matches, Underlines, Pen Ink, Note Dots & PDF Links */}
+            {pageViewport && (
+              <ReaderAnnotationLayer
+                pageViewport={pageViewport}
+                annotations={visiblePageAnnots}
+                searchMatches={pageDocSearchMatches}
+                activeSearchMatchId={activeDocSearchMatch?.id ?? null}
+                pageLinks={pageLinks}
+                liveInkStroke={liveInkStroke}
+                highlightColor={highlightColor}
+                penStrokeWidth={penStrokeWidth}
+                tool={tool}
+                isEinkReader={isEinkReader}
+                isDarkEink={isEinkDark}
+                nightPaper={nightPaper}
+                onSelectAnnotation={(id) =>
+                  setActiveAnnotNoteId((prev) => (prev === id ? null : id))
+                }
+                onActivatePdfLink={handleActivatePdfLink}
+              />
+            )}
+
+            {/* 60fps Imperative Direct-DOM Selection Handles + 1-Swipe Highlight/Underline + 1.65x Canvas Loupe */}
+            {pageViewport && (
+              <ReaderSelectionOverlay
+                ref={selectionOverlayRef}
+                pageViewport={pageViewport}
+                pageContainerRef={pageContainerRef}
+                pdfCanvasRef={canvasRef}
+                getSpatialIndex={getPageSpatialIndex}
+                highlightColor={highlightColor}
+                isEinkReader={isEinkReader}
+                isDarkEink={isEinkDark}
+                nightPaper={nightPaper}
+                onSelectionCommit={(draft) =>
+                  setSelectionDraft(draft ? { ...draft, pageNumber: primaryDisplayPage } : null)
+                }
+                onSwipeAnnotationCommit={handleSwipeAnnotationCommit}
+                onDraggingChange={handleSelectionDraggingChange}
+              />
+            )}
+
+            {/* Drag / Ink capture overlay for Highlight, Underline, Free Pen, or Diagram Snip */}
+            {tool !== 'read' && (
+              <div
+                ref={dragOverlayRef}
+                data-testid="pdf-drag-overlay"
+                onPointerDown={handleOverlayPointerDown}
+                onPointerMove={handleOverlayPointerMove}
+                onPointerUp={handleOverlayPointerUp}
+                onPointerCancel={handleOverlayPointerUp}
+                className={`absolute inset-0 z-20 cursor-crosshair ${
+                  palmRejection && !isActiveAnnotationStroke ? 'touch-pan-x touch-pan-y' : 'touch-none'
+                }`}
+              >
+                {dragBox && (
+                  <div
+                    className={`absolute border-2 ${
+                      tool === 'snip'
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/12'
+                        : tool === 'underline'
+                        ? 'border-b-2 border-t-0 border-x-0 border-[#0F766E] bg-transparent'
+                        : 'border-amber-600 bg-amber-400/20'
+                    }`}
+                    style={{
+                      left: `${Math.min(dragBox.x1, dragBox.x2)}px`,
+                      top: `${Math.min(dragBox.y1, dragBox.y2)}px`,
+                      width: `${Math.abs(dragBox.x2 - dragBox.x1)}px`,
+                      height: `${Math.abs(dragBox.y2 - dragBox.y1)}px`,
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Optional Companion Right-Hand Page in 2-Page Landscape Spread Mode */}
+          {pdfDoc && spreadPair.isSpreadActive && spreadPair.rightPage !== null && (
+            <ReaderSpreadSecondaryPage
+              pdfDoc={pdfDoc}
+              bookId={book.id}
+              pageNumber={spreadPair.rightPage}
+              targetWidth={Math.max(260, Math.min(Math.floor((containerWidth - 40) / 2), 680))}
+              zoom={zoom}
+              annotations={annotations}
+              searchMatches={secondaryDocSearchMatches}
+              activeSearchMatchId={activeDocSearchMatch?.id ?? null}
+              highlightColor={highlightColor}
+              penStrokeWidth={penStrokeWidth}
+              tool={tool}
+              activeSelectionPage={selectionDraft?.pageNumber ?? null}
+              selectionClearNonce={selectionClearNonce}
+              isEinkReader={isEinkReader}
+              isDarkEink={isEinkDark}
+              nightPaper={nightPaper}
+              onSelectAnnotation={(id) =>
+                setActiveAnnotNoteId((prev) => (prev === id ? null : id))
+              }
+              onActivatePdfLink={handleActivatePdfLink}
+              onFocusPage={(pg) => {
+                setTwoPageSpread(false);
+                setPageNumber(pg);
+                flashNotice(`Focused single-page view on p. ${pg}`);
+              }}
+              onEmbeddedAnnotsChange={setSecondaryEmbeddedAnnots}
+              onSelectionCommit={handleExternalPageSelectionCommit}
+              onSwipeAnnotationCommit={handleSwipeAnnotationCommit}
+              onSelectionDraggingChange={handleSelectionDraggingChange}
+            />
+          )}
+          </div>
+        )}
+        </div>
+        )}
+
+        {/* Subtle live feedback pills during pinch zoom or horizontal page swipe */}
+        {pinchVisual && (
+          <div
+            aria-live="polite"
+            className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[calc(64px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md"
+          >
+            {formatZoomPercent(pinchVisual.liveZoom)}
+          </div>
+        )}
+
+        {swipeHint && (
+          <div
+            aria-live="polite"
+            data-testid="swipe-page-hint"
+            className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-40 inline-flex items-center gap-1 px-3 py-2 rounded-2xl bg-[#14191F]/92 text-white border border-[#4DA897]/45 text-xs font-mono-num font-medium shadow-xl backdrop-blur-md ${
+              swipeHint.direction === 'prev' ? 'left-3' : 'right-3'
+            }`}
+          >
+            {swipeHint.direction === 'prev' && <ChevronLeft className="w-4 h-4 text-[#7CD0BF]" />}
+            <span>p. {swipeHint.targetPage}</span>
+            {swipeHint.direction === 'next' && <ChevronRight className="w-4 h-4 text-[#7CD0BF]" />}
+          </div>
+        )}
+      </div>
+
+      {/* Floating text selection action bar (auto-hidden via compositor opacity/transform while dragging handles) */}
+      {selectionDraft && (
+        <div
+          data-testid="text-selection-action-bar"
+          data-dragging-hidden={isSelectionDragging ? 'true' : 'false'}
+          aria-hidden={isSelectionDragging || undefined}
+          className={`fixed bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-12px)] flex flex-col gap-1.5 px-2.5 py-2 rounded-2xl bg-[#14191F]/96 dark:bg-[#1C242E]/96 eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white shadow-2xl border border-slate-700/90 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white backdrop-blur-md transition-[opacity,transform] duration-150 ease-out ${
+            isSelectionDragging
+              ? 'opacity-0 translate-y-1.5 pointer-events-none'
+              : 'opacity-100 translate-y-0'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(Object.keys(HIGHLIGHT_STYLES) as HighlightColor[]).map((col) => (
+                <button
+                  key={col}
+                  type="button"
+                  aria-label={`Select ${HIGHLIGHT_STYLES[col].label} highlight color`}
+                  onClick={() => setHighlightColor(col)}
+                  className={`w-6 h-6 rounded-full ${HIGHLIGHT_STYLES[col].swatch} transition-transform ${
+                    highlightColor === col
+                      ? 'ring-2 ring-white ring-offset-2 ring-offset-[#14191F] eink:ring-black eink:ring-offset-white eink-dark:ring-white eink-dark:ring-offset-black scale-105'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss selection actions"
+              onClick={clearTextSelection}
+              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-300 eink:text-black eink-dark:text-white hover:bg-white/10 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 hover:text-white shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => commitTextSelectionAnnotation('highlight', false)}
+              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Highlighter className="w-3.5 h-3.5 text-[#F5D142] eink:text-current eink-dark:text-current" aria-hidden="true" />
+              <span>Highlight</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => commitTextSelectionAnnotation('underline', false)}
+              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+            >
+              <UnderlineIcon className="w-3.5 h-3.5 text-[#7DD3FC] eink:text-current eink-dark:text-current" aria-hidden="true" />
+              <span>Underline</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => commitTextSelectionAnnotation('highlight', true)}
+              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-[#4DA897] eink:bg-black eink-dark:bg-white text-[#0B0E11] eink:text-white eink-dark:text-black hover:opacity-90 text-xs font-semibold whitespace-nowrap shrink-0 transition-opacity"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>+ Card</span>
+            </button>
+            <button
+              type="button"
+              data-testid="page-select-compare"
+              onClick={() => {
+                const text = selectionDraft.text;
+                clearTextSelection();
+                openCrossLookup(text);
+              }}
+              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Library className="w-3.5 h-3.5 text-[#7CD0BF] eink:text-current eink-dark:text-current" aria-hidden="true" />
+              <span>Compare</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Copy selected text"
+              onClick={() => {
+                const textToCopy = selectionDraft.text;
+                clearTextSelection();
+                if (textToCopy) {
+                  void copyTextWithFallback(textToCopy).then((copied) => {
+                    flashNotice(
+                      copied ? 'Copied selected passage' : 'Could not copy to clipboard'
+                    );
+                  });
+                }
+              }}
+              className="inline-flex items-center justify-center min-h-[38px] min-w-[38px] rounded-xl text-slate-300 eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black hover:bg-white/10 hover:text-white shrink-0 transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tap-to-Edit / Recolor Annotation Inspector (Highlight, Underline, Ink, Clinical Note) */}
+      {(() => {
+        if (!activeAnnotNoteId) return null;
+        const selectedAnn =
+          visiblePageAnnots.find((a) => a.id === activeAnnotNoteId) ??
+          secondaryEmbeddedAnnots.find((a) => a.id === activeAnnotNoteId) ??
+          annotations.find((a) => a.id === activeAnnotNoteId) ??
+          (reflowSelectedAnnot?.id === activeAnnotNoteId ? reflowSelectedAnnot : null);
+        if (!selectedAnn) return null;
+        return (
+          <ReaderAnnotationInspector
+            annotation={selectedAnn}
+            resolvedText={selectedAnn.kind === 'ink' ? '' : resolveAnnotationText(selectedAnn)}
+            autoEditNote={autoEditAnnotNote}
+            onClose={() => {
+              setActiveAnnotNoteId(null);
+              setAutoEditAnnotNote(false);
+              setReflowSelectedAnnot(null);
+              keepChromeAwake();
+            }}
+            onUpdateAnnotation={(updated) => {
+              onUpdateAnnotation(updated);
+              setAutoEditAnnotNote(false);
+              if (reflowSelectedAnnot?.id === updated.id) {
+                setReflowSelectedAnnot(updated);
+              }
+              flashNotice(
+                updated.color !== selectedAnn.color
+                  ? `Recolored ${updated.kind === 'underline' ? 'underline' : 'highlight'} to ${HIGHLIGHT_STYLES[updated.color].label}`
+                  : 'Saved clinical note on annotation'
+              );
+            }}
+            onDeleteAnnotation={(id) => {
+              onDeleteAnnotation(id);
+              if (reflowSelectedAnnot?.id === id) {
+                setReflowSelectedAnnot(null);
+              }
+            }}
+            onCreateFlashcard={openCardModalFromHighlight}
+          />
+        );
+      })()}
+
+      {/* Quick Bookmarks & Pinned Protocols Drawer */}
+      <ReaderBookmarksDrawer
+        open={showBookmarksDrawer}
+        bookTitle={book.title}
+        currentPage={pageNumber}
+        currentTopicTitle={currentTopic?.title}
+        bookmarks={bookBookmarks}
+        onClose={() => setShowBookmarksDrawer(false)}
+        onSaveBookmark={handleSaveBookmark}
+        onDeleteBookmark={handleDeleteBookmark}
+        onJumpToPage={(pg) => {
+          setPageNumber(pg);
+          keepChromeAwake();
+        }}
+      />
+
+      {/* In-Reader Cross-Textbook Lookup Drawer */}
+      <ReaderCrossLookupDrawer
+        open={showCrossLookupDrawer}
+        initialQuery={crossLookupInitialQuery}
+        activeBook={book}
+        activeTopic={currentTopic ?? null}
+        allBooks={allBooks && allBooks.length > 0 ? allBooks : [book]}
+        annotations={allAnnotations ?? annotations}
+        cards={allCards ?? topicCards}
+        indexedPagesByBook={indexedPagesByBook}
+        onClose={() => setShowCrossLookupDrawer(false)}
+        onOpenIndexSettings={onOpenIndexSettings}
+        onJumpToLocation={(targetBookId, targetPage, targetTopicId) => {
+          if (targetBookId === book.id) {
+            setJumpHistory((prev) =>
+              pushJumpHistory(prev, {
+                pageNumber,
+                scrollTop: 0,
+                scrollLeft: 0,
+                fromLabel: `p. ${pageNumber}`,
+              })
+            );
+            setPageNumber(targetPage);
+            keepChromeAwake();
+            return;
+          }
+          onCrossBookJump?.(
+            { bookId: targetBookId, pageNumber: targetPage, topicId: targetTopicId },
+            {
+              bookId: book.id,
+              bookTitle: book.title,
+              pageNumber,
+              topicId: currentTopic?.id ?? activeTopicId,
+              reflowMode,
+            }
+          );
+        }}
+      />
+
+      {/* Modular Memoized Bottom Reading Dock & Overflow Menu */}
+      <ReaderBottomDock
+        visible={effectiveChromeVisible}
+        tool={tool}
+        readerHandedness={readerHandedness}
+        bookmarkCount={bookBookmarks.length}
+        isCurrentPageBookmarked={isCurrentPageBookmarked}
+        onToggleToc={() => {
+          setShowOverflowMenu(false);
+          setShowToc((open) => !open);
+        }}
+        onToggleBookmarks={() => {
+          setShowOverflowMenu(false);
+          setShowBookmarksDrawer((open) => !open);
+        }}
+        isVisualLandscape={isVisualLandscape}
+        orientationMode={orientationMode}
+        showOverflowMenu={showOverflowMenu}
+        overflowMenuRef={overflowMenuRef}
+        overflowTriggerRef={overflowTriggerRef}
+        palmRejection={palmRejection}
+        autoCropMargins={autoCropMargins}
+        columnSnap={columnSnap}
+        canSpread={canSpread}
+        twoPageSpread={twoPageSpread}
+        reflowMode={reflowMode}
+        scrollMode={scrollMode}
+        paperMode={paperMode}
+        isEinkReader={isEinkReader}
+        isDarkEink={isEinkDark}
+        einkTapZones={einkTapZones}
+        zoom={zoom}
+        pageNumber={pageNumber}
+        totalPages={totalPages}
+        spreadPair={spreadPair}
+        pageJumpInput={pageJumpInput}
+        onSelectTool={(nextTool) => {
+          setShowOverflowMenu(false);
+          if (nextTool !== 'read') {
+            if (twoPageSpread) setTwoPageSpread(false);
+            if (reflowMode && nextTool !== 'highlight' && nextTool !== 'underline') {
+              setReflowMode(false);
+            }
+            if (scrollMode === 'vertical') setScrollMode('horizontal');
+          }
+          setTool(nextTool);
+        }}
+        onToggleOrientation={handleToggleOrientation}
+        onToggleOverflowMenu={() => {
+          keepChromeAwake();
+          setShowOverflowMenu((open) => !open);
+        }}
+        onOpenCompleteSheet={() => {
+          setShowOverflowMenu(false);
+          setCompleteError('');
+          setShowCompleteSheet(true);
+        }}
+        onOpenNewCardModal={() => {
+          setShowOverflowMenu(false);
+          setCardFront('');
+          setCardBack('');
+          clearSnipDraft();
+          setCardError('');
+          setShowCardModal(true);
+        }}
+        onTogglePalmRejection={() => {
+          setPalmRejection((v) => {
+            const next = !v;
+            flashNotice(
+              next
+                ? 'Palm Rejection ON — Stylus writes, finger scrolls'
+                : 'Palm Rejection OFF — Touch & stylus can draw'
+            );
+            return next;
+          });
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onToggleAutoCrop={() => {
+          handleToggleAutoCrop();
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onCycleColumnSnap={() => {
+          const nextTap =
+            columnSnap === 'full' ? 0.25 : columnSnap === 'left' ? 0.75 : 0.75;
+          handleColumnSnap(nextTap);
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onToggleTwoPageSpread={handleToggleTwoPageSpread}
+        onToggleReflowMode={handleToggleReflowMode}
+        onChangeScrollMode={handleChangeScrollMode}
+        onSelectPaperMode={(mode) => {
+          handleSelectPaperMode(mode);
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onToggleEinkTapZones={() => {
+          setEinkTapZones((v) => !v);
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onTriggerEinkRefresh={() => {
+          setShowOverflowMenu(false);
+          triggerEinkFullRefresh();
+        }}
+        onEnterImmersive={() => {
+          setShowOverflowMenu(false);
+          setTool('read');
+          setChromeVisible(false);
+        }}
+        onOpenCrossLookup={() => openCrossLookup('')}
+        onOpenGlobalSearch={() => {
+          setShowOverflowMenu(false);
+          onOpenGlobalSearch();
+        }}
+        onZoomOut={() => {
+          keepChromeAwake();
+          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'out'));
+        }}
+        onZoomReset={() => {
+          keepChromeAwake();
+          applyZoomKeepingFocalPoint(1.0);
+        }}
+        onZoomIn={() => {
+          keepChromeAwake();
+          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'in'));
+        }}
+        onPrevPage={() => {
+          keepChromeAwake();
+          handleStepPage(-1);
+        }}
+        onNextPage={() => {
+          keepChromeAwake();
+          handleStepPage(1);
+        }}
+        onChangePageJumpInput={setPageJumpInput}
+        onSubmitPageJump={handlePageJumpSubmit}
+      />
+      </div>
+
+      {/* Create Card / Snipped Diagram Pearl: Modal on Phones, Docked Right Split-Pane on Tablets */}
+      <ReaderCardComposerModal
+        open={showCardModal}
+        bookTitle={book.title}
+        currentTopicTitle={currentTopic?.title}
+        pageNumber={pageNumber}
+        snipDraft={snipDraft}
+        occlusionMasks={occlusionMasks}
+        onChangeOcclusionMasks={setOcclusionMasks}
+        occlusionCardMode={occlusionCardMode}
+        onChangeOcclusionCardMode={setOcclusionCardMode}
+        cardFront={cardFront}
+        onChangeCardFront={setCardFront}
+        cardBack={cardBack}
+        onChangeCardBack={setCardBack}
+        cardError={cardError}
+        onClearCardError={() => setCardError('')}
+        cardSaving={cardSaving}
+        onClose={() => {
+          setShowCardModal(false);
+          clearSnipDraft();
+        }}
+        onSubmit={handleSaveCard}
+      />
+
+      {/* Gentle Active-Recall Topic Completion Sheet */}
+      <ReaderCompleteSectionModal
+        open={showCompleteSheet}
+        currentTopic={currentTopic}
+        topicCardsCount={topicCards.length}
+        quickPearlFront={quickPearlFront}
+        onChangeQuickPearlFront={setQuickPearlFront}
+        quickPearlBack={quickPearlBack}
+        onChangeQuickPearlBack={setQuickPearlBack}
+        selectedConfidence={selectedConfidence}
+        onSelectConfidence={setSelectedConfidence}
+        completeError={completeError}
+        onClearCompleteError={() => setCompleteError('')}
+        onClose={() => setShowCompleteSheet(false)}
+        onConfirm={handleConfirmComplete}
+      />
+
+      {/* Save Annotated PDF / XFDF Sheet */}
+      <ReaderSavePdfModal
+        open={showSaveSheet}
+        book={book}
+        unsavedAnnotCount={unsavedVadeAnnots.length}
+        saveBusy={saveBusy}
+        onClose={() => setShowSaveSheet(false)}
+        onEmbedAndExportPdf={() => void handleEmbedAndExportPdf()}
+        onExportXfdf={handleExportXfdf}
+      />
+    </div>
+  );
+};

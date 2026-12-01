@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Vade</string>
+    <string name="title_activity_main">Vade</string>
+    <string name="package_name">com.vade.clinicalreader</string>
+    <string name="custom_url_scheme">com.vade.clinicalreader</string>
+    <string name="vade_widget_description">Today’s clinical reading topic and due flashcards at a glance.</string>
+</resources>

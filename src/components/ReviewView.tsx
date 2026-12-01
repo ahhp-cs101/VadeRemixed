@@ -1,0 +1,708 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Eye,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ReviewRating, StudyCard } from '../types/vade';
+import {
+  previewFsrsIntervals,
+  resolveReviewQueueState,
+} from '../lib/topicEngine';
+import { useBackHandler } from '../lib/backNavigation';
+import {
+  isEditableEventTarget,
+  resolveReviewShortcutAction,
+} from '../lib/ergonomicsPreferences';
+import { CardDiagramView } from './CardDiagramView';
+import {
+  isClozeCardText,
+  parseClozeSegments,
+  stripClozeSyntax,
+} from '../lib/smartClozeEngine';
+import { saveTextFileWithAndroidSafFallback } from '../lib/nativeSafBridge';
+
+interface ReviewViewProps {
+  cards: StudyCard[];
+  onGradeCard: (cardId: string, rating: ReviewRating) => void;
+  onDeleteCard: (cardId: string) => void;
+  onJumpToSource: (bookId: string, pageNumber: number) => void;
+  onAddManualCard: (front: string, back: string) => void;
+  onOpenSmartCloze?: (initialText?: string) => void;
+  activeRotationTag?: string | null;
+  onClearRotationFilter?: () => void;
+  shortcutsDisabled?: boolean;
+  nowMs?: number;
+  canUndoGrade?: boolean;
+  lastGradedRating?: ReviewRating | null;
+  onUndoGrade?: () => void;
+}
+
+const RATING_BUTTONS: {
+  rating: ReviewRating;
+  label: string;
+  shortcutKey: string;
+  toneClass: string;
+}[] = [
+  {
+    rating: 'again',
+    label: 'Again',
+    shortcutKey: '1',
+    toneClass:
+      'border-rose-300/80 dark:border-rose-900/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-rose-800 dark:text-rose-300 eink:text-black eink-dark:text-white eink:bg-white eink-dark:bg-black hover:bg-rose-50 dark:hover:bg-rose-950/40 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900',
+  },
+  {
+    rating: 'hard',
+    label: 'Hard',
+    shortcutKey: '2',
+    toneClass:
+      'border-amber-300/80 dark:border-amber-900/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-amber-800 dark:text-amber-300 eink:text-black eink-dark:text-white eink:bg-white eink-dark:bg-black hover:bg-amber-50 dark:hover:bg-amber-950/40 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900',
+  },
+  {
+    rating: 'good',
+    label: 'Good',
+    shortcutKey: '3',
+    toneClass:
+      'border-[#1E4D45]/40 dark:border-[#4DA897]/50 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black bg-[#1E4D45]/5 dark:bg-[#4DA897]/10 eink:bg-black eink-dark:bg-white hover:bg-[#1E4D45]/10 dark:hover:bg-[#4DA897]/20 eink:hover:bg-neutral-800 eink-dark:hover:bg-neutral-200',
+  },
+  {
+    rating: 'easy',
+    label: 'Easy',
+    shortcutKey: '4',
+    toneClass:
+      'border-slate-300 dark:border-slate-700 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white eink:bg-white eink-dark:bg-black hover:bg-slate-100 dark:hover:bg-slate-800/70 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900',
+  },
+];
+
+export const ReviewView: React.FC<ReviewViewProps> = ({
+  cards,
+  onGradeCard,
+  onDeleteCard,
+  onJumpToSource,
+  onAddManualCard,
+  onOpenSmartCloze,
+  activeRotationTag,
+  onClearRotationFilter,
+  shortcutsDisabled = false,
+  nowMs,
+  canUndoGrade = false,
+  lastGradedRating = null,
+  onUndoGrade,
+}) => {
+  const [subMode, setSubMode] = useState<'queue' | 'archive'>('queue');
+  const [revealed, setRevealed] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [manualFront, setManualFront] = useState('');
+  const [manualBack, setManualBack] = useState('');
+  const [formError, setFormError] = useState('');
+  const [earlyReviewCardId, setEarlyReviewCardId] = useState<string | null>(null);
+  const [fallbackNow, setFallbackNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (typeof nowMs === 'number') return;
+    const id = window.setInterval(() => setFallbackNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [nowMs]);
+
+  const effectiveNow = typeof nowMs === 'number' ? nowMs : fallbackNow;
+
+  useBackHandler(
+    () => {
+      if (showAddForm) {
+        setShowAddForm(false);
+        return true;
+      }
+      return false;
+    },
+    showAddForm,
+    { dismissOnEscape: true }
+  );
+
+  const {
+    dueCards,
+    nextUpcomingCard,
+    nextUpcomingMinutes,
+    activeCard,
+    isEarlyReview,
+    intervals,
+  } = useMemo(() => {
+    const queue = resolveReviewQueueState(cards, effectiveNow, earlyReviewCardId);
+    return {
+      ...queue,
+      intervals: queue.activeCard
+        ? previewFsrsIntervals(queue.activeCard, effectiveNow)
+        : null,
+    };
+  }, [cards, subMode, effectiveNow, earlyReviewCardId]);
+
+  useEffect(() => {
+    if (dueCards.length > 0 && earlyReviewCardId !== null) {
+      setEarlyReviewCardId(null);
+    }
+  }, [dueCards.length, earlyReviewCardId]);
+
+  useEffect(() => {
+    setRevealed(false);
+  }, [activeCard?.id]);
+
+  const filteredArchive = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return cards;
+    return cards.filter(
+      (c) =>
+        c.front.toLowerCase().includes(q) ||
+        c.back.toLowerCase().includes(q) ||
+        c.topicTitle.toLowerCase().includes(q) ||
+        c.bookTitle.toLowerCase().includes(q)
+    );
+  }, [cards, searchQuery]);
+
+  const handleGrade = (rating: ReviewRating) => {
+    if (!activeCard) return;
+    onGradeCard(activeCard.id, rating);
+    setEarlyReviewCardId(null);
+    setRevealed(false);
+  };
+
+  const handleUndo = () => {
+    if (!canUndoGrade || !onUndoGrade) return;
+    onUndoGrade();
+    setEarlyReviewCardId(null);
+    setRevealed(false);
+  };
+
+  // Desktop & Bluetooth keyboard ergonomics: Space/Enter reveal, 1-4 FSRS grading, S open source, Z/Ctrl+Z undo
+  useEffect(() => {
+    if (shortcutsDisabled || subMode !== 'queue' || showAddForm) return;
+    const undoAvailable = Boolean(canUndoGrade && onUndoGrade);
+    if (!activeCard && !undoAvailable) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const isUndoChord =
+        (e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'z' || e.key === 'Z');
+      const action = resolveReviewShortcutAction(e.key, {
+        revealed,
+        hasActiveCard: Boolean(activeCard),
+        hasSourcePage: Boolean(activeCard && activeCard.bookId !== 'manual'),
+        isTypingInInput: isEditableEventTarget(e.target),
+        hasModifierKey: Boolean(e.metaKey || e.ctrlKey || e.altKey),
+        canUndo: undoAvailable,
+        isUndoChord,
+      });
+      if (!action) return;
+
+      e.preventDefault();
+      if (action.type === 'reveal') {
+        setRevealed(true);
+      } else if (action.type === 'grade' && activeCard) {
+        onGradeCard(activeCard.id, action.rating);
+        setRevealed(false);
+      } else if (action.type === 'open_source' && activeCard) {
+        onJumpToSource(activeCard.bookId, activeCard.pageNumber);
+      } else if (action.type === 'undo' && onUndoGrade) {
+        onUndoGrade();
+        setRevealed(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    shortcutsDisabled,
+    subMode,
+    showAddForm,
+    activeCard,
+    revealed,
+    canUndoGrade,
+    onUndoGrade,
+    onGradeCard,
+    onJumpToSource,
+  ]);
+
+  const handleExportMarkdown = () => {
+    const md = cards
+      .map(
+        (c) =>
+          `### ${c.topicTitle} (${c.bookTitle}, p. ${c.pageNumber})\n- **Prompt:** ${c.front}\n- **Answer:** ${c.back}\n`
+      )
+      .join('\n');
+    const fileName = `vade_clinical_pearls_${new Date().toISOString().slice(0, 10)}.md`;
+    void saveTextFileWithAndroidSafFallback(fileName, md, 'text/markdown');
+  };
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (manualFront.trim().length < 4 || manualBack.trim().length < 4) {
+      setFormError('Enter both a clinical prompt and answer (at least 4 characters each).');
+      return;
+    }
+    onAddManualCard(manualFront.trim(), manualBack.trim());
+    setManualFront('');
+    setManualBack('');
+    setFormError('');
+    setShowAddForm(false);
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-12">
+      {/* Header & mode switch */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white">
+        <div className="min-w-0">
+          <h1 className="font-display vade-fluid-heading font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white break-words">
+            Spaced Recall
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 font-mono-num">
+            {dueCards.length} due · {cards.length} total
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/70 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white max-w-full">
+            <button
+              type="button"
+              onClick={() => setSubMode('queue')}
+              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-lg transition-colors ${
+                subMode === 'queue'
+                  ? 'bg-white dark:bg-[#1F2833] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              Queue ({dueCards.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode('archive')}
+              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-lg transition-colors ${
+                subMode === 'archive'
+                  ? 'bg-white dark:bg-[#1F2833] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              All ({cards.length})
+            </button>
+          </div>
+
+          {subMode === 'queue' && canUndoGrade && onUndoGrade && (
+            <button
+              type="button"
+              data-testid="review-undo-btn"
+              onClick={handleUndo}
+              title={
+                lastGradedRating
+                  ? `Undo last "${lastGradedRating}" rating (Z)`
+                  : 'Undo last rating (Z)'
+              }
+              aria-label={
+                lastGradedRating
+                  ? `Undo last ${lastGradedRating} rating`
+                  : 'Undo last rating'
+              }
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white eink:bg-white eink-dark:bg-black vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+            >
+              <Undo2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Undo</span>
+              <kbd className="hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[10px] font-mono-num text-slate-400 dark:text-slate-500 eink:text-black eink-dark:text-white">
+                Z
+              </kbd>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white eink:bg-white eink-dark:bg-black vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>New</span>
+          </button>
+        </div>
+      </div>
+
+      {activeRotationTag && (
+        <div
+          data-testid="review-rotation-banner"
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E4D45]/30 dark:border-[#4DA897]/35 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.06] dark:bg-[#4DA897]/10 eink:bg-white eink-dark:bg-black px-4 py-2.5 text-xs"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
+            <Tag className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              Filtered to rotation: <strong>{activeRotationTag}</strong>
+            </span>
+          </span>
+          {onClearRotationFilter && (
+            <button
+              type="button"
+              onClick={onClearRotationFilter}
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:underline"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+              <span>Show All Rotations</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {showAddForm && (
+        <form
+          onSubmit={handleManualSubmit}
+          className="mt-5 rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+              Add Clinical Pearl to Deck
+            </h2>
+            <div className="flex items-center gap-2">
+              {onOpenSmartCloze && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm(false);
+                    onOpenSmartCloze(manualFront.trim() || manualBack.trim() || undefined);
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border eink:border-black eink-dark:border eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
+                >
+                  Auto-Cloze Builder
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="min-h-[36px] px-2 text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+          <div>
+            <label
+              htmlFor="manual-card-front"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+            >
+              Clinical Question / Cue
+            </label>
+            <textarea
+              id="manual-card-front"
+              rows={2}
+              value={manualFront}
+              onChange={(e) => {
+                setManualFront(e.target.value);
+                setFormError('');
+              }}
+              placeholder="e.g. Initial dantrolene bolus dose in suspected malignant hyperthermia?"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/40 dark:focus:ring-[#4DA897]/40 eink:focus:ring-black eink-dark:focus:ring-white"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="manual-card-back"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+            >
+              Answer / Mechanism
+            </label>
+            <textarea
+              id="manual-card-back"
+              rows={3}
+              value={manualBack}
+              onChange={(e) => {
+                setManualBack(e.target.value);
+                setFormError('');
+              }}
+              placeholder="e.g. 2.5 mg/kg IV rapid push, repeating every 5–10 min until EtCO2 and rigidity resolve."
+              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/40 dark:focus:ring-[#4DA897]/40 eink:focus:ring-black eink-dark:focus:ring-white"
+            />
+          </div>
+          {formError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white">
+              {formError}
+            </p>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-sm font-semibold transition-colors"
+            >
+              Save Card
+            </button>
+          </div>
+        </form>
+      )}
+
+      {subMode === 'queue' ? (
+        <div className="mt-6">
+          {activeCard ? (
+            <div className="mx-auto max-w-2xl min-h-[calc(100dvh-16rem)] sm:min-h-0 flex flex-col justify-between gap-4">
+              <div className="rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-6 sm:p-8 overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 min-w-0">
+                  <span className="min-w-0 break-words">
+                    {activeCard.bookTitle} · {activeCard.topicTitle}
+                  </span>
+                  {activeCard.bookId !== 'manual' && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToSource(activeCard.bookId, activeCard.pageNumber)}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-2 -mr-2 rounded-lg text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:underline eink-dark:underline font-medium hover:underline shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="font-mono-num">Open p. {activeCard.pageNumber}</span>
+                      <kbd className="hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[10px] font-mono-num text-slate-400 dark:text-slate-500 eink:text-black eink-dark:text-white">
+                        S
+                      </kbd>
+                    </button>
+                  )}
+                </div>
+
+                {/* Front (supports both standard prompts and native {{c1::...}} Cloze Deletions) */}
+                <div className="mt-5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-400">
+                      {isClozeCardText(activeCard.front) ? 'Cloze Recall' : 'Prompt'}
+                      {activeCard.lapses >= 2 ? ` · ${activeCard.lapses} lapses` : ''}
+                      {isEarlyReview && nextUpcomingMinutes !== null
+                        ? ` · Early learning review (due in ${nextUpcomingMinutes}m)`
+                        : ''}
+                    </p>
+                    {isEarlyReview && (
+                      <button
+                        type="button"
+                        data-testid="review-exit-early-btn"
+                        onClick={() => setEarlyReviewCardId(null)}
+                        className="text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
+                      >
+                        Wait until due
+                      </button>
+                    )}
+                  </div>
+                  <p
+                    data-testid="review-card-front"
+                    className="mt-2 font-display text-xl sm:text-2xl leading-snug text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white break-words"
+                  >
+                    {isClozeCardText(activeCard.front)
+                      ? parseClozeSegments(activeCard.front).map((seg, idx) =>
+                          seg.kind === 'cloze' ? (
+                            <span
+                              key={idx}
+                              data-testid={revealed ? 'cloze-revealed-blank' : 'cloze-hidden-blank'}
+                              className={`inline-block mx-0.5 px-2 py-0.5 rounded-md font-mono-num text-[0.88em] font-semibold ${
+                                revealed
+                                  ? 'bg-[#1E4D45]/15 dark:bg-[#4DA897]/25 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
+                                  : 'bg-slate-200/80 dark:bg-[#232C37] eink:bg-neutral-200 eink-dark:bg-neutral-800 text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white'
+                              }`}
+                            >
+                              {revealed ? seg.text : '[ … ]'}
+                            </span>
+                          ) : (
+                            <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                          )
+                        )
+                      : activeCard.front}
+                  </p>
+                </div>
+
+                {/* Optional Snipped Diagram / Table with Interactive Image Occlusion */}
+                {(activeCard.imageBlobId || activeCard.imageDataUrl) && (
+                  <CardDiagramView card={activeCard} revealedAll={revealed} />
+                )}
+
+                {/* Revealed Clinical Answer */}
+                {revealed && (
+                  <div
+                    data-testid="review-answer-section"
+                    className="mt-6 pt-6 border-t border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white min-w-0"
+                  >
+                    <p className="text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold">
+                      Clinical Answer
+                    </p>
+                    <p className="mt-2 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 eink:text-black eink-dark:text-white whitespace-pre-wrap break-words">
+                      {activeCard.back}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Lower Thumb-Zone FSRS Action Dock */}
+              <div data-testid="review-action-dock" className="pt-1">
+                {revealed ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {RATING_BUTTONS.map((btn) => (
+                      <button
+                        key={btn.rating}
+                        type="button"
+                        data-testid={`rate-${btn.rating}-btn`}
+                        onClick={() => handleGrade(btn.rating)}
+                        className={`relative flex flex-col items-center justify-center min-h-[56px] px-3 py-2.5 rounded-xl border text-sm font-medium transition-colors ${btn.toneClass}`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{btn.label}</span>
+                          <kbd className="hidden md:inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/25 text-[10px] font-mono-num opacity-65">
+                            {btn.shortcutKey}
+                          </kbd>
+                        </span>
+                        <span className="font-mono-num text-[11px] opacity-75 mt-0.5">
+                          {intervals?.[btn.rating]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="review-show-answer-btn"
+                    onClick={() => setRevealed(true)}
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-[52px] px-5 py-3 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-sm font-semibold transition-colors"
+                  >
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                    <span>Show Answer</span>
+                    <kbd className="hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white/15 dark:bg-black/15 eink:bg-white/20 eink-dark:bg-black/20 text-[10px] font-mono-num">
+                      Space
+                    </kbd>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-lg rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-8 text-center">
+              <CheckCircle2
+                className="w-10 h-10 mx-auto text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                aria-hidden="true"
+              />
+              <h2 className="mt-4 font-display text-xl font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white">
+                All caught up for now
+              </h2>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 eink:text-neutral-900 eink-dark:text-neutral-200">
+                No cards are due for spaced recall right now. Highlight passages or snip clinical figures while reading to keep your deck growing naturally.
+              </p>
+              {nextUpcomingMinutes !== null && nextUpcomingCard && (
+                <div className="mt-4 flex flex-col items-center gap-2">
+                  <p
+                    data-testid="review-next-due-countdown"
+                    className="text-xs font-mono-num font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
+                  >
+                    Learning card due in {nextUpcomingMinutes}{' '}
+                    {nextUpcomingMinutes === 1 ? 'min' : 'mins'}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="review-early-btn"
+                    onClick={() => {
+                      setEarlyReviewCardId(nextUpcomingCard.id);
+                      setRevealed(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.06] dark:bg-[#4DA897]/15 eink:bg-white eink-dark:bg-black text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-[#1E4D45]/10 dark:hover:bg-[#4DA897]/25"
+                  >
+                    <span>
+                      Again card due in {nextUpcomingMinutes}m · Review early
+                    </span>
+                  </button>
+                </div>
+              )}
+              {canUndoGrade && onUndoGrade && (
+                <div className="mt-4 flex justify-center">
+                  <button
+                    type="button"
+                    data-testid="review-empty-undo-btn"
+                    onClick={handleUndo}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129]"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Undo Last Rating</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-6 space-y-4">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search
+                className="w-4 h-4 text-slate-400 dark:text-slate-500 eink:text-black eink-dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search pearls, textbooks, or topics..."
+                aria-label="Search study cards"
+                className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35 dark:focus:ring-[#4DA897]/35 eink:focus:ring-black eink-dark:focus:ring-white"
+              />
+            </div>
+
+            {cards.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export Markdown Backup</span>
+              </button>
+            )}
+          </div>
+
+          {filteredArchive.length === 0 ? (
+            <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
+              No matching study pearls found.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-200/80 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white overflow-hidden">
+              {filteredArchive.map((card) => (
+                <div key={card.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                      <span className="break-words">{card.bookTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="break-words">{card.topicTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-num">p. {card.pageNumber}</span>
+                    </div>
+                    <p className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white break-words">
+                      {stripClozeSyntax(card.front)}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200 leading-relaxed break-words">
+                      {stripClozeSyntax(card.back)}
+                    </p>
+                    {(card.imageBlobId || card.imageDataUrl) && (
+                      <CardDiagramView card={card} compact />
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {card.bookId !== 'manual' && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToSource(card.bookId, card.pageNumber)}
+                        aria-label={`Open page ${card.pageNumber} for ${card.topicTitle}`}
+                        className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                      >
+                        Open p. {card.pageNumber}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCard(card.id)}
+                      aria-label={`Delete card "${card.front}"`}
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
