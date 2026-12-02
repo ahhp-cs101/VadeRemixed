@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -386,13 +386,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   activeLinkLandingRef.current = activeLinkLanding;
   const [markerDismissed, setMarkerDismissed] = useState(false);
 
-  // Live 60fps pinch-to-zoom visual state (commits to pdf.js crisp re-render on finger lift)
-  const [pinchVisual, setPinchVisual] = useState<{
-    scale: number;
-    originX: number;
-    originY: number;
-    liveZoom: number;
-  } | null>(null);
+  // Direct-DOM 60fps pinch-to-zoom feedback ref (commits to crisp render on lift without per-frame React re-renders)
+  const pinchBadgeRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<number>(zoom);
   zoomRef.current = zoom;
   const pendingScrollRestoreRef = useRef<{ scrollLeft: number; scrollTop: number } | null>(null);
@@ -543,6 +538,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const readerStageRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const verticalScrollTopRef = useRef<number>(initialScrollTop ?? 0);
   const pageContainerRef = useRef<HTMLDivElement>(null);
@@ -691,10 +687,27 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     onPassivePageIndexed,
   });
 
+  const displayPageViewport = useMemo(() => {
+    if (!pageViewport) return null;
+    const targetWidth =
+      spreadPair.isSpreadActive && spreadPair.rightPage !== null
+        ? Math.max(260, Math.min(Math.floor((containerWidth - 40) / 2), 680))
+        : Math.max(260, Math.min(containerWidth - 24, 1020));
+    const fitScale = Math.max(0.5, targetWidth / Math.max(1, pageViewport.pdfWidth));
+    const effectiveScale = fitScale * zoom;
+    return {
+      width: pageViewport.pdfWidth * effectiveScale,
+      height: pageViewport.pdfHeight * effectiveScale,
+      pdfWidth: pageViewport.pdfWidth,
+      pdfHeight: pageViewport.pdfHeight,
+      scale: effectiveScale,
+    };
+  }, [pageViewport, spreadPair.isSpreadActive, spreadPair.rightPage, containerWidth, zoom]);
+
   const totalPagesRef = useRef<number>(totalPages);
   totalPagesRef.current = totalPages;
-  const pageViewportRef = useRef(pageViewport);
-  pageViewportRef.current = pageViewport;
+  const pageViewportRef = useRef(displayPageViewport ?? pageViewport);
+  pageViewportRef.current = displayPageViewport ?? pageViewport;
 
   // Clear active custom selection whenever tool, reflow mode, or scroll mode changes
   useEffect(() => {
@@ -1052,7 +1065,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     window.addEventListener('resize', updateOrientation);
     window.addEventListener('orientationchange', updateOrientation);
 
-    const el = scrollContainerRef.current;
+    const el = readerStageRef.current ?? scrollContainerRef.current;
     let resizeTimer: number | null = null;
     let ro: ResizeObserver | null = null;
     if (el && typeof ResizeObserver !== 'undefined') {
@@ -1224,6 +1237,30 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     []
   );
 
+  // Pre-paint scroll & transform reset in Horizontal Page Flip mode so zooming never
+  // snaps back to the previous scale or flickers before the crisp render finishes.
+  useLayoutEffect(() => {
+    if (reflowMode || scrollMode === 'vertical') return;
+    const pageEl = pageContainerRef.current;
+    if (pageEl) {
+      pageEl.style.transform = '';
+      pageEl.style.transformOrigin = '';
+      pageEl.style.willChange = '';
+    }
+    if (pinchBadgeRef.current) {
+      pinchBadgeRef.current.style.opacity = '0';
+    }
+    const pending = pendingScrollRestoreRef.current;
+    const container = scrollContainerRef.current;
+    if (pending && container) {
+      pendingScrollRestoreRef.current = null;
+      ignoreScrollHideUntilRef.current = Date.now() + 600;
+      container.scrollLeft = pending.scrollLeft;
+      container.scrollTop = pending.scrollTop;
+      lastScrollTopRef.current = pending.scrollTop;
+    }
+  }, [zoom, containerWidth, spreadPair.isSpreadActive, reflowMode, scrollMode]);
+
   const handleSaveBookmark = useCallback(
     (input: { pageNumber: number; label: string; category: BookBookmarkCategory }) => {
       const nextBookmarks = addOrUpdateBookmark(book.bookmarks, input);
@@ -1371,6 +1408,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    let pinchRafId: number | null = null;
+    let wheelCommitTimer: number | null = null;
+    let wheelAccumZoom: number | null = null;
+    let wheelFocalX = 0;
+    let wheelFocalY = 0;
+
     let activePinch: {
       initialZoom: number;
       initialDistance: number;
@@ -1379,6 +1422,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       originX: number;
       originY: number;
       latestZoom: number;
+      latestScale: number;
     } | null = null;
 
     let activeSwipe: {
@@ -1390,6 +1434,41 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
     const getTouchDistance = (t1: Touch, t2: Touch) =>
       Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const applyPagePinchTransform = (
+      scale: number,
+      originX: number,
+      originY: number,
+      liveZoom: number
+    ) => {
+      const pageEl = pageContainerRef.current;
+      if (pageEl) {
+        pageEl.style.transformOrigin = `${originX}px ${originY}px`;
+        pageEl.style.willChange = 'transform';
+        pageEl.style.transform = `translate3d(0, 0, 0) scale(${scale})`;
+      }
+      const badge = pinchBadgeRef.current;
+      if (badge) {
+        badge.textContent = formatZoomPercent(liveZoom);
+        badge.style.opacity = '1';
+      }
+    };
+
+    const clearPagePinchTransform = () => {
+      if (pinchRafId !== null) {
+        window.cancelAnimationFrame(pinchRafId);
+        pinchRafId = null;
+      }
+      const pageEl = pageContainerRef.current;
+      if (pageEl) {
+        pageEl.style.transform = '';
+        pageEl.style.transformOrigin = '';
+        pageEl.style.willChange = '';
+      }
+      if (pinchBadgeRef.current) {
+        pinchBadgeRef.current.style.opacity = '0';
+      }
+    };
 
     const handleTouchStart = (e: TouchEvent) => {
       if (
@@ -1433,6 +1512,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           originX,
           originY,
           latestZoom: zoomRef.current,
+          latestScale: 1,
         };
         return;
       }
@@ -1489,12 +1569,20 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           dist
         );
         activePinch.latestZoom = targetZoom;
-        setPinchVisual({
-          scale: previewScale,
-          originX: activePinch.originX,
-          originY: activePinch.originY,
-          liveZoom: targetZoom,
-        });
+        activePinch.latestScale = previewScale;
+
+        if (pinchRafId === null) {
+          pinchRafId = window.requestAnimationFrame(() => {
+            pinchRafId = null;
+            if (!activePinch) return;
+            applyPagePinchTransform(
+              activePinch.latestScale,
+              activePinch.originX,
+              activePinch.originY,
+              activePinch.latestZoom
+            );
+          });
+        }
         return;
       }
 
@@ -1547,9 +1635,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       const finished = activePinch;
       activePinch = null;
       lastPinchEndAtRef.current = Date.now();
-      setPinchVisual(null);
-      if (Math.abs(finished.latestZoom - finished.initialZoom) >= 0.02) {
-        applyZoomKeepingFocalPoint(finished.latestZoom, finished.focalX, finished.focalY);
+      const clampedNext = clampPdfZoom(finished.latestZoom);
+      if (Math.abs(clampedNext - zoomRef.current) >= 0.02) {
+        applyZoomKeepingFocalPoint(clampedNext, finished.focalX, finished.focalY);
+      } else {
+        clearPagePinchTransform();
       }
     };
 
@@ -1612,12 +1702,33 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const containerRect = container.getBoundingClientRect();
+      const pageRect = pageContainerRef.current?.getBoundingClientRect();
       const factor = Math.exp(-e.deltaY * 0.004);
-      applyZoomKeepingFocalPoint(
-        zoomRef.current * factor,
-        e.clientX - containerRect.left,
-        e.clientY - containerRect.top
-      );
+      const baseZoom = wheelAccumZoom ?? zoomRef.current;
+      const nextZoom = clampPdfZoom(baseZoom * factor);
+      wheelAccumZoom = nextZoom;
+
+      wheelFocalX = e.clientX - containerRect.left;
+      wheelFocalY = e.clientY - containerRect.top;
+      const originX = pageRect ? e.clientX - pageRect.left : wheelFocalX;
+      const originY = pageRect ? e.clientY - pageRect.top : wheelFocalY;
+      const previewScale = nextZoom / Math.max(0.1, zoomRef.current);
+
+      applyPagePinchTransform(previewScale, originX, originY, nextZoom);
+
+      if (wheelCommitTimer !== null) {
+        window.clearTimeout(wheelCommitTimer);
+      }
+      wheelCommitTimer = window.setTimeout(() => {
+        wheelCommitTimer = null;
+        const committed = wheelAccumZoom;
+        wheelAccumZoom = null;
+        if (committed !== null && Math.abs(committed - zoomRef.current) >= 0.02) {
+          applyZoomKeepingFocalPoint(committed, wheelFocalX, wheelFocalY);
+        } else {
+          clearPagePinchTransform();
+        }
+      }, 110);
     };
 
     const handleContainerScroll = () => {
@@ -1632,6 +1743,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     container.addEventListener('scroll', handleContainerScroll, { passive: true });
 
     return () => {
+      if (wheelCommitTimer !== null) window.clearTimeout(wheelCommitTimer);
+      clearPagePinchTransform();
       container.removeEventListener('touchstart', handleTouchStart);
       container.removeEventListener('touchmove', handleTouchMove);
       container.removeEventListener('touchend', handleTouchEnd);
@@ -3078,7 +3191,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       )}
 
       {/* Full-Viewport Scrollable PDF Surface (Reflow Mode, Continuous Vertical Scroll, or Horizontal Flip) */}
-      <div className="relative h-full w-full flex flex-col min-h-0">
+      <div ref={readerStageRef} className="relative h-full w-full flex flex-col min-h-0">
         {!loadError && reflowMode && pdfDoc ? (
           <div
             className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
@@ -3306,22 +3419,17 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   : 'bg-white shadow-md'
               }`}
               style={
-                pageViewport
+                displayPageViewport
                   ? {
-                      width: `${pageViewport.width}px`,
-                      height: `${pageViewport.height}px`,
-                      transform: pinchVisual ? `scale(${pinchVisual.scale})` : undefined,
-                      transformOrigin: pinchVisual
-                        ? `${pinchVisual.originX}px ${pinchVisual.originY}px`
-                        : undefined,
-                      willChange: pinchVisual ? 'transform' : undefined,
+                      width: `${displayPageViewport.width}px`,
+                      height: `${displayPageViewport.height}px`,
                     }
                   : { minHeight: '72vh', width: 'min(92vw, 680px)' }
               }
             >
             <canvas
               ref={canvasRef}
-              className={`block ${
+              className={`block w-full h-full ${
                 isEinkDark
                   ? 'vade-pdf-eink-dark-paper'
                   : isEinkLight
@@ -3341,7 +3449,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             />
 
             {/* Non-occluding mid-page passage / internal link / section start bookmark */}
-            {headingMarkerFrac !== null && !markerDismissed && pageViewport && (() => {
+            {headingMarkerFrac !== null && !markerDismissed && displayPageViewport && (() => {
               const isLinkLanding =
                 activeLinkLanding !== null && activeLinkLanding.pageNumber === pageNumber;
               const isTargetedPassage =
@@ -3356,7 +3464,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 <div
                   data-testid="pdf-passage-marker"
                   className="pointer-events-none absolute left-0 right-0 z-10 border-t border-dashed border-[#1E4D45]/40 dark:border-[#66BFAF]/45 eink:border-black eink-dark:border-white"
-                  style={{ top: `${headingMarkerFrac * pageViewport.height}px` }}
+                  style={{ top: `${headingMarkerFrac * displayPageViewport.height}px` }}
                 >
                   {isTargetedPassage && (
                     <div
@@ -3382,9 +3490,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             })()}
 
             {/* Isolated Memoized SVG Highlights, Search Matches, Underlines, Pen Ink, Note Dots & PDF Links */}
-            {pageViewport && (
+            {displayPageViewport && (
               <ReaderAnnotationLayer
-                pageViewport={pageViewport}
+                pageViewport={displayPageViewport}
                 annotations={visiblePageAnnots}
                 searchMatches={pageDocSearchMatches}
                 activeSearchMatchId={activeDocSearchMatch?.id ?? null}
@@ -3404,10 +3512,10 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             )}
 
             {/* 60fps Imperative Direct-DOM Selection Handles + 1-Swipe Highlight/Underline + 1.65x Canvas Loupe */}
-            {pageViewport && (
+            {displayPageViewport && (
               <ReaderSelectionOverlay
                 ref={selectionOverlayRef}
-                pageViewport={pageViewport}
+                pageViewport={displayPageViewport}
                 pageContainerRef={pageContainerRef}
                 pdfCanvasRef={canvasRef}
                 getSpatialIndex={getPageSpatialIndex}
@@ -3497,14 +3605,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         )}
 
         {/* Subtle live feedback pills during pinch zoom or horizontal page swipe */}
-        {pinchVisual && (
-          <div
-            aria-live="polite"
-            className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[calc(64px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md"
-          >
-            {formatZoomPercent(pinchVisual.liveZoom)}
-          </div>
-        )}
+        <div
+          ref={pinchBadgeRef}
+          aria-live="polite"
+          style={{ opacity: 0 }}
+          className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[calc(64px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md transition-opacity duration-100"
+        />
 
         {swipeHint && (
           <div

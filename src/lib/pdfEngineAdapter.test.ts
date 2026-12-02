@@ -5,6 +5,7 @@ import {
   getPdfEnginePreference,
   PDF_ENGINE_PREF_STORAGE_KEY,
   probeNativePdfAvailability,
+  quantizeNativePixelWidth,
   resetNativePdfProbeCacheForTest,
   resolveActivePdfEngineMode,
   setPdfEnginePreference,
@@ -129,5 +130,12 @@ describe('pdfEngineAdapter', () => {
     );
     assert.equal(okRes?.available, true);
     assert.equal(okRes?.engine, 'native-android-pdfrenderer');
+  });
+
+  it('quantizes native pixel widths into bounded 64px buckets for WebP disk cache reuse', () => {
+    assert.equal(quantizeNativePixelWidth(1437), 1408);
+    assert.equal(quantizeNativePixelWidth(1450), 1472);
+    assert.equal(quantizeNativePixelWidth(50), 160);
+    assert.equal(quantizeNativePixelWidth(5000), 2800);
   });
 });

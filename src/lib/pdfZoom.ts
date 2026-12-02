@@ -91,3 +91,80 @@ export function computeSafeCanvasDpr(
 export function formatZoomPercent(zoom: number): string {
   return `${Math.round(clampPdfZoom(zoom) * 100)}%`;
 }
+
+/**
+ * Computes exact scrollLeft and scrollTop targets after a zoom change in
+ * virtualized vertical scroll mode so the pinched/focal spot remains locked
+ * on the same page and intra-page coordinates without jumping page numbers.
+ */
+export function computeVerticalZoomScrollTarget(params: {
+  scrollTop: number;
+  focalX: number;
+  focalY: number;
+  paddingTop: number;
+  paddingLeft: number;
+  viewportClientWidth: number;
+  oldSlotHeight: number;
+  newSlotHeight: number;
+  oldTileWidth: number;
+  newTileWidth: number;
+  tileLeftInViewport: number;
+  totalPages: number;
+}): { scrollLeft: number; scrollTop: number; anchoredPage: number } {
+  const {
+    scrollTop,
+    focalX,
+    focalY,
+    paddingTop,
+    paddingLeft,
+    viewportClientWidth,
+    oldSlotHeight,
+    newSlotHeight,
+    oldTileWidth,
+    newTileWidth,
+    tileLeftInViewport,
+    totalPages,
+  } = params;
+
+  const safeOldSlot = Math.max(1, oldSlotHeight);
+  const safeNewSlot = Math.max(1, newSlotHeight);
+  const contentFocalY = Math.max(0, scrollTop + focalY - paddingTop);
+  const pageZeroIdx = Math.max(
+    0,
+    Math.min(Math.max(0, totalPages - 1), Math.floor(contentFocalY / safeOldSlot))
+  );
+  const intraRatio = Math.max(
+    0,
+    Math.min(0.9999, (contentFocalY - pageZeroIdx * safeOldSlot) / safeOldSlot)
+  );
+  const nextContentFocalY = (pageZeroIdx + intraRatio) * safeNewSlot;
+  const maxScrollTop = Math.max(0, totalPages * safeNewSlot + paddingTop);
+  const nextScrollTop = Math.max(
+    0,
+    Math.min(maxScrollTop, Math.round(paddingTop + nextContentFocalY - focalY))
+  );
+
+  // Preserve exact horizontal reading column under focalX, including centered -> panned transition
+  const safeOldTileW = Math.max(1, oldTileWidth);
+  const focalXRatio = Math.max(
+    0,
+    Math.min(1, (focalX - tileLeftInViewport) / safeOldTileW)
+  );
+  const innerTrackW = Math.max(1, viewportClientWidth - paddingLeft * 2);
+  let nextScrollLeft = 0;
+  if (newTileWidth > innerTrackW) {
+    const contentFocalX = paddingLeft + focalXRatio * newTileWidth;
+    const maxScrollLeft = Math.max(0, paddingLeft * 2 + newTileWidth - viewportClientWidth);
+    nextScrollLeft = Math.max(
+      0,
+      Math.min(maxScrollLeft, Math.round(contentFocalX - focalX))
+    );
+  }
+
+  return {
+    scrollLeft: nextScrollLeft,
+    scrollTop: nextScrollTop,
+    anchoredPage: pageZeroIdx + 1,
+  };
+}
+

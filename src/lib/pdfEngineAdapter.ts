@@ -97,9 +97,16 @@ export function resolveActivePdfEngineMode(params: {
   return 'native-android-pdfrenderer';
 }
 
+export function quantizeNativePixelWidth(rawPixelWidth: number, bucketPx = 64): number {
+  if (!Number.isFinite(rawPixelWidth) || rawPixelWidth <= 160) return 160;
+  if (rawPixelWidth >= 2800) return 2800;
+  const quantized = Math.round(rawPixelWidth / bucketPx) * bucketPx;
+  return Math.max(160, Math.min(2800, quantized));
+}
+
 /**
  * Computes bounded pixel render width for native bitmap rasterization honoring device DPR
- * and memory pixel budget.
+ * and memory pixel budget, quantized cleanly to reuse cached WebP renders across zooms.
  */
 export function computeNativeRenderTargetWidth(params: {
   viewportWidthCss: number;
@@ -113,7 +120,7 @@ export function computeNativeRenderTargetWidth(params: {
     preview: params.isPreview,
     maxDpr: 2.0,
   });
-  const pixelWidth = Math.max(160, Math.min(2800, Math.round(safeCssW * dpr)));
+  const pixelWidth = quantizeNativePixelWidth(safeCssW * dpr, 64);
   return { pixelWidth, dpr };
 }
 

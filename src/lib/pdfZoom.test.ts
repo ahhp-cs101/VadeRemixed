@@ -5,6 +5,7 @@ import {
   computeFocalScrollPosition,
   computePinchZoom,
   computeSafeCanvasDpr,
+  computeVerticalZoomScrollTarget,
   formatZoomPercent,
   MAX_PDF_ZOOM,
   MIN_PDF_ZOOM,
@@ -60,3 +61,54 @@ test('computeSafeCanvasDpr caps extreme canvas dimensions for mobile GPU stabili
   assert.ok(capped >= 1 && capped < 2.0);
   assert.ok(2400 * capped * 3200 * capped <= 10_000_001);
 });
+
+test('computeVerticalZoomScrollTarget conserves page 241 and focal coordinates across deep zoom in/out', () => {
+  const oldSlotHeight = 520;
+  const newSlotHeight = 1480; // ~2.85x zoom in
+  const paddingTop = 16;
+  const paddingLeft = 8;
+  const scrollTopAt241 = paddingTop + 240 * oldSlotHeight + 120;
+
+  const zoomedIn = computeVerticalZoomScrollTarget({
+    scrollTop: scrollTopAt241,
+    focalX: 280,
+    focalY: 320,
+    paddingTop,
+    paddingLeft,
+    viewportClientWidth: 390,
+    oldSlotHeight,
+    newSlotHeight,
+    oldTileWidth: 366,
+    newTileWidth: 1050,
+    tileLeftInViewport: 12,
+    totalPages: 3212,
+  });
+
+  assert.equal(zoomedIn.anchoredPage, 241);
+  // Check resulting visible page calculation at new slot height stays on p. 241
+  const visiblePageAfterZoomIn = Math.floor((zoomedIn.scrollTop + 320 - paddingTop) / newSlotHeight) + 1;
+  assert.equal(visiblePageAfterZoomIn, 241);
+  // Horizontal scroll centers onto focal column
+  assert.ok(zoomedIn.scrollLeft > 300);
+
+  // Zooming back out preserves p. 241 and resets scrollLeft cleanly
+  const zoomedOut = computeVerticalZoomScrollTarget({
+    scrollTop: zoomedIn.scrollTop,
+    focalX: 280,
+    focalY: 320,
+    paddingTop,
+    paddingLeft,
+    viewportClientWidth: 390,
+    oldSlotHeight: newSlotHeight,
+    newSlotHeight: oldSlotHeight,
+    oldTileWidth: 1050,
+    newTileWidth: 366,
+    tileLeftInViewport: paddingLeft - zoomedIn.scrollLeft,
+    totalPages: 3212,
+  });
+
+  assert.equal(zoomedOut.anchoredPage, 241);
+  assert.equal(zoomedOut.scrollLeft, 0);
+  assert.ok(Math.abs(zoomedOut.scrollTop - scrollTopAt241) <= 2);
+});
+

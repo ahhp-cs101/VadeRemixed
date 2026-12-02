@@ -200,6 +200,7 @@ export function usePdfDocumentLifecycle({
   // Strict per-slot render cancellation & rapid-flip tracking refs
   const renderGenerationRef = useRef<number>(0);
   const lastRenderTriggerAtRef = useRef<number>(0);
+  const lastRenderedPageRef = useRef<number | null>(null);
   const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
   const bgRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
 
@@ -294,9 +295,14 @@ export function usePdfDocumentLifecycle({
     const flipRequestedAt = pageFlipRequestedAtRef?.current ?? effectStartMs;
     const reactCommitMs = Math.max(0, effectStartMs - flipRequestedAt);
 
+    const pageChanged = lastRenderedPageRef.current !== primaryDisplayPage;
+    lastRenderedPageRef.current = primaryDisplayPage;
     const prevTriggerAt = lastRenderTriggerAtRef.current;
-    lastRenderTriggerAtRef.current = effectStartMs;
-    const isRapidFlip = prevTriggerAt > 0 && effectStartMs - prevTriggerAt < RAPID_FLIP_WINDOW_MS;
+    if (pageChanged) {
+      lastRenderTriggerAtRef.current = effectStartMs;
+    }
+    const isRapidFlip =
+      pageChanged && prevTriggerAt > 0 && effectStartMs - prevTriggerAt < RAPID_FLIP_WINDOW_MS;
 
     // Immediately cancel any superseded foreground or background PDF.js render tasks
     activeRenderTaskRef.current?.cancel();
@@ -351,8 +357,6 @@ export function usePdfDocumentLifecycle({
 
       canvas.width = entry.canvas.width;
       canvas.height = entry.canvas.height;
-      canvas.style.width = `${entry.viewportWidth}px`;
-      canvas.style.height = `${entry.viewportHeight}px`;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(entry.canvas, 0, 0);
@@ -595,11 +599,13 @@ export function usePdfDocumentLifecycle({
         const cache = prerenderCacheRef.current!;
         cache.ensureRenderKey(renderKey);
 
-        // Immediately clear stale text-layer DOM & page overlays so previous page links/annots never flash
-        pageTextItemsRef.current = [];
-        textLayerRef.current?.replaceChildren();
-        setEmbeddedPageAnnots([]);
-        setPageLinks([]);
+        // Immediately clear stale text-layer DOM & page overlays when flipping to a new page
+        if (pageChanged) {
+          pageTextItemsRef.current = [];
+          textLayerRef.current?.replaceChildren();
+          setEmbeddedPageAnnots([]);
+          setPageLinks([]);
+        }
 
         let entry = cache.get(renderKey, safePage);
         const wasCacheHit = Boolean(entry);
