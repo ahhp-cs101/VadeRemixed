@@ -78,6 +78,7 @@ interface ReaderReflowViewProps {
   onCompareAcrossBooks?: (selectedText: string) => void;
   onCopyPassage?: (text: string) => void;
   onSelectionActiveChange?: (active: boolean) => void;
+  onTypographyChange?: (metrics: { fontSize: number; lineHeight: number }) => void;
 }
 
 interface ReflowPageEntry {
@@ -304,6 +305,7 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   onCompareAcrossBooks,
   onCopyPassage,
   onSelectionActiveChange,
+  onTypographyChange,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
@@ -1303,6 +1305,10 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
 
   const lineHeightValue =
     lineSpacing === 'compact' ? 1.48 : lineSpacing === 'airy' ? 1.88 : 1.68;
+
+  useEffect(() => {
+    onTypographyChange?.({ fontSize, lineHeight: lineHeightValue });
+  }, [fontSize, lineHeightValue, onTypographyChange]);
 
   const cycleLineSpacing = () => {
     setLineSpacing((prev) =>

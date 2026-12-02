@@ -11,6 +11,7 @@ import {
   FileText,
   Hand,
   Highlighter,
+  Lock,
   Maximize2,
   Moon,
   MousePointerClick,
@@ -19,9 +20,11 @@ import {
   RefreshCw,
   RotateCw,
   Scan,
+  ScanLine,
   Search,
   Sun,
   Underline as UnderlineIcon,
+  Unlock,
   X,
   ZoomIn,
   ZoomOut,
@@ -34,6 +37,12 @@ import type {
 import type { ColumnSnapState } from '../../lib/pdfSmartViewport';
 import type { ReaderOrientationMode } from '../../lib/nativeSafBridge';
 import type { ReaderHandedness } from '../../lib/ergonomicsPreferences';
+import {
+  RULER_DIM_LABELS,
+  type ReadingRulerConfig,
+  type RulerDimLevel,
+  type RulerLineCount,
+} from '../../lib/readingRuler';
 import { formatZoomPercent, MAX_PDF_ZOOM, MIN_PDF_ZOOM } from '../../lib/pdfZoom';
 import { HIGHLIGHT_STYLES, type ReaderTool } from './highlightPalette';
 
@@ -51,6 +60,7 @@ interface ReaderToolsSheetProps {
   twoPageSpread: boolean;
   isVisualLandscape: boolean;
   orientationMode: ReaderOrientationMode;
+  readingRuler: ReadingRulerConfig;
   // Paper & Display
   paperMode: ReaderPaperMode;
   isEinkReader: boolean;
@@ -70,6 +80,11 @@ interface ReaderToolsSheetProps {
   onToggleTwoPageSpread: () => void;
   onToggleOrientation: () => void;
   onEnterImmersive: () => void;
+  onToggleReadingRuler: () => void;
+  onChangeRulerLines: (lines: RulerLineCount) => void;
+  onChangeRulerDimLevel: (level: RulerDimLevel) => void;
+  onToggleRulerLock: () => void;
+  onRecenterRuler: () => void;
   onSelectPaperMode: (mode: ReaderPaperMode) => void;
   onToggleEinkTapZones: () => void;
   onTriggerEinkRefresh: () => void;
@@ -99,6 +114,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   twoPageSpread,
   isVisualLandscape,
   orientationMode,
+  readingRuler,
   paperMode,
   isEinkReader,
   einkTapZones,
@@ -115,6 +131,11 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   onToggleTwoPageSpread,
   onToggleOrientation,
   onEnterImmersive,
+  onToggleReadingRuler,
+  onChangeRulerLines,
+  onChangeRulerDimLevel,
+  onToggleRulerLock,
+  onRecenterRuler,
   onSelectPaperMode,
   onToggleEinkTapZones,
   onTriggerEinkRefresh,
@@ -337,6 +358,26 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
 
               <button
                 type="button"
+                aria-pressed={readingRuler.enabled}
+                data-testid="tools-focus-ruler-toggle"
+                onClick={onToggleReadingRuler}
+                className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                  readingRuler.enabled
+                    ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                    : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <ScanLine className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Focus Ruler</span>
+                </span>
+                <span className="text-[10px] font-semibold opacity-80">
+                  {readingRuler.enabled ? `${readingRuler.lines}L` : 'Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onEnterImmersive}
                 className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors"
               >
@@ -344,6 +385,111 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                 <span className="truncate">Hide Bars</span>
               </button>
             </div>
+
+            {/* Inline Focus Ruler Configuration Strip (shown when active) */}
+            {readingRuler.enabled && (
+              <div
+                data-testid="tools-focus-ruler-panel"
+                className="rounded-xl border border-slate-200/90 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/80 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-2.5 space-y-2"
+              >
+                {/* Line Height Selector (1-3 Lines) */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Window Height
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Focus ruler height in lines"
+                    className="inline-flex items-center gap-1"
+                  >
+                    {([1, 2, 3] as RulerLineCount[]).map((n) => {
+                      const active = readingRuler.lines === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`tools-ruler-lines-${n}`}
+                          onClick={() => onChangeRulerLines(n)}
+                          className={`min-h-[34px] min-w-[44px] px-2 rounded-lg border text-[11px] font-mono-num font-medium transition-colors ${
+                            active
+                              ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                              : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                          }`}
+                        >
+                          {n}L
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Dimming Strength Selector */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Mask Dim
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Focus ruler dimming strength"
+                    className="inline-flex items-center gap-1"
+                  >
+                    {(['soft', 'medium', 'deep'] as RulerDimLevel[]).map((level) => {
+                      const active = readingRuler.dimLevel === level;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`tools-ruler-dim-${level}`}
+                          onClick={() => onChangeRulerDimLevel(level)}
+                          className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                              : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                          }`}
+                        >
+                          {RULER_DIM_LABELS[level]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Lock Position + Recenter */}
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={readingRuler.locked}
+                    data-testid="tools-ruler-lock-toggle"
+                    onClick={onToggleRulerLock}
+                    className={`flex-1 min-h-[36px] px-2.5 rounded-lg border inline-flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors ${
+                      readingRuler.locked
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white'
+                    }`}
+                  >
+                    {readingRuler.locked ? (
+                      <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{readingRuler.locked ? 'Position Locked' : 'Lock Position'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="tools-ruler-recenter-btn"
+                    onClick={onRecenterRuler}
+                    className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B222B]"
+                  >
+                    Center
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           <div className="border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white/40" />

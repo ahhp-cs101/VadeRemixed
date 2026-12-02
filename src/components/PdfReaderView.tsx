@@ -126,6 +126,7 @@ import { ReaderToolsSheet } from './reader/ReaderToolsSheet';
 import { ReaderReflowView } from './reader/ReaderReflowView';
 import { ReaderVerticalScrollView } from './reader/ReaderVerticalScrollView';
 import { ReaderCrossLookupDrawer } from './reader/ReaderCrossLookupDrawer';
+import { ReaderFocusRuler } from './reader/ReaderFocusRuler';
 import {
   ReaderCardComposerModal,
   ReaderCompleteSectionModal,
@@ -133,6 +134,13 @@ import {
   ReaderTocPanel,
   type ReaderSnipDraft,
 } from './reader/ReaderOverlays';
+import {
+  DEFAULT_READING_RULER_CONFIG,
+  loadReadingRulerConfig,
+  saveReadingRulerConfig,
+  type ReadingRulerConfig,
+  type ReflowTypographyMetrics,
+} from '../lib/readingRuler';
 import type { ReaderHandedness } from '../lib/ergonomicsPreferences';
 
 export interface CrossBookReturnEntry {
@@ -286,6 +294,25 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   // Automatic Margin Crop & 2-Column Smart Snap Zoom
   const [autoCropMargins, setAutoCropMargins] = useState<boolean>(false);
   const [columnSnap, setColumnSnap] = useState<ColumnSnapState>('full');
+
+  // Reading Ruler / Focus Mask (works across PDF Scroll, Page Flip, and Text Reflow)
+  const [readingRuler, setReadingRuler] = useState<ReadingRulerConfig>(() =>
+    loadReadingRulerConfig()
+  );
+  const [reflowTypography, setReflowTypography] = useState<ReflowTypographyMetrics>({
+    fontSize: 17,
+    lineHeight: 1.68,
+  });
+  const updateReadingRuler = useCallback(
+    (updater: (prev: ReadingRulerConfig) => ReadingRulerConfig) => {
+      setReadingRuler((prev) => {
+        const next = updater(prev);
+        saveReadingRulerConfig(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const erasedIdsInDragRef = useRef<Set<string>>(new Set());
@@ -3085,6 +3112,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               }}
               onToggleChrome={() => setChromeVisible((v) => !v)}
               onSelectionActiveChange={setReflowSelectionActive}
+              onTypographyChange={setReflowTypography}
               onOpenPageInLayout={(pg) => {
                 setPageNumber(pg);
                 setReflowMode(false);
@@ -3490,6 +3518,21 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             {swipeHint.direction === 'next' && <ChevronRight className="w-4 h-4 text-[#7CD0BF]" />}
           </div>
         )}
+
+        {/* Viewport-Anchored Reading Ruler / Focus Mask (PDF Scroll, Page Flip & Text Reflow) */}
+        {!loadError && pdfDoc && (
+          <ReaderFocusRuler
+            config={readingRuler}
+            paperMode={paperMode}
+            readerHandedness={readerHandedness}
+            reflowMode={reflowMode}
+            zoom={zoom}
+            reflowMetrics={reflowTypography}
+            topInset={effectiveChromeVisible ? (hasVolumeTabStrip ? 94 : 58) : 14}
+            bottomInset={effectiveChromeVisible ? 64 : 14}
+            onChangeConfig={updateReadingRuler}
+          />
+        )}
       </div>
 
       {/* Context-Anchored Floating Text Selection Bar with Inline Clinical Note Composer */}
@@ -3639,6 +3682,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         twoPageSpread={twoPageSpread}
         isVisualLandscape={isVisualLandscape}
         orientationMode={orientationMode}
+        readingRuler={readingRuler}
         paperMode={paperMode}
         isEinkReader={isEinkReader}
         einkTapZones={einkTapZones}
@@ -3677,6 +3721,29 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           setShowOverflowMenu(false);
           setTool('read');
           setChromeVisible(false);
+        }}
+        onToggleReadingRuler={() => {
+          updateReadingRuler((prev) => ({ ...prev, enabled: !prev.enabled }));
+          keepChromeAwake();
+        }}
+        onChangeRulerLines={(lines) => {
+          updateReadingRuler((prev) => ({ ...prev, lines }));
+          keepChromeAwake();
+        }}
+        onChangeRulerDimLevel={(dimLevel) => {
+          updateReadingRuler((prev) => ({ ...prev, dimLevel }));
+          keepChromeAwake();
+        }}
+        onToggleRulerLock={() => {
+          updateReadingRuler((prev) => ({ ...prev, locked: !prev.locked }));
+          keepChromeAwake();
+        }}
+        onRecenterRuler={() => {
+          updateReadingRuler((prev) => ({
+            ...prev,
+            centerYRatio: DEFAULT_READING_RULER_CONFIG.centerYRatio,
+          }));
+          keepChromeAwake();
         }}
         onSelectPaperMode={(mode) => {
           handleSelectPaperMode(mode);
