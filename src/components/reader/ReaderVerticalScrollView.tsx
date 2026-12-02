@@ -22,6 +22,10 @@ import {
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { sharedPdfDocumentPool } from '../../lib/pdfDocumentPool';
 import {
+  renderNativePdfPageToCanvas,
+  triggerNativePdfPrerender,
+} from '../../lib/pdfEngineAdapter';
+import {
   ReaderAnnotationLayer,
   type PageViewportMetrics,
 } from './ReaderAnnotationLayer';
@@ -34,6 +38,7 @@ import type { ReaderTool } from './highlightPalette';
 interface ReaderVerticalScrollViewProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  nativeSafUri?: string;
   totalPages: number;
   currentPage: number;
   initialScrollTop?: number;
@@ -68,6 +73,7 @@ interface ReaderVerticalScrollViewProps {
 interface VerticalPageTileProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  nativeSafUri?: string;
   pageNumber: number;
   distanceFromCenter: number;
   isFastScrollingRef: React.MutableRefObject<boolean>;
@@ -141,6 +147,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
   ({
     pdfDoc,
     bookId,
+    nativeSafUri,
     pageNumber,
     distanceFromCenter,
     isFastScrollingRef,
@@ -384,44 +391,84 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
           const offscreen = document.createElement('canvas');
           let storedInPool = false;
           try {
-            page = await pdfDoc.getPage(pageNumber);
-            if (cancelled) return;
-
-            const baseViewport = page.getViewport({ scale: 1 });
-            const fitScale = Math.max(0.45, targetWidth / baseViewport.width);
-            const effectiveScale = fitScale * zoom;
-            const vp = page.getViewport({ scale: effectiveScale });
             const previewRender = isFastScrollingRef.current;
-            const dpr = computeSafeCanvasDpr(
-              vp.width,
-              vp.height,
-              window.devicePixelRatio || 1,
-              nativeAndroid ? 5_000_000 : 8_000_000,
-              { preview: previewRender, maxDpr: 2.0 }
-            );
+            const estCssWidth = Math.max(160, targetWidth * zoom);
+            const estAspectRatio = estHeight / Math.max(1, estWidth);
 
-            const canvas = canvasRef.current;
-            if (!canvas || cancelled) return;
-
-            const pixelW = Math.max(1, Math.floor(vp.width * dpr));
-            const pixelH = Math.max(1, Math.floor(vp.height * dpr));
-
-            offscreen.width = pixelW;
-            offscreen.height = pixelH;
-            const offCtx = offscreen.getContext('2d');
-            if (!offCtx) return;
-            offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-            renderTask = page.render({ canvasContext: offCtx, viewport: vp, canvas: offscreen });
-            await renderTask.promise;
+            // Stage 1 Fast Path: Native Android PdfRenderer -> zero-Base64 WebP -> offscreen canvas
+            const nativeRendered = await renderNativePdfPageToCanvas({
+              nativeSafUri,
+              pageNumber,
+              targetWidthCss: estCssWidth,
+              estAspectRatio,
+              isPreview: previewRender,
+              targetCanvas: offscreen,
+            });
             if (cancelled) return;
+
+            let vpWidth = 0;
+            let vpHeight = 0;
+            let baseW = 0;
+            let baseH = 0;
+            let effectiveScale = 1;
+            let pixelW = 0;
+            let pixelH = 0;
+            let dpr = 1;
+
+            if (nativeRendered) {
+              baseW = nativeRendered.pdfWidthPts;
+              baseH = nativeRendered.pdfHeightPts;
+              const fitScale = Math.max(0.45, targetWidth / Math.max(1, baseW));
+              effectiveScale = fitScale * zoom;
+              vpWidth = baseW * effectiveScale;
+              vpHeight = baseH * effectiveScale;
+              pixelW = nativeRendered.pixelWidth;
+              pixelH = nativeRendered.pixelHeight;
+              dpr = Math.max(0.5, pixelW / Math.max(1, vpWidth));
+            } else {
+              page = await pdfDoc.getPage(pageNumber);
+              if (cancelled) return;
+
+              const baseViewport = page.getViewport({ scale: 1 });
+              const fitScale = Math.max(0.45, targetWidth / baseViewport.width);
+              effectiveScale = fitScale * zoom;
+              const vp = page.getViewport({ scale: effectiveScale });
+              dpr = computeSafeCanvasDpr(
+                vp.width,
+                vp.height,
+                window.devicePixelRatio || 1,
+                nativeAndroid ? 5_000_000 : 8_000_000,
+                { preview: previewRender, maxDpr: 2.0 }
+              );
+
+              const canvasCheck = canvasRef.current;
+              if (!canvasCheck || cancelled) return;
+
+              pixelW = Math.max(1, Math.floor(vp.width * dpr));
+              pixelH = Math.max(1, Math.floor(vp.height * dpr));
+
+              offscreen.width = pixelW;
+              offscreen.height = pixelH;
+              const offCtx = offscreen.getContext('2d');
+              if (!offCtx) return;
+              offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+              renderTask = page.render({ canvasContext: offCtx, viewport: vp, canvas: offscreen });
+              await renderTask.promise;
+              if (cancelled) return;
+
+              vpWidth = vp.width;
+              vpHeight = vp.height;
+              baseW = baseViewport.width;
+              baseH = baseViewport.height;
+            }
 
             const liveCanvas = canvasRef.current;
             if (!liveCanvas) return;
             liveCanvas.width = pixelW;
             liveCanvas.height = pixelH;
-            liveCanvas.style.width = `${vp.width}px`;
-            liveCanvas.style.height = `${vp.height}px`;
+            liveCanvas.style.width = `${vpWidth}px`;
+            liveCanvas.style.height = `${vpHeight}px`;
             const liveCtx = liveCanvas.getContext('2d');
             if (liveCtx) {
               liveCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -434,10 +481,10 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
               pageNumber,
               geometryKey,
               canvas: offscreen,
-              viewportWidth: vp.width,
-              viewportHeight: vp.height,
-              pdfWidth: baseViewport.width,
-              pdfHeight: baseViewport.height,
+              viewportWidth: vpWidth,
+              viewportHeight: vpHeight,
+              pdfWidth: baseW,
+              pdfHeight: baseH,
               scale: effectiveScale,
               dpr,
               isPreview: previewRender,
@@ -445,11 +492,11 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             storedInPool = true;
 
             setViewport({
-              width: vp.width,
-              height: vp.height,
+              width: vpWidth,
+              height: vpHeight,
               scale: effectiveScale,
-              pdfWidth: baseViewport.width,
-              pdfHeight: baseViewport.height,
+              pdfWidth: baseW,
+              pdfHeight: baseH,
             });
             if (!warmHit) {
               setColdPainted(true);
@@ -457,7 +504,16 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
             if (!previewRender) {
               renderedCrispKeyRef.current = crispKey;
-              scheduleMetadataAndSpatialWarmup(baseViewport.width);
+              scheduleMetadataAndSpatialWarmup(baseW);
+              if (distanceFromCenter === 0 && nativeRendered) {
+                triggerNativePdfPrerender({
+                  nativeSafUri,
+                  centerPage: pageNumber,
+                  radius: 2,
+                  targetWidthCss: vpWidth,
+                  estAspectRatio: baseH / Math.max(1, baseW),
+                });
+              }
             }
           } catch {
             // Ignore cancelled renders on rapid scroll
@@ -487,11 +543,14 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     }, [
       pdfDoc,
       bookId,
+      nativeSafUri,
       pageNumber,
       distanceFromCenter,
       settleTick,
       targetWidth,
       zoom,
+      estWidth,
+      estHeight,
       nativeAndroid,
       isFastScrollingRef,
     ]);
@@ -826,6 +885,7 @@ VerticalPageTile.displayName = 'VerticalPageTile';
 export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> = ({
   pdfDoc,
   bookId,
+  nativeSafUri,
   totalPages,
   currentPage,
   initialScrollTop,
@@ -1167,6 +1227,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
             <VerticalPageTile
               pdfDoc={pdfDoc}
               bookId={bookId}
+              nativeSafUri={nativeSafUri}
               pageNumber={p}
               distanceFromCenter={Math.abs(p - windowCenterPage)}
               isFastScrollingRef={isFastScrollingRef}

@@ -3182,6 +3182,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             <ReaderVerticalScrollView
               pdfDoc={pdfDoc}
               bookId={book.id}
+              nativeSafUri={book.nativeSafUri}
               totalPages={totalPages}
               currentPage={pageNumber}
               initialScrollTop={initialScrollTop}

@@ -1,5 +1,20 @@
 # Vade Changelog
 
+## v5.0.0 (Android `versionCode 17`)
+
+### Stage 1 Native Android PDF Rendering Engine
+- **Native `PdfRenderer` Capacitor Plugin (`NativePdfPlugin`):** Added a native Android PDF rendering bridge using `android.graphics.pdf.PdfRenderer` with direct SAF `ParcelFileDescriptor` access, synchronized thread-safe page rendering, and a bounded 3-document LRU pool for zero-lag textbook reading.
+- **Zero-Base64 WebP Disk Cache & `±2` Pre-Rendering:** Renders bitmap pages directly into a bounded 96 MB WebP disk cache served via `Capacitor.convertFileSrc`, paired with background `±2` adjacent-page pre-rendering in both Continuous Vertical Scroll and Page Flip modes.
+- **Automatic Cross-Platform Fallback (`pdfEngineAdapter`):** Routes Android native builds through `NativePdfPlugin` when available while seamlessly falling back to `pdf.js` on web browsers, desktop PWAs, and non-SAF documents without breaking existing backups or annotations.
+
+### Reading Ruler & Focus Mask
+- **Focus Mask Across PDF & Text Reflow:** Added an adjustable Reading Ruler overlay (`ReaderFocusRuler`) spanning Continuous Vertical Scroll, Horizontal Page Flip, and Text Reflow modes with `translate3d` hardware-accelerated curtains, `1L` / `2L` / `3L` line height calibration, and `Soft` / `Medium` / `Deep` dimming presets.
+- **Unobstructed Edge Handle & Outside-Window Controls:** Positioned the handedness-aware drag clip strictly outside the active reading lines (below the bottom guide line with automatic above-top-line flipping near the bottom dock) and placed expandable lock/line/dim controls in the dimmed margin so text is never covered while reading.
+- **4-Theme Parity & Reader Tools Integration:** Syncs cleanly across `Daylight`, `Night Call`, `E-Ink Paper`, and `E-Ink Dark` themes with persisted user preferences and quick access inside the Reader Tools sheet.
+
+### Continuous Vertical Scroll & Reader Flow Polish
+- **Smooth Continuous Scroll & Warm Multi-Book Tab Pool:** Supports lazy intersection-tiled vertical page scrolling alongside horizontal page-flip mode, warm multi-book switching, and a grouped Reader Tools sheet.
+
 ## v4.1.0 (Android `versionCode 16`)
 
 ### Hybrid Native Android SQLite FTS5 & Foreground Indexing Service

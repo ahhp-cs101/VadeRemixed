@@ -33,6 +33,7 @@ public class MainActivity extends BridgeActivity {
         boolean upgradedVersion = purgeStaleWebViewServiceWorkersOnUpgrade();
         registerPlugin(SafPdfPlugin.class);
         registerPlugin(NativeSearchPlugin.class);
+        registerPlugin(NativePdfPlugin.class);
         super.onCreate(savedInstanceState);
 
         if (upgradedVersion && bridge != null && bridge.getWebView() != null) {

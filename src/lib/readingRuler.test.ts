@@ -61,6 +61,7 @@ describe('readingRuler', () => {
     });
     assert.equal(topClamped.windowTop, 64);
     assert.equal(topClamped.windowBottom, 124);
+    assert.equal(topClamped.handleSide, 'below');
 
     const bottomClamped = computeRulerBounds({
       viewportHeight: 800,
@@ -71,6 +72,7 @@ describe('readingRuler', () => {
     });
     assert.equal(bottomClamped.windowBottom, 730);
     assert.equal(bottomClamped.windowTop, 670);
+    assert.equal(bottomClamped.handleSide, 'above');
   });
 
   it('nudges ruler vertically and stays within viewport bounds', () => {

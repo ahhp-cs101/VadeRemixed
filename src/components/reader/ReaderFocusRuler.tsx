@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  GripVertical,
+  GripHorizontal,
   Lock,
   SlidersHorizontal,
   SunMedium,
@@ -18,6 +18,7 @@ import {
   RULER_DIM_LABELS,
   type ReadingRulerConfig,
   type ReflowTypographyMetrics,
+  type RulerHandleSide,
   type RulerLineCount,
 } from '../../lib/readingRuler';
 
@@ -40,9 +41,10 @@ const DRAG_TAP_SLOP_PX = 5;
  * Continuous Scroll PDF, Horizontal Page Flip PDF, and Text Reflow modes.
  *
  * Both dimming curtains and the clear focus band are strictly `pointer-events-none`
- * so text selection, scrolling, pinch-zoom, links, ink drawing, and E-Ink tap zones
- * pass straight through untouched. Only the edge drag handle and its expandable
- * micro-controls capture pointer input.
+ * with zero UI widgets inside the reading window so active text is never covered.
+ * The tucked drag clip and expandable quick controls ride cleanly outside the
+ * active lines inside the dimmed curtain (below by default, flipping above near
+ * the bottom dock).
  */
 export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
   config,
@@ -66,6 +68,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
   );
   const [controlsExpanded, setControlsExpanded] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const dragLockedSideRef = useRef<RulerHandleSide | null>(null);
 
   const viewportHeightRef = useRef(viewportHeight);
   viewportHeightRef.current = viewportHeight;
@@ -168,6 +171,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
       e.preventDefault();
       const target = e.currentTarget;
       const pointerId = e.pointerId;
+      dragLockedSideRef.current = bounds.handleSide;
       try {
         target.setPointerCapture(pointerId);
       } catch {
@@ -229,13 +233,14 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
           // ignore
         }
 
+        dragLockedSideRef.current = null;
         if (moved) {
           latestClientY = ev.clientY;
           flushFrame();
           setIsDragging(false);
           onChangeConfig((prev) => ({ ...prev, centerYRatio: latestRatio }));
         } else {
-          // Crisp single tap on handle toggles inline micro-controls
+          // Crisp single tap on tucked clip toggles quick controls in the dimmed zone
           setControlsExpanded((open) => !open);
         }
       };
@@ -249,6 +254,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
       bottomInset,
       bounds.centerY,
       bounds.clampedRatio,
+      bounds.handleSide,
       bounds.windowHeight,
       config.locked,
       onChangeConfig,
@@ -304,6 +310,10 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
   if (!config.enabled) return null;
 
   const isLeftHanded = readerHandedness === 'left';
+  const effectiveHandleSide: RulerHandleSide =
+    isDragging && dragLockedSideRef.current ? dragLockedSideRef.current : bounds.handleSide;
+  const isAbove = effectiveHandleSide === 'above';
+
   const isEink = palette.isEink;
   const isEinkDark = paperMode === 'eink-dark';
   const isNight = paperMode === 'night';
@@ -315,6 +325,10 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
     : isNight
     ? 'bg-[#14191F]/95 text-[#E6ECF2] border border-[#2B3744] shadow-lg backdrop-blur-md'
     : 'bg-white/95 text-slate-800 border border-slate-200/90 shadow-lg backdrop-blur-md';
+
+  const clipFlushClass = isAbove
+    ? 'rounded-t-xl border-b-0'
+    : 'rounded-b-xl border-t-0';
 
   const activeChipClass = isEinkDark
     ? 'bg-white text-black font-semibold'
@@ -339,6 +353,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
       data-ruler-lines={config.lines}
       data-ruler-dim={config.dimLevel}
       data-ruler-locked={config.locked ? 'true' : 'false'}
+      data-ruler-handle-side={effectiveHandleSide}
       aria-label="Reading ruler focus mask"
       className="pointer-events-none select-none absolute inset-0 z-[25] overflow-hidden"
     >
@@ -368,7 +383,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
         }}
       />
 
-      {/* Active Clear Focus Window Frame + Edge Drag Handle Rail */}
+      {/* Active Clear Focus Window Frame — 100% unobstructed edge-to-edge */}
       <div
         ref={bandRef}
         data-testid="reader-focus-ruler-window"
@@ -380,15 +395,20 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
           borderBottom: `${palette.guideLineHeightPx}px solid ${palette.guideLineColor}`,
         }}
       >
-        {/* Handedness-Aware Side Handle & Expandable Micro-Controls */}
+        {/*
+          Outer-Perimeter Handle Clip & Expandable Quick Controls:
+          Positioned strictly outside the active clear window inside the dimmed curtain
+          (tucked below the bottom guide line by default, flipping above the top guide
+          line when near the bottom bar).
+        */}
         <div
           ref={handleRailRef}
-          className={`pointer-events-auto absolute top-1/2 -translate-y-1/2 flex items-center gap-1.5 ${
-            isLeftHanded ? 'left-1.5 flex-row' : 'right-1.5 flex-row-reverse'
-          }`}
+          className={`pointer-events-none absolute left-0 right-0 flex gap-1.5 px-2 ${
+            isAbove ? 'bottom-full items-end' : 'top-full items-start'
+          } ${isLeftHanded ? 'flex-row' : 'flex-row-reverse'}`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Side Drag Handle (44px+ touch hitbox, drags when unlocked, opens controls on tap) */}
+          {/* Tucked Side Edge Clip Handle (>=44px hitbox strictly outside focus lines) */}
           <button
             type="button"
             role="slider"
@@ -404,7 +424,9 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
             data-testid="reader-focus-ruler-handle"
             onPointerDown={handleGripPointerDown}
             onKeyDown={handleGripKeyDown}
-            className={`min-h-[44px] min-w-[44px] flex items-center justify-center touch-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1E4D45] dark:focus-visible:outline-[#5EEAD4] ${
+            className={`pointer-events-auto min-h-[44px] min-w-[52px] flex justify-center touch-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1E4D45] dark:focus-visible:outline-[#5EEAD4] ${
+              isAbove ? 'items-end' : 'items-start'
+            } ${
               config.locked
                 ? 'cursor-pointer'
                 : isDragging
@@ -413,28 +435,28 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
             }`}
           >
             <span
-              className={`inline-flex flex-col items-center justify-center gap-0.5 w-7 min-h-[40px] rounded-xl ${chromeCardClass} ${
+              className={`inline-flex items-center justify-center gap-1 h-8 px-2.5 ${clipFlushClass} ${chromeCardClass} ${
                 isDragging && !isEink ? 'scale-105' : ''
               } ${isEink ? '' : 'transition-transform duration-100'}`}
             >
               {config.locked ? (
-                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
               ) : (
-                <GripVertical className="w-3.5 h-3.5" aria-hidden="true" />
+                <GripHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               )}
-              <span className="text-[9px] font-mono-num font-semibold leading-none opacity-80">
+              <span className="text-[10px] font-mono-num font-semibold leading-none">
                 {config.lines}L
               </span>
             </span>
           </button>
 
-          {/* Compact Expandable On-Ruler Controls (1L/2L/3L, Dim, Lock, Close) */}
+          {/* Compact Expandable Quick Controls inside the dimmed zone */}
           {controlsExpanded ? (
             <div
               role="toolbar"
               aria-label="Reading ruler quick controls"
               data-testid="reader-focus-ruler-controls"
-              className={`inline-flex items-center gap-0.5 p-1 rounded-xl ${chromeCardClass}`}
+              className={`pointer-events-auto inline-flex items-center gap-0.5 p-1 max-w-[calc(100vw-76px)] overflow-x-auto ${clipFlushClass} ${chromeCardClass}`}
             >
               {([1, 2, 3] as RulerLineCount[]).map((lineCount) => {
                 const active = config.lines === lineCount;
@@ -446,7 +468,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                     aria-label={`${lineCount} ${lineCount === 1 ? 'line' : 'lines'} focus window`}
                     data-testid={`ruler-lines-${lineCount}`}
                     onClick={() => onChangeConfig((prev) => ({ ...prev, lines: lineCount }))}
-                    className={`min-h-[38px] min-w-[34px] px-1.5 rounded-lg text-[11px] font-mono-num ${
+                    className={`min-h-[38px] min-w-[34px] px-1.5 rounded-lg text-[11px] font-mono-num shrink-0 ${
                       active ? activeChipClass : idleChipClass
                     }`}
                   >
@@ -457,7 +479,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
 
               <span
                 aria-hidden="true"
-                className="w-px h-5 mx-0.5 bg-current opacity-20"
+                className="w-px h-5 mx-0.5 bg-current opacity-20 shrink-0"
               />
 
               <button
@@ -470,10 +492,10 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                     dimLevel: cycleRulerDimLevel(prev.dimLevel),
                   }))
                 }
-                className={`min-h-[38px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${idleChipClass}`}
+                className={`min-h-[38px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 ${idleChipClass}`}
               >
                 <SunMedium className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden xs:inline">{RULER_DIM_LABELS[config.dimLevel]}</span>
+                <span>{RULER_DIM_LABELS[config.dimLevel]}</span>
               </button>
 
               <button
@@ -482,7 +504,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                 aria-label={config.locked ? 'Unlock ruler position' : 'Lock ruler position'}
                 data-testid="ruler-lock-toggle"
                 onClick={() => onChangeConfig((prev) => ({ ...prev, locked: !prev.locked }))}
-                className={`min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center ${
+                className={`min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center shrink-0 ${
                   config.locked ? activeChipClass : idleChipClass
                 }`}
               >
@@ -498,7 +520,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                 aria-label="Turn off reading ruler"
                 data-testid="ruler-close-btn"
                 onClick={() => onChangeConfig((prev) => ({ ...prev, enabled: false }))}
-                className={`min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center ${idleChipClass}`}
+                className={`min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center shrink-0 ${idleChipClass}`}
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -509,7 +531,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
               aria-label="Open reading ruler controls"
               data-testid="reader-focus-ruler-expand"
               onClick={() => setControlsExpanded(true)}
-              className="sr-only focus:not-sr-only min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center"
+              className="sr-only focus:not-sr-only pointer-events-auto min-h-[38px] min-w-[38px] rounded-lg inline-flex items-center justify-center"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             </button>

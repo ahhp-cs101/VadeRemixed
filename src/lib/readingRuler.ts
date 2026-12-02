@@ -17,12 +17,15 @@ export interface ReflowTypographyMetrics {
   lineHeight: number;
 }
 
+export type RulerHandleSide = 'below' | 'above';
+
 export interface RulerBounds {
   windowTop: number;
   windowHeight: number;
   windowBottom: number;
   centerY: number;
   clampedRatio: number;
+  handleSide: RulerHandleSide;
 }
 
 export interface RulerThemePalette {
@@ -61,6 +64,7 @@ const MIN_WINDOW_HEIGHT_PX = 28;
 const MAX_WINDOW_HEIGHT_PX = 220;
 const WINDOW_BREATHING_PAD_PX = 10;
 const BASE_PDF_LINE_PX = 25;
+export const RULER_HANDLE_CLEARANCE_PX = 54;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -126,12 +130,18 @@ export function computeRulerBounds(params: {
   const centerY = windowTop + effectiveWindowHeight / 2;
   const clampedRatio = clamp(centerY / viewportHeight, 0, 1);
 
+  const spaceBelow = viewportHeight - bottomInset - windowBottom;
+  const spaceAbove = windowTop - topInset;
+  const handleSide: RulerHandleSide =
+    spaceBelow >= RULER_HANDLE_CLEARANCE_PX || spaceBelow >= spaceAbove ? 'below' : 'above';
+
   return {
     windowTop,
     windowHeight: effectiveWindowHeight,
     windowBottom,
     centerY,
     clampedRatio,
+    handleSide,
   };
 }
 

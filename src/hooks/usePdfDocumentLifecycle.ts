@@ -54,6 +54,10 @@ import {
 import { computeSpreadPages, partitionSpreadMatches } from '../lib/readerSpread';
 import { logPageFlipTiming, nowPerfMs } from '../lib/pageFlipPerf';
 import { sharedPdfDocumentPool } from '../lib/pdfDocumentPool';
+import {
+  renderNativePdfPageToCanvas,
+  triggerNativePdfPrerender,
+} from '../lib/pdfEngineAdapter';
 
 export interface CachedPdfPage {
   pageNumber: number;
@@ -389,30 +393,47 @@ export function usePdfDocumentLifecycle({
 
         offscreen.width = Math.max(1, Math.floor(viewport.width * dpr));
         offscreen.height = Math.max(1, Math.floor(viewport.height * dpr));
-        const offCtx = offscreen.getContext('2d');
-        if (!offCtx) return null;
-
-        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        offCtx.clearRect(0, 0, viewport.width, viewport.height);
 
         const tRender0 = nowPerfMs();
-        const task = page.render({
-          canvasContext: offCtx,
-          viewport,
-          canvas: offscreen,
+        const nativeRendered = await renderNativePdfPageToCanvas({
+          nativeSafUri: book.nativeSafUri,
+          pageNumber: targetPageNum,
+          targetWidthCss: viewport.width,
+          estAspectRatio: baseViewport.height / Math.max(1, baseViewport.width),
+          isPreview: options.preview,
+          targetCanvas: offscreen,
+          signal,
         });
-        if (options.isBackground) {
-          bgRenderTaskRef.current = task;
-        } else {
-          activeRenderTaskRef.current = task;
-        }
-        await task.promise;
-        const canvasRenderMs = nowPerfMs() - tRender0;
 
-        if (options.isBackground && bgRenderTaskRef.current === task) {
-          bgRenderTaskRef.current = null;
-        } else if (!options.isBackground && activeRenderTaskRef.current === task) {
-          activeRenderTaskRef.current = null;
+        let canvasRenderMs = 0;
+        if (nativeRendered) {
+          canvasRenderMs = nowPerfMs() - tRender0;
+        } else {
+          if (isStale()) return null;
+          const offCtx = offscreen.getContext('2d');
+          if (!offCtx) return null;
+
+          offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          offCtx.clearRect(0, 0, viewport.width, viewport.height);
+
+          const task = page.render({
+            canvasContext: offCtx,
+            viewport,
+            canvas: offscreen,
+          });
+          if (options.isBackground) {
+            bgRenderTaskRef.current = task;
+          } else {
+            activeRenderTaskRef.current = task;
+          }
+          await task.promise;
+          canvasRenderMs = nowPerfMs() - tRender0;
+
+          if (options.isBackground && bgRenderTaskRef.current === task) {
+            bgRenderTaskRef.current = null;
+          } else if (!options.isBackground && activeRenderTaskRef.current === task) {
+            activeRenderTaskRef.current = null;
+          }
         }
 
         if (isStale()) return null;
@@ -803,6 +824,13 @@ export function usePdfDocumentLifecycle({
 
             // Only schedule adjacent page prerendering AFTER current page is painted & settled
             scheduleIdlePrerender(renderKey, safePage, targetWidth);
+            triggerNativePdfPrerender({
+              nativeSafUri: book.nativeSafUri,
+              centerPage: safePage,
+              radius: 2,
+              targetWidthCss: activeEntry.viewportWidth,
+              estAspectRatio: activeEntry.pdfHeight / Math.max(1, activeEntry.pdfWidth),
+            });
           })();
         }, settleDelay);
       } catch (err) {
