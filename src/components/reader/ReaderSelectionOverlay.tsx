@@ -28,12 +28,22 @@ export interface ReaderSelectionOverlayHandle {
   /** Instant double-tap word selection at PDF user-space point. Returns true if a word was hit. */
   selectWordAtPdfPoint: (pdfX: number, pdfY: number, maxDistancePt?: number) => boolean;
   /**
-   * 320ms long-press word selection in Read mode.
+   * 200ms long-press word selection in Read mode (touch).
    * Snaps the word under the finger, shows the 1.65x magnifier loupe, and lets the user either
    * lift immediately (keeping the single word selected with teardrop handles) or keep sliding
    * seamlessly across words at 60fps.
    */
   startLongPressWordSelection: (
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    pageRect: DOMRect
+  ) => boolean;
+  /**
+   * Direct click-and-drag word selection for mouse/pen pointers (no loupe, 60fps imperative quads,
+   * commits selection with teardrop handles on pointerup).
+   */
+  startMouseDragWordSelection: (
     pointerId: number,
     clientX: number,
     clientY: number,
@@ -49,6 +59,7 @@ export interface ReaderSelectionOverlayHandle {
   ) => boolean;
   updateSwipeSelection: (pointerId: number, clientX: number, clientY: number) => void;
   finishSwipeSelection: (pointerId: number) => boolean;
+  getSelectionViewportBounds: () => DOMRect | null;
   clear: () => void;
   isActive: () => boolean;
   isDragging: () => boolean;
@@ -63,7 +74,9 @@ interface ReaderSelectionOverlayProps {
   isEinkReader: boolean;
   isDarkEink?: boolean;
   nightPaper: boolean;
-  onSelectionCommit: (draft: { text: string; rects: PdfRect[] } | null) => void;
+  onSelectionCommit: (
+    draft: { text: string; rects: PdfRect[]; anchorRect?: DOMRect } | null
+  ) => void;
   onSwipeAnnotationCommit: (
     kind: 'highlight' | 'underline',
     draft: { text: string; rects: PdfRect[] }
@@ -189,6 +202,47 @@ export const ReaderSelectionOverlay = React.memo(
           wrap.setAttribute('data-visible', 'false');
         }
       }, []);
+
+      const computeViewportBoundsForRects = useCallback(
+        (rects: PdfRect[]): DOMRect | undefined => {
+          const containerEl = pageContainerRef.current;
+          const vp = viewportRef.current;
+          if (!containerEl || rects.length === 0) return undefined;
+          const cRect = containerEl.getBoundingClientRect();
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const rc of rects) {
+            const left = cRect.left + rc.x1 * vp.scale;
+            const right = cRect.left + rc.x2 * vp.scale;
+            const top = cRect.top + (vp.pdfHeight - rc.y2) * vp.scale;
+            const bottom = cRect.top + (vp.pdfHeight - rc.y1) * vp.scale;
+            if (left < minX) minX = left;
+            if (right > maxX) maxX = right;
+            if (top < minY) minY = top;
+            if (bottom > maxY) maxY = bottom;
+          }
+          if (!Number.isFinite(minX) || !Number.isFinite(minY)) return undefined;
+          const w = Math.max(1, maxX - minX);
+          const h = Math.max(1, maxY - minY);
+          if (typeof DOMRect !== 'undefined') {
+            return new DOMRect(minX, minY, w, h);
+          }
+          return {
+            x: minX,
+            y: minY,
+            width: w,
+            height: h,
+            top: minY,
+            left: minX,
+            right: maxX,
+            bottom: maxY,
+            toJSON: () => ({ x: minX, y: minY, width: w, height: h }),
+          } as DOMRect;
+        },
+        [pageContainerRef]
+      );
 
       const paintLoupe = useCallback(
         (anchorClientX: number, anchorClientY: number, focusPdfX: number, focusPdfY: number) => {
@@ -577,6 +631,7 @@ export const ReaderSelectionOverlay = React.memo(
               callbacksRef.current.onSelectionCommit({
                 text: finalDraft.text,
                 rects: finalDraft.rects,
+                anchorRect: computeViewportBoundsForRects(finalDraft.rects),
               });
             }
           };
@@ -623,6 +678,7 @@ export const ReaderSelectionOverlay = React.memo(
             callbacksRef.current.onSelectionCommit({
               text: draft.text,
               rects: draft.rects,
+              anchorRect: computeViewportBoundsForRects(draft.rects),
             });
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               try {
@@ -683,6 +739,7 @@ export const ReaderSelectionOverlay = React.memo(
             callbacksRef.current.onSelectionCommit({
               text: initialDraft.text,
               rects: initialDraft.rects,
+              anchorRect: computeViewportBoundsForRects(initialDraft.rects),
             });
 
             paintGeometry(currentGeometry, {
@@ -799,6 +856,163 @@ export const ReaderSelectionOverlay = React.memo(
                 callbacksRef.current.onSelectionCommit({
                   text: finalDraft.text,
                   rects: finalDraft.rects,
+                  anchorRect: computeViewportBoundsForRects(finalDraft.rects),
+                });
+              }
+            };
+
+            window.addEventListener('pointermove', onWindowMove, { passive: false });
+            window.addEventListener('pointerup', onWindowEnd);
+            window.addEventListener('pointercancel', onWindowEnd);
+            handleDragCleanupRef.current = cleanupListeners;
+            return true;
+          },
+
+          startMouseDragWordSelection(
+            pointerId: number,
+            clientX: number,
+            clientY: number,
+            pageRect: DOMRect
+          ): boolean {
+            const spatial = getSpatialIndex();
+            if (spatial.words.length === 0) return false;
+            const vp = viewportRef.current;
+            const relX = Math.max(0, Math.min(pageRect.width, clientX - pageRect.left));
+            const relY = Math.max(0, Math.min(pageRect.height, clientY - pageRect.top));
+            const pdfX = relX / vp.scale;
+            const pdfY = vp.pdfHeight - relY / vp.scale;
+
+            const hit = hitTestWordFast(spatial, pdfX, pdfY, { maxDistancePt: 20 });
+            if (!hit) return false;
+
+            const initialGeometry = computeSelectionPreviewGeometry(
+              spatial.words,
+              hit.index,
+              hit.index
+            );
+            const initialDraft = computeCustomSelectionDraft(spatial.words, hit.index, hit.index);
+            if (!initialGeometry || !initialDraft) return false;
+
+            handleDragCleanupRef.current?.();
+            handleDragCleanupRef.current = null;
+            if (swipeRef.current?.rafId != null) {
+              window.cancelAnimationFrame(swipeRef.current.rafId);
+            }
+            swipeRef.current = null;
+
+            const fixedIndex = hit.index;
+            let currentFocus = hit.index;
+            let currentGeometry = initialGeometry;
+
+            selectionRef.current = {
+              spatial,
+              anchorIndex: fixedIndex,
+              focusIndex: currentFocus,
+              geometry: currentGeometry,
+              kind: 'highlight',
+            };
+
+            isDraggingRef.current = true;
+            callbacksRef.current.onDraggingChange(true);
+            hideLoupe();
+
+            paintGeometry(currentGeometry, {
+              kind: 'highlight',
+              showHandles: false,
+              activeHandle: null,
+            });
+
+            let latestClientX = clientX;
+            let latestClientY = clientY;
+            let rafId: number | null = null;
+
+            const flushFrame = () => {
+              rafId = null;
+              const liveVp = viewportRef.current;
+              const liveRect = pageContainerRef.current?.getBoundingClientRect() ?? pageRect;
+              const curRelX = Math.max(0, Math.min(liveRect.width, latestClientX - liveRect.left));
+              const curRelY = Math.max(0, Math.min(liveRect.height, latestClientY - liveRect.top));
+              const curPdfX = curRelX / liveVp.scale;
+              const curPdfY = liveVp.pdfHeight - curRelY / liveVp.scale;
+
+              const moveHit = hitTestWordFast(spatial, curPdfX, curPdfY, { maxDistancePt: 220 });
+              if (moveHit && moveHit.index !== currentFocus) {
+                const nextGeo = computeSelectionPreviewGeometry(
+                  spatial.words,
+                  fixedIndex,
+                  moveHit.index
+                );
+                if (nextGeo) {
+                  currentFocus = moveHit.index;
+                  currentGeometry = nextGeo;
+                  selectionRef.current = {
+                    spatial,
+                    anchorIndex: fixedIndex,
+                    focusIndex: currentFocus,
+                    geometry: currentGeometry,
+                    kind: 'highlight',
+                  };
+                  paintGeometry(currentGeometry, {
+                    kind: 'highlight',
+                    showHandles: false,
+                    activeHandle: null,
+                  });
+                }
+              }
+            };
+
+            const onWindowMove = (ev: PointerEvent) => {
+              if (ev.pointerId !== pointerId) return;
+              ev.preventDefault();
+              latestClientX = ev.clientX;
+              latestClientY = ev.clientY;
+              if (rafId === null) {
+                rafId = window.requestAnimationFrame(flushFrame);
+              }
+            };
+
+            const cleanupListeners = () => {
+              if (rafId !== null) {
+                window.cancelAnimationFrame(rafId);
+                rafId = null;
+              }
+              window.removeEventListener('pointermove', onWindowMove);
+              window.removeEventListener('pointerup', onWindowEnd);
+              window.removeEventListener('pointercancel', onWindowEnd);
+            };
+
+            const onWindowEnd = (ev: PointerEvent) => {
+              if (ev.pointerId !== pointerId) return;
+              latestClientX = ev.clientX;
+              latestClientY = ev.clientY;
+              if (rafId !== null) {
+                window.cancelAnimationFrame(rafId);
+                rafId = null;
+              }
+              flushFrame();
+
+              cleanupListeners();
+              handleDragCleanupRef.current = null;
+              isDraggingRef.current = false;
+              hideLoupe();
+
+              paintGeometry(currentGeometry, {
+                kind: 'highlight',
+                showHandles: true,
+                activeHandle: null,
+              });
+
+              const finalDraft = computeCustomSelectionDraft(
+                spatial.words,
+                fixedIndex,
+                currentFocus
+              );
+              callbacksRef.current.onDraggingChange(false);
+              if (finalDraft) {
+                callbacksRef.current.onSelectionCommit({
+                  text: finalDraft.text,
+                  rects: finalDraft.rects,
+                  anchorRect: computeViewportBoundsForRects(finalDraft.rects),
                 });
               }
             };
@@ -946,11 +1160,16 @@ export const ReaderSelectionOverlay = React.memo(
             return true;
           },
 
+          getSelectionViewportBounds(): DOMRect | null {
+            const sel = selectionRef.current;
+            if (!sel) return null;
+            return computeViewportBoundsForRects(sel.geometry.rects) ?? null;
+          },
           clear: clearAll,
           isActive: () => selectionRef.current !== null || swipeRef.current !== null,
           isDragging: () => isDraggingRef.current,
         }),
-        [clearAll, getSpatialIndex, hideLoupe, paintGeometry, paintLoupe]
+        [clearAll, computeViewportBoundsForRects, getSpatialIndex, hideLoupe, pageContainerRef, paintGeometry, paintLoupe]
       );
 
       const handleAccent = isDarkEink

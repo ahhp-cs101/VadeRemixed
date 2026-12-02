@@ -1,8 +1,6 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlignLeft,
   ArrowLeft,
-  Bookmark,
   BookOpen,
   Eraser,
   FileDown,
@@ -10,33 +8,38 @@ import {
   List,
   Minus,
   PenTool,
+  Plus,
   Redo2,
   Search,
   Undo2,
+  X,
 } from 'lucide-react';
-import type { HighlightColor, TopicSection } from '../../types/vade';
+import type { HighlightColor, TextbookMeta, TopicSection } from '../../types/vade';
 import type { ColumnSnapState } from '../../lib/pdfSmartViewport';
+import type { OpenReaderTab } from '../../lib/pdfDocumentPool';
 import { formatSpreadPageLabel, type SpreadPagePair } from '../../lib/readerSpread';
 import { HIGHLIGHT_STYLES, PEN_WIDTH_OPTIONS, type ReaderTool } from './highlightPalette';
 import { ReaderSearchBar } from './ReaderSearchBar';
 
 interface ReaderTopBarProps {
   visible: boolean;
+  activeBookId: string;
   bookTitle: string;
   currentTopic: TopicSection | null;
   spreadPair: SpreadPagePair;
   totalPages: number;
   autoCropMargins: boolean;
   columnSnap: ColumnSnapState;
-  canSpread: boolean;
-  twoPageSpread: boolean;
   reflowMode: boolean;
-  bookmarkCount: number;
-  isCurrentPageBookmarked: boolean;
   showDocSearch: boolean;
-  showBookmarksDrawer: boolean;
   showToc: boolean;
   unsavedAnnotCount: number;
+  // Multi-volume open tabs
+  openTabs: OpenReaderTab[];
+  allBooks: TextbookMeta[];
+  onSwitchTab?: (bookId: string) => void;
+  onAddTab?: (bookId: string) => void;
+  onCloseTab?: (bookId: string) => void;
   // In-doc search bar
   docSearchInputRef: React.RefObject<HTMLInputElement | null>;
   docSearchQuery: string;
@@ -58,9 +61,6 @@ interface ReaderTopBarProps {
   // Actions
   onBack: () => void;
   onToggleDocSearch: () => void;
-  onToggleBookmarks: () => void;
-  onToggleTwoPageSpread: () => void;
-  onToggleReflowMode: () => void;
   onToggleToc: () => void;
   onOpenSaveSheet: () => void;
   onSelectColor: (col: HighlightColor) => void;
@@ -76,21 +76,22 @@ interface ReaderTopBarProps {
 export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
   ({
     visible,
+    activeBookId,
     bookTitle,
     currentTopic,
     spreadPair,
     totalPages,
     autoCropMargins,
     columnSnap,
-    canSpread,
-    twoPageSpread,
     reflowMode,
-    bookmarkCount,
-    isCurrentPageBookmarked,
     showDocSearch,
-    showBookmarksDrawer,
     showToc,
     unsavedAnnotCount,
+    openTabs,
+    allBooks,
+    onSwitchTab,
+    onAddTab,
+    onCloseTab,
     docSearchInputRef,
     docSearchQuery,
     docSearchScanning,
@@ -109,9 +110,6 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
     canRedoInk,
     onBack,
     onToggleDocSearch,
-    onToggleBookmarks,
-    onToggleTwoPageSpread,
-    onToggleReflowMode,
     onToggleToc,
     onOpenSaveSheet,
     onSelectColor,
@@ -123,20 +121,54 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
     onTogglePalmRejection,
     onFinishTool,
   }) => {
+    const [showVolumePicker, setShowVolumePicker] = useState(false);
+    const pickerRef = useRef<HTMLDivElement>(null);
+    const pickerBtnRef = useRef<HTMLButtonElement>(null);
+
+    const openTabIds = useMemo(() => new Set(openTabs.map((t) => t.bookId)), [openTabs]);
+    const availableVolumes = useMemo(
+      () => allBooks.filter((b) => !openTabIds.has(b.id)),
+      [allBooks, openTabIds]
+    );
+    const showTabStrip =
+      Boolean(onSwitchTab) && (openTabs.length > 1 || availableVolumes.length > 0);
+
+    // Close picker when bars hide or user clicks outside
+    useEffect(() => {
+      if (!visible && showVolumePicker) {
+        setShowVolumePicker(false);
+      }
+    }, [visible, showVolumePicker]);
+
+    useEffect(() => {
+      if (!showVolumePicker) return;
+      const onPointerDown = (e: PointerEvent) => {
+        const target = e.target as Node | null;
+        if (!target) return;
+        if (pickerRef.current?.contains(target) || pickerBtnRef.current?.contains(target)) {
+          return;
+        }
+        setShowVolumePicker(false);
+      };
+      document.addEventListener('pointerdown', onPointerDown);
+      return () => document.removeEventListener('pointerdown', onPointerDown);
+    }, [showVolumePicker]);
+
     return (
       <header
         aria-hidden={!visible}
-        className={`absolute top-0 inset-x-0 z-30 pt-safe bg-white/95 dark:bg-[#11161C]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-b border-slate-200 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white transition-transform duration-200 ease-out ${
+        className={`absolute top-0 inset-x-0 z-30 pt-safe bg-white/95 dark:bg-[#11161C]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-b border-slate-200/90 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white transition-transform duration-200 ease-out ${
           visible ? 'translate-y-0' : '-translate-y-full pointer-events-none'
         }`}
       >
-        <div className="h-[52px] sm:h-[56px] px-2 sm:px-4 flex items-center justify-between gap-1 sm:gap-2">
+        {/* Slim Primary Reader Header (52px) */}
+        <div className="h-[52px] px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex items-center gap-1 min-w-0 flex-1">
             <button
               type="button"
               onClick={onBack}
               aria-label="Return to reading desk"
-              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 transition-colors"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -149,6 +181,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
                 className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 font-mono-num truncate leading-tight mt-0.5"
               >
                 {formatSpreadPageLabel(spreadPair, totalPages)}
+                {reflowMode ? ' · Reflow' : ''}
                 {autoCropMargins ? ' · Cropped' : ''}
                 {columnSnap !== 'full'
                   ? ` · ${columnSnap === 'left' ? 'Left col' : 'Right col'}`
@@ -156,34 +189,16 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
                 {currentTopic ? (
                   <span className="hidden md:inline">
                     {currentTopic.endPage > currentTopic.startPage
-                      ? ` · Section pp. ${currentTopic.startPage}–${currentTopic.endPage}`
-                      : ` · Section p. ${currentTopic.startPage}`}
+                      ? ` · pp. ${currentTopic.startPage}–${currentTopic.endPage}`
+                      : ` · p. ${currentTopic.startPage}`}
                   </span>
                 ) : null}
               </p>
             </div>
           </div>
 
+          {/* 3 Focused Primary Header Actions: Search, TOC, Save PDF */}
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              data-testid="reading-mode-toggle"
-              onClick={onToggleReflowMode}
-              aria-label={
-                reflowMode ? 'Exit Reading Mode (Text Reflow)' : 'Enable Reading Mode (Text Reflow)'
-              }
-              aria-pressed={reflowMode}
-              title={reflowMode ? 'Return to Page Layout' : 'Reading Mode (Text Reflow)'}
-              className={`min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
-                reflowMode
-                  ? 'bg-[#1E4D45] text-white dark:bg-[#4DA897] dark:text-[#0B0E11] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
-                  : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
-              }`}
-            >
-              <AlignLeft className="w-4 h-4 shrink-0" />
-              <span className="hidden md:inline">{reflowMode ? 'Page View' : 'Reflow'}</span>
-            </button>
-
             <button
               type="button"
               onClick={onToggleDocSearch}
@@ -200,58 +215,11 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
 
             <button
               type="button"
-              data-testid="reader-bookmarks-btn"
-              onClick={onToggleBookmarks}
-              aria-label={
-                bookmarkCount > 0
-                  ? `Pinned protocols and bookmarks (${bookmarkCount})`
-                  : 'Pin protocol or bookmark this page'
-              }
-              aria-pressed={showBookmarksDrawer}
-              title="Pinned Protocols & Bookmarks"
-              className={`hidden sm:flex relative min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors ${
-                showBookmarksDrawer || isCurrentPageBookmarked
-                  ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
-                  : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
-              }`}
-            >
-              <Bookmark
-                className={`w-4 h-4 ${isCurrentPageBookmarked ? 'fill-current' : ''}`}
-              />
-              {bookmarkCount > 0 && (
-                <span className="absolute top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-[9px] font-mono-num font-bold text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black flex items-center justify-center">
-                  {bookmarkCount > 9 ? '9+' : bookmarkCount}
-                </span>
-              )}
-            </button>
-
-            {canSpread && !reflowMode && (
-              <button
-                type="button"
-                data-testid="two-page-spread-toggle"
-                onClick={onToggleTwoPageSpread}
-                aria-label={
-                  twoPageSpread ? 'Switch to single page view' : 'Switch to 2-page landscape spread'
-                }
-                aria-pressed={twoPageSpread}
-                title={twoPageSpread ? 'Single-Page View' : '2-Page Spread View'}
-                className={`hidden md:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors ${
-                  twoPageSpread
-                    ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
-                    : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
-                }`}
-              >
-                <BookOpen className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
               data-testid="reader-toc-btn"
               onClick={onToggleToc}
               aria-label="Open textbook table of contents"
               aria-pressed={showToc}
-              className={`hidden sm:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors ${
+              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 showToc
                   ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                   : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
@@ -281,6 +249,126 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
             </button>
           </div>
         </div>
+
+        {/* Multi-Volume Open Textbooks Tab Strip (36px, auto-hides with header) */}
+        {showTabStrip && (
+          <div
+            data-testid="reader-volume-tabs"
+            className="relative h-[36px] px-2 sm:px-4 border-t border-slate-100 dark:border-[#1B222A] eink:border-black eink-dark:border-white/40 flex items-center gap-1"
+          >
+            <div
+              role="tablist"
+              aria-label="Open textbook volumes"
+              className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto vade-no-scrollbar h-full"
+            >
+              {openTabs.map((tab) => {
+                const isActive = tab.bookId === activeBookId;
+                return (
+                  <div
+                    key={tab.bookId}
+                    className={`group relative h-full inline-flex items-center gap-1 max-w-[200px] sm:max-w-[230px] shrink-0 border-b-2 transition-colors ${
+                      isActive
+                        ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white text-slate-900 dark:text-white eink:text-black eink-dark:text-white'
+                        : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`reader-tab-${tab.bookId}`}
+                      onClick={() => {
+                        if (!isActive) onSwitchTab?.(tab.bookId);
+                      }}
+                      className="h-full pl-2 pr-1 flex items-center gap-1.5 min-w-0 text-left text-[11px] font-medium"
+                    >
+                      <span className={`truncate ${isActive ? 'font-semibold' : ''}`}>
+                        {tab.title}
+                      </span>
+                      <span className="font-mono-num text-[10px] opacity-65 shrink-0">
+                        p.{tab.pageNumber}
+                      </span>
+                    </button>
+                    {openTabs.length > 1 && onCloseTab && (
+                      <button
+                        type="button"
+                        aria-label={`Close ${tab.title} tab`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseTab(tab.bookId);
+                        }}
+                        className="w-6 h-6 mr-0.5 rounded-md flex items-center justify-center opacity-60 hover:opacity-100 hover:bg-slate-200/70 dark:hover:bg-white/10 eink:hover:bg-neutral-200 shrink-0"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* + Open Volume Tab Picker Trigger */}
+            {availableVolumes.length > 0 && onAddTab && (
+              <div className="relative shrink-0">
+                <button
+                  ref={pickerBtnRef}
+                  type="button"
+                  data-testid="reader-add-volume-tab-btn"
+                  aria-label="Open another textbook volume in a tab"
+                  aria-expanded={showVolumePicker}
+                  onClick={() => setShowVolumePicker((o) => !o)}
+                  className={`h-[28px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    showVolumePicker
+                      ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
+                      : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C]'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">Volume</span>
+                </button>
+
+                {showVolumePicker && (
+                  <div
+                    ref={pickerRef}
+                    role="menu"
+                    aria-label="Open textbook volume"
+                    data-testid="reader-volume-picker-menu"
+                    className="absolute right-0 top-[calc(100%+6px)] z-50 w-72 max-w-[calc(100vw-20px)] max-h-[300px] overflow-y-auto rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-2xl p-1.5 vade-popover-in"
+                  >
+                    <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300">
+                      Open Textbook in Tab
+                    </p>
+                    {availableVolumes.map((vol) => (
+                      <button
+                        key={vol.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowVolumePicker(false);
+                          onAddTab(vol.id);
+                        }}
+                        className="w-full min-h-[44px] px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 transition-colors"
+                      >
+                        <BookOpen
+                          className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
+                            {vol.title}
+                          </p>
+                          <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                            p. {vol.lastViewedPage ?? vol.coreStartPage} / {vol.totalPages}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* In-Document Page Search & Jump-to-Match Bar */}
         {showDocSearch && (

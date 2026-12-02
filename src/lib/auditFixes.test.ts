@@ -14,9 +14,6 @@ import {
   createEmptyIndexMeta,
   InMemoryInvertedCorpus,
 } from './invertedSearchEngine';
-import { computeWeakTopicRadar } from './studyAnalytics';
-import { computeAdaptiveStudyInsights } from './adaptiveStudyEngine';
-import { getDaysUntilExam } from './rotationFocus';
 import {
   parseAndValidateVadeBackup,
   streamSerializeVadeBackupToSink,
@@ -172,24 +169,10 @@ describe('Audit Remediation Regression Suite', () => {
 
     await backend.syncBackfill([{ id: 'miller', title: "Miller's Anesthesia" }]);
     assert.deepEqual(upsertedPageNumbers, [[1, 2], [3]]);
-
-    // Verify getConceptDossier excludes orphaned facts for books removed from active books list
-    const activeDossier = await backend.getConceptDossier({
-      queryOrConceptId: 'sugammadex',
-      books: [{ id: 'miller', title: "Miller's Anesthesia" }],
-    });
-    assert.ok(activeDossier.dosingFacts.length >= 1);
-
-    const orphanFilteredDossier = await backend.getConceptDossier({
-      queryOrConceptId: 'sugammadex',
-      books: [{ id: 'other_book', title: 'Other Book' }],
-    });
-    assert.equal(orphanFilteredDossier.dosingFacts.length, 0);
-    assert.equal(orphanFilteredDossier.bookComparisons.length, 0);
   });
 
   it('populates vocabTermsText in buildNativePageUpsertPayload with deduplicated terms', () => {
-    const payload = buildNativePageUpsertPayload('b1', 'Test Book', [
+    const payload = buildNativePageUpsertPayload([
       {
         id: 'b1::10',
         bookId: 'b1',
@@ -250,82 +233,27 @@ describe('Audit Remediation Regression Suite', () => {
 
     // In-memory corpus overwrite must also avoid double-counting totalDocs/totalTokenLength
     const corpus = new InMemoryInvertedCorpus();
-    corpus.addPage(
-      {
-        id: 'b1::1',
-        bookId: 'b1',
-        pageNumber: 1,
-        text: 'propofol fentanyl ketamine',
-        updatedAt: 1000,
-      },
-      'Book 1'
-    );
+    corpus.addPage({
+      id: 'b1::1',
+      bookId: 'b1',
+      pageNumber: 1,
+      text: 'propofol fentanyl ketamine',
+      updatedAt: 1000,
+    });
     const len1 = corpus.meta.totalTokenLength;
     assert.equal(corpus.meta.totalDocs, 1);
-    corpus.addPage(
-      {
-        id: 'b1::1',
-        bookId: 'b1',
-        pageNumber: 1,
-        text: 'propofol',
-        updatedAt: 2000,
-      },
-      'Book 1'
-    );
+    corpus.addPage({
+      id: 'b1::1',
+      bookId: 'b1',
+      pageNumber: 1,
+      text: 'propofol',
+      updatedAt: 2000,
+    });
     assert.equal(corpus.meta.totalDocs, 1, 'overwriting same page must keep totalDocs = 1');
     assert.ok(
       corpus.meta.totalTokenLength < len1,
       'overwriting with shorter text must shrink totalTokenLength'
     );
-  });
-
-  it('filters deleted-book flashcards out of Weak Topic Radar and Adaptive Study Insights', () => {
-    const activeBook = createBook('active_book', 'Active Textbook');
-    const now = Date.now();
-    const deletedBookCard: StudyCard = {
-      id: 'card_deleted_book',
-      bookId: 'deleted_book',
-      bookTitle: 'Deleted Textbook',
-      topicId: 'deleted_t1',
-      topicTitle: 'Deleted Topic',
-      pageNumber: 42,
-      front: 'Deleted prompt?',
-      back: 'Deleted answer',
-      createdAt: now - 10_000,
-      dueAt: now - 1000,
-      stabilityDays: 0.5,
-      difficulty: 8,
-      reps: 1,
-      lapses: 3,
-    };
-
-    const radar = computeWeakTopicRadar([deletedBookCard], [activeBook], 5);
-    assert.equal(
-      radar.some((item) => item.bookId === 'deleted_book'),
-      false,
-      'Weak Topic Radar must not emit jump-to-page entries for deleted books'
-    );
-
-    const insights = computeAdaptiveStudyInsights({
-      books: [activeBook],
-      cards: [deletedBookCard],
-      logs: [],
-      rotationFocus: { activeTag: null, examName: '', examDateIso: '' },
-      now,
-    });
-    assert.equal(
-      insights.fragileConcepts.some((item) => item.bookId === 'deleted_book'),
-      false,
-      'Adaptive Study Insights must not emit jump-to-page entries for deleted books'
-    );
-  });
-
-  it('computes getDaysUntilExam against local calendar dates without UTC day drift', () => {
-    // Same local calendar date late at night (23:30 local time)
-    const lateLocalToday = new Date(2026, 10, 21, 23, 30, 0).getTime();
-    assert.equal(getDaysUntilExam('2026-11-21', lateLocalToday), 0);
-    assert.equal(getDaysUntilExam('2026-11-22', lateLocalToday), 1);
-    assert.equal(getDaysUntilExam('2026-11-20', lateLocalToday), -1);
   });
 
   it('short-circuits online metadata fetches immediately when AbortSignal is already aborted', async () => {

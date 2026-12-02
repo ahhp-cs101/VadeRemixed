@@ -3,12 +3,9 @@ import type {
   AutoBackupSettings,
   ConfidenceLevel,
   DisplayTheme,
-  LengthPreference,
   PdfAnnotation,
-  ReadingGranularity,
   ReadingSessionLog,
   ReviewRating,
-  RotationFocusState,
   StudyCard,
   TextbookMeta,
 } from '../types/vade';
@@ -21,7 +18,6 @@ import {
 } from '../lib/displayTheme';
 import {
   findTopicForPage,
-  pickTodaysRead,
   recordVisitedPage,
   recordVisitedPagesBatch,
   scheduleFsrsCard,
@@ -29,28 +25,7 @@ import {
 } from '../lib/topicEngine';
 import { buildStarterAnesthesiaPdf } from '../lib/pdfAnnotationWriter';
 import { applyBookDraftToMeta, type BookMetadataDraft } from '../lib/bookMetadata';
-import {
-  analyzePdfStructure,
-  analyzeTopicPassagesAndSubsections,
-  reoptimizeBookTopicsFromPdfOutline,
-} from '../lib/pdfReaderEngine';
-import {
-  classifyBookArchetype,
-  reoptimizeBookTopicsInMemory,
-  reoptimizeLibraryBooks,
-  resolveBookArchetype,
-  type ReoptimizeLibrarySummary,
-  type ReoptimizeTier,
-} from '../lib/bookArchetypeEngine';
-import type { BookArchetype } from '../types/vade';
-import {
-  isCoarseChapterOutline,
-  pickNextSmartTopic,
-} from '../lib/passageIntelligence';
-import {
-  loadReadingGranularity,
-  saveReadingGranularity,
-} from '../lib/publicMedicalApi';
+import { analyzePdfStructure } from '../lib/pdfReaderEngine';
 import {
   deleteAnnotation,
   deleteCard,
@@ -72,24 +47,12 @@ import {
   savePdfBlob,
 } from '../lib/vadeStorage';
 import type { StorageHealthSummary } from '../lib/storageHygiene';
-import {
-  loadActiveBookId,
-  resolveActiveBookId,
-  saveActiveBookId,
-} from '../lib/aiStudyClient';
 import type { NotebookEntry } from '../lib/clinicalNotebook';
-import {
-  filterBooksByRotation,
-  filterCardsByRotation,
-  loadRotationFocusState,
-  saveRotationFocusState,
-} from '../lib/rotationFocus';
 import {
   isAutoBackupDue,
   loadAutoBackupSettings,
   saveAutoBackupSettings,
 } from '../lib/autoBackupScheduler';
-import { buildRetentionHeatmap, computeWeakTopicRadar } from '../lib/studyAnalytics';
 import {
   applyUiTextScaleToDocument,
   loadReaderHandedness,
@@ -106,8 +69,10 @@ import {
   syncNativeSystemBarsStyle,
 } from '../lib/nativeSafBridge';
 import type { CrossBookReturnEntry } from '../components/PdfReaderView';
+import { sharedPdfDocumentPool, type OpenReaderTab } from '../lib/pdfDocumentPool';
 
 const STARTER_BOOK_ID = 'vade_starter_anesthesia_v1';
+const MAX_OPEN_READER_TABS = 6;
 
 export interface ReaderSessionState {
   bookId: string;
@@ -116,12 +81,42 @@ export interface ReaderSessionState {
   targetYFraction?: number;
   targetPassageLabel?: string;
   initialReflowMode?: boolean;
+  initialScrollTop?: number;
+  initialZoom?: number;
 }
 
 export interface StorageQuotaInfo {
   persisted: boolean;
   usageBytes?: number;
   quotaBytes?: number;
+}
+
+function computeSimpleStreakDays(logs: ReadingSessionLog[], cards: StudyCard[]): number {
+  const activeDates = new Set<string>();
+  const toKey = (ts: number) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  };
+  for (const log of logs) {
+    if (log.completedAt) activeDates.add(toKey(log.completedAt));
+  }
+  for (const card of cards) {
+    if (card.lastReviewedAt) activeDates.add(toKey(card.lastReviewedAt));
+  }
+  if (activeDates.size === 0) return 0;
+
+  let streak = 0;
+  const cursor = new Date();
+  cursor.setHours(12, 0, 0, 0);
+  if (!activeDates.has(toKey(cursor.getTime()))) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  while (activeDates.has(toKey(cursor.getTime()))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+    if (streak > 365) break;
+  }
+  return streak;
 }
 
 export function useStudyWorkspace() {
@@ -142,29 +137,13 @@ export function useStudyWorkspace() {
   const [missingPdfBookIds, setMissingPdfBookIds] = useState<Set<string>>(() => new Set());
   const [indexedCountsByBook, setIndexedCountsByBook] = useState<Record<string, number>>({});
 
-  // Discovery, Reading Granularity, Single-Textbook Shelf Selection & Rotation Focus state
-  const [granularity, setGranularity] = useState<ReadingGranularity>(() => loadReadingGranularity());
-  const [activePassageIndex, setActivePassageIndex] = useState(0);
-  const [activeSubSectionIndex, setActiveSubSectionIndex] = useState(0);
-  const [lengthPref, setLengthPref] = useState<LengthPreference>('any');
-  const [preferredBookId, setPreferredBookId] = useState<string | null>(() => loadActiveBookId());
-  const [pinnedTopicOverride, setPinnedTopicOverride] = useState<{
-    bookId: string;
-    topicId: string;
-    reasonLabel: string;
-  } | null>(null);
-  const [skippedTopicIds, setSkippedTopicIds] = useState<Set<string>>(() => new Set());
-  const [drawNonce, setDrawNonce] = useState(1);
-  const [rotationFocus, setRotationFocus] = useState<RotationFocusState>(() =>
-    loadRotationFocusState()
-  );
   const [autoBackupSettings, setAutoBackupSettings] = useState<AutoBackupSettings>(() =>
     loadAutoBackupSettings()
   );
-  const [passageAnalyzing, setPassageAnalyzing] = useState(false);
 
-  // Active full-book reader session
+  // Active full-book reader session + multi-volume open tabs
   const [readerState, setReaderState] = useState<ReaderSessionState | null>(null);
+  const [openReaderTabs, setOpenReaderTabs] = useState<OpenReaderTab[]>([]);
   const [readerAnnotations, setReaderAnnotations] = useState<PdfAnnotation[]>([]);
 
   // 4-mode display theme synced with <html>
@@ -194,6 +173,8 @@ export function useStudyWorkspace() {
   cardsRef.current = cards;
   const readerStateRef = useRef<ReaderSessionState | null>(readerState);
   readerStateRef.current = readerState;
+  const openReaderTabsRef = useRef<OpenReaderTab[]>(openReaderTabs);
+  openReaderTabsRef.current = openReaderTabs;
 
   useEffect(() => {
     const classes = getThemeHtmlClasses(displayTheme);
@@ -272,8 +253,6 @@ export function useStudyWorkspace() {
             coreStartPage: parsed.coreStartPage,
             coreEndPage: parsed.coreEndPage,
             topics: parsed.topics,
-            structuralProfile: parsed.structuralProfile,
-            rotationTags: ['Board Prep', 'ICU / Critical Care'],
             unsavedAnnotationCount: 0,
           };
           await saveBookMeta(starterBook);
@@ -328,31 +307,10 @@ export function useStudyWorkspace() {
             setLogs(existingLogs);
           }
         } else if (!cancelled) {
-          // Lazily classify any existing books missing a structuralProfile (zero re-importing needed)
-          const classifiedBooks: TextbookMeta[] = [];
-          const booksToPersist: TextbookMeta[] = [];
-          for (const b of existingBooks) {
-            if (!b.structuralProfile) {
-              const profile = classifyBookArchetype({
-                title: b.title,
-                fileName: b.fileName,
-                totalPages: b.totalPages,
-                topics: b.topics,
-              });
-              const enriched: TextbookMeta = { ...b, structuralProfile: profile };
-              classifiedBooks.push(enriched);
-              booksToPersist.push(enriched);
-            } else {
-              classifiedBooks.push(b);
-            }
-          }
-          setBooks(classifiedBooks);
+          setBooks(existingBooks);
           setAllAnnotations(existingAnnots);
           setCards(existingCards);
           setLogs(existingLogs);
-          if (booksToPersist.length > 0) {
-            void Promise.all(booksToPersist.map((b) => saveBookMeta(b))).catch(() => {});
-          }
         }
       } catch (err) {
         console.error('Vade initialization error:', err);
@@ -370,9 +328,6 @@ export function useStudyWorkspace() {
   }, []);
 
   // Storage hygiene, missing-PDF detection, and offline search index diagnostics.
-  // Default `deep: false` uses key-only IndexedDB cursors so startup, imports, and live
-  // scans never deserialize stored page text or diagram blobs; `deep: true` is reserved
-  // for the Storage Health tab inside BackupRestoreModal.
   const refreshStorageDiagnostics = useCallback(async (options?: { deep?: boolean }) => {
     try {
       const deep = Boolean(options?.deep);
@@ -395,7 +350,6 @@ export function useStudyWorkspace() {
       }
       setStorageHealth((prev) => {
         if (deep || !prev?.hasDeepStats) return diag;
-        // Preserve previously measured deep byte/version breakdown for unchanged books while updating live counts
         const mergedIndexStats: typeof diag.indexStatsByBook = {};
         let totalIndexBytes = 0;
         let legacyIndexedBooksCount = 0;
@@ -458,50 +412,6 @@ export function useStudyWorkspace() {
     };
   }, [readerState?.bookId]);
 
-  const rotationFilteredBooks = useMemo(
-    () => filterBooksByRotation(books, rotationFocus.activeTag),
-    [books, rotationFocus.activeTag]
-  );
-
-  const activeBookId = useMemo(
-    () => resolveActiveBookId(rotationFilteredBooks, preferredBookId),
-    [rotationFilteredBooks, preferredBookId]
-  );
-
-  const todaysPick = useMemo(() => {
-    if (pinnedTopicOverride && pinnedTopicOverride.bookId === activeBookId) {
-      const book = rotationFilteredBooks.find((b) => b.id === pinnedTopicOverride.bookId);
-      const topic = book?.topics.find(
-        (t) => t.id === pinnedTopicOverride.topicId && !t.excluded
-      );
-      if (book && topic) {
-        return {
-          book,
-          topic,
-          reasonLabel: pinnedTopicOverride.reasonLabel,
-        };
-      }
-    }
-    return pickTodaysRead(rotationFilteredBooks, {
-      lengthPreference: lengthPref,
-      activeBookId,
-      excludeTopicIds: skippedTopicIds,
-      seed: drawNonce,
-    });
-  }, [
-    rotationFilteredBooks,
-    lengthPref,
-    activeBookId,
-    skippedTopicIds,
-    drawNonce,
-    pinnedTopicOverride,
-  ]);
-
-  const rotationFilteredCards = useMemo(
-    () => filterCardsByRotation(cards, books, rotationFocus.activeTag),
-    [cards, books, rotationFocus.activeTag]
-  );
-
   // Live clock for Spaced Recall due queues so cards rated "Again" (+10 min) resurface on time
   const [reviewClockNow, setReviewClockNow] = useState<number>(() => Date.now());
 
@@ -520,10 +430,10 @@ export function useStudyWorkspace() {
     };
   }, []);
 
-  // Also arm an exact timer for the soonest upcoming due card within the next hour
+  // Arm an exact timer for the soonest upcoming due card within the next hour
   useEffect(() => {
     let soonestDueAt = Infinity;
-    for (const c of rotationFilteredCards) {
+    for (const c of cards) {
       if (c.dueAt > reviewClockNow && c.dueAt < soonestDueAt) {
         soonestDueAt = c.dueAt;
       }
@@ -534,64 +444,21 @@ export function useStudyWorkspace() {
       setReviewClockNow(Date.now());
     }, Math.min(deltaMs + 150, 3_600_000));
     return () => window.clearTimeout(timer);
-  }, [rotationFilteredCards, reviewClockNow]);
+  }, [cards, reviewClockNow]);
 
-  const filteredDueCards = useMemo(() => {
-    return rotationFilteredCards.filter((c) => c.dueAt <= reviewClockNow);
-  }, [rotationFilteredCards, reviewClockNow]);
+  const dueCards = useMemo(() => {
+    return cards.filter((c) => c.dueAt <= reviewClockNow);
+  }, [cards, reviewClockNow]);
 
   const autoBackupDue = useMemo(
     () => isAutoBackupDue(autoBackupSettings, reviewClockNow, 'startup'),
     [autoBackupSettings, reviewClockNow]
   );
 
-  const handleChangeGranularity = useCallback((next: ReadingGranularity) => {
-    setGranularity(next);
-    saveReadingGranularity(next);
-  }, []);
-
-  const handleNextPassage = useCallback(() => {
-    setActivePassageIndex((n) => n + 1);
-  }, []);
-
-  const handleNextSubSection = useCallback(() => {
-    setActiveSubSectionIndex((n) => n + 1);
-  }, []);
-
-  const handleSelectActiveBook = useCallback((bookId: string) => {
-    setPreferredBookId(bookId);
-    saveActiveBookId(bookId);
-    setPinnedTopicOverride(null);
-    setSkippedTopicIds(new Set());
-    setActivePassageIndex(0);
-    setActiveSubSectionIndex(0);
-    setDrawNonce((n) => n + 1);
-  }, []);
-
-  const handleChangeRotationFocus = useCallback((next: RotationFocusState) => {
-    setRotationFocus((prev) => {
-      if (prev.activeTag !== next.activeTag) {
-        setPinnedTopicOverride(null);
-        setSkippedTopicIds(new Set());
-        setActivePassageIndex(0);
-        setActiveSubSectionIndex(0);
-        setDrawNonce((n) => n + 1);
-      }
-      saveRotationFocusState(next);
-      return next;
-    });
-  }, []);
-
   const handleChangeAutoBackupSettings = useCallback((next: AutoBackupSettings) => {
     setAutoBackupSettings(next);
     saveAutoBackupSettings(next);
   }, []);
-
-  // Reset passage/subsection steppers whenever Today's Read topic changes
-  useEffect(() => {
-    setActivePassageIndex(0);
-    setActiveSubSectionIndex(0);
-  }, [todaysPick?.book.id, todaysPick?.topic.id]);
 
   // Resolve local PDF source (IndexedDB Blob or Android SAF URI)
   const getBookPdfSource = useCallback(
@@ -606,192 +473,80 @@ export function useStudyWorkspace() {
     []
   );
 
-  const coarseHydratedTopicIdsRef = useRef<Set<string>>(new Set());
-
-  // 100% Offline On-Device Passage & Subsection Hydration for Today's Read
-  // Paused while full-screen PDF reader is open so background PDF parsing never competes with page turns
-  useEffect(() => {
-    if (loading || !todaysPick || readerState) return;
-    const { book, topic } = todaysPick;
-
-    const needsCoarseSubSections =
-      isCoarseChapterOutline(book, topic) &&
-      (!topic.subSections || topic.subSections.length === 0) &&
-      !coarseHydratedTopicIdsRef.current.has(topic.id);
-
-    if (topic.passages && topic.passages.length > 0 && !needsCoarseSubSections) {
-      setPassageAnalyzing(false);
-      return;
-    }
-
-    let cancelled = false;
-    setPassageAnalyzing(true);
-    if (needsCoarseSubSections) {
-      coarseHydratedTopicIdsRef.current.add(topic.id);
-    }
-
-    void (async () => {
-      try {
-        const source = await getBookPdfSource(book);
-        if (!source || cancelled) return;
-
-        const analyzed = await analyzeTopicPassagesAndSubsections(
-          book.id,
-          source,
-          topic,
-          resolveBookArchetype(book)
-        );
-        if (cancelled) return;
-
-        if (
-          analyzed.passages.length > 0 ||
-          analyzed.subSections.length > 0 ||
-          analyzed.localExcerpt
-        ) {
-          setBooks((prev) =>
-            prev.map((b) => {
-              if (b.id !== book.id) return b;
-              const updated: TextbookMeta = {
-                ...b,
-                topics: b.topics.map((t) =>
-                  t.id === topic.id
-                    ? {
-                        ...t,
-                        passages:
-                          analyzed.passages.length > 0 ? analyzed.passages : t.passages,
-                        subSections:
-                          analyzed.subSections.length > 0 ? analyzed.subSections : t.subSections,
-                        localExcerpt: analyzed.localExcerpt || t.localExcerpt,
-                        clinicalDensityScore:
-                          analyzed.clinicalDensityScore > 0
-                            ? analyzed.clinicalDensityScore
-                            : t.clinicalDensityScore,
-                      }
-                    : t
-                ),
-              };
-              void saveBookMeta(updated);
-              return updated;
-            })
-          );
-        }
-      } catch {
-        // Silent degradation — never block reading
-      } finally {
-        if (!cancelled) {
-          setPassageAnalyzing(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    loading,
-    readerState !== null,
-    todaysPick?.book.id,
-    todaysPick?.topic.id,
-    todaysPick?.topic.passages?.length,
-    getBookPdfSource,
-  ]);
-
-  // Keep Android Home-Screen Widget synced with today's topic, due count, and streak
+  // Keep Android Home-Screen Widget synced with latest book/topic and due flashcard count
   useEffect(() => {
     if (loading || !isNativeAndroid()) return;
-    const heatmap = buildRetentionHeatmap(logs, cards, 84);
-    const topicTitle = todaysPick
-      ? todaysPick.topic.title
+    const recentBook =
+      books
+        .slice()
+        .sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt))[0] ?? null;
+    const currentTopic = recentBook
+      ? findTopicForPage(
+          recentBook.topics,
+          recentBook.lastViewedPage ?? recentBook.coreStartPage
+        ) ?? recentBook.topics.find((t) => !t.excluded)
+      : undefined;
+
+    const topicTitle = currentTopic
+      ? currentTopic.title
       : books.length > 0
-        ? 'Open Vade to pick a topic'
+        ? 'Browse topics in Vade'
         : 'Add your first medical PDF';
-    const bookSubtitle = todaysPick
-      ? `${todaysPick.book.title} · pp. ${todaysPick.topic.startPage}–${todaysPick.topic.endPage}`
-      : 'Offline Clinical Reader & Recall';
+    const bookSubtitle =
+      recentBook && currentTopic
+        ? `${recentBook.title} · pp. ${currentTopic.startPage}–${currentTopic.endPage}`
+        : 'Offline Clinical Reader & Recall';
     void syncNativeStudyWidget({
       topicTitle,
       bookSubtitle,
-      dueCount: filteredDueCards.length,
-      streakDays: heatmap.currentStreakDays,
+      dueCount: dueCards.length,
+      streakDays: computeSimpleStreakDays(logs, cards),
     });
-  }, [loading, todaysPick, books.length, filteredDueCards.length, logs, cards]);
+  }, [loading, books, dueCards.length, logs, cards]);
 
-  // Unified 100% On-Device "Next Pick"
-  const handleNextPick = useCallback(() => {
-    const activeBook =
-      rotationFilteredBooks.find((b) => b.id === activeBookId) ??
-      books.find((b) => b.id === activeBookId);
-
-    if (!activeBook) {
-      setPinnedTopicOverride(null);
-      setActivePassageIndex(0);
-      setActiveSubSectionIndex(0);
-      setDrawNonce((n) => n + 1);
-      return;
-    }
-
-    const weakEntries = computeWeakTopicRadar(cards, books, 6);
-    const weakTopicIds = new Set(weakEntries.map((w) => w.topicId));
-    const weakTopicTitles = weakEntries.map((w) => w.topicTitle);
-
-    const smart = pickNextSmartTopic({
-      book: activeBook,
-      currentTopicId: todaysPick?.topic.id,
-      skippedTopicIds,
-      weakTopicIds,
-      weakTopicTitles,
-      rotationTag: rotationFocus.activeTag,
-      lengthPreference: lengthPref,
-      granularity,
+  const upsertReaderTab = useCallback((tab: OpenReaderTab) => {
+    setOpenReaderTabs((prev) => {
+      const idx = prev.findIndex((t) => t.bookId === tab.bookId);
+      if (idx >= 0) {
+        const next = prev.slice();
+        next[idx] = { ...prev[idx], ...tab };
+        return next;
+      }
+      const trimmed =
+        prev.length >= MAX_OPEN_READER_TABS ? prev.slice(prev.length - (MAX_OPEN_READER_TABS - 1)) : prev;
+      return [...trimmed, tab];
     });
+  }, []);
 
-    if (!smart) {
-      setPinnedTopicOverride(null);
-      setActivePassageIndex(0);
-      setActiveSubSectionIndex(0);
-      setDrawNonce((n) => n + 1);
-      return;
-    }
-
-    setSkippedTopicIds(smart.nextSkippedTopicIds);
-
-    setBooks((prev) =>
-      prev.map((b) => {
-        if (b.id !== activeBook.id) return b;
-        const updated: TextbookMeta = {
-          ...b,
-          topics: b.topics.map((t) => {
-            if (t.id !== smart.pick.topic.id) return t;
-            return {
-              ...t,
-              aimedPickReason: smart.pick.reasonLabel,
-              clinicalDensityScore: t.clinicalDensityScore ?? smart.pick.score,
-            };
-          }),
-        };
-        void saveBookMeta(updated);
-        return updated;
-      })
-    );
-
-    setActivePassageIndex(0);
-    setActiveSubSectionIndex(0);
-    setPinnedTopicOverride({
-      bookId: activeBook.id,
-      topicId: smart.pick.topic.id,
-      reasonLabel: smart.pick.reasonLabel,
-    });
-  }, [
-    rotationFilteredBooks,
-    activeBookId,
-    todaysPick?.topic.id,
-    skippedTopicIds,
-    cards,
-    books,
-    rotationFocus.activeTag,
-    lengthPref,
-    granularity,
-  ]);
+  const handleUpdateActiveTabSnapshot = useCallback(
+    (snapshot: {
+      bookId: string;
+      pageNumber: number;
+      scrollTop?: number;
+      zoom?: number;
+      topicId?: string;
+      reflowMode?: boolean;
+    }) => {
+      setOpenReaderTabs((prev) => {
+        const idx = prev.findIndex((t) => t.bookId === snapshot.bookId);
+        if (idx < 0) return prev;
+        const cur = prev[idx];
+        if (
+          cur.pageNumber === snapshot.pageNumber &&
+          cur.scrollTop === snapshot.scrollTop &&
+          cur.zoom === snapshot.zoom &&
+          cur.topicId === snapshot.topicId &&
+          cur.reflowMode === snapshot.reflowMode
+        ) {
+          return prev;
+        }
+        const next = prev.slice();
+        next[idx] = { ...cur, ...snapshot };
+        return next;
+      });
+    },
+    []
+  );
 
   const handleOpenBook = useCallback(
     (
@@ -800,14 +555,21 @@ export function useStudyWorkspace() {
       topicId?: string,
       targetYFraction?: number,
       targetPassageLabel?: string,
-      options?: { preserveReturnStack?: boolean; initialReflowMode?: boolean }
+      options?: {
+        preserveReturnStack?: boolean;
+        initialReflowMode?: boolean;
+        initialScrollTop?: number;
+        initialZoom?: number;
+      }
     ) => {
       const book = booksRef.current.find((b) => b.id === bookId);
       if (!book) return;
       if (!options?.preserveReturnStack) {
         setCrossBookReturnStack([]);
       }
-      const targetPage = pageNumber ?? book.lastViewedPage ?? book.coreStartPage;
+      const existingTab = openReaderTabsRef.current.find((t) => t.bookId === bookId);
+      const targetPage =
+        pageNumber ?? existingTab?.pageNumber ?? book.lastViewedPage ?? book.coreStartPage;
       const visited = recordVisitedPage(book.visitedPages, targetPage);
       const updatedBook: TextbookMeta = {
         ...book,
@@ -817,30 +579,143 @@ export function useStudyWorkspace() {
       };
       setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
       void saveBookMeta(updatedBook);
+
+      const resolvedScrollTop =
+        pageNumber !== undefined && existingTab && existingTab.pageNumber !== pageNumber
+          ? undefined
+          : (options?.initialScrollTop ?? existingTab?.scrollTop);
+      const resolvedZoom = options?.initialZoom ?? existingTab?.zoom;
+      const resolvedReflow = options?.initialReflowMode ?? existingTab?.reflowMode;
+
+      upsertReaderTab({
+        bookId,
+        title: book.title,
+        pageNumber: targetPage,
+        scrollTop: resolvedScrollTop,
+        zoom: resolvedZoom,
+        topicId: topicId ?? existingTab?.topicId,
+        reflowMode: resolvedReflow,
+      });
+
       setReaderState({
         bookId,
         pageNumber: targetPage,
-        topicId,
+        topicId: topicId ?? existingTab?.topicId,
         targetYFraction,
         targetPassageLabel,
-        initialReflowMode: options?.initialReflowMode,
+        initialReflowMode: resolvedReflow,
+        initialScrollTop: resolvedScrollTop,
+        initialZoom: resolvedZoom,
       });
     },
-    []
+    [upsertReaderTab]
   );
+
+  const handleSwitchReaderTab = useCallback(
+    (
+      targetBookId: string,
+      outgoingSnapshot?: {
+        bookId: string;
+        pageNumber: number;
+        scrollTop?: number;
+        zoom?: number;
+        topicId?: string;
+        reflowMode?: boolean;
+      }
+    ) => {
+      if (outgoingSnapshot) {
+        handleUpdateActiveTabSnapshot(outgoingSnapshot);
+      }
+      if (readerStateRef.current?.bookId === targetBookId) return;
+      const targetTab = openReaderTabsRef.current.find((t) => t.bookId === targetBookId);
+      const book = booksRef.current.find((b) => b.id === targetBookId);
+      if (!book) return;
+      const targetPage = targetTab?.pageNumber ?? book.lastViewedPage ?? book.coreStartPage;
+      setReaderState({
+        bookId: targetBookId,
+        pageNumber: targetPage,
+        topicId: targetTab?.topicId,
+        initialReflowMode: targetTab?.reflowMode,
+        initialScrollTop: targetTab?.scrollTop,
+        initialZoom: targetTab?.zoom,
+      });
+    },
+    [handleUpdateActiveTabSnapshot]
+  );
+
+  const handleAddReaderTab = useCallback(
+    (
+      targetBookId: string,
+      outgoingSnapshot?: {
+        bookId: string;
+        pageNumber: number;
+        scrollTop?: number;
+        zoom?: number;
+        topicId?: string;
+        reflowMode?: boolean;
+      }
+    ) => {
+      if (outgoingSnapshot) {
+        handleUpdateActiveTabSnapshot(outgoingSnapshot);
+      }
+      handleOpenBook(targetBookId, undefined, undefined, undefined, undefined, {
+        preserveReturnStack: true,
+      });
+    },
+    [handleOpenBook, handleUpdateActiveTabSnapshot]
+  );
+
+  const handleCloseReaderTab = useCallback((bookIdToClose: string) => {
+    void sharedPdfDocumentPool.release(bookIdToClose);
+    const currentTabs = openReaderTabsRef.current;
+    const remaining = currentTabs.filter((t) => t.bookId !== bookIdToClose);
+    setOpenReaderTabs(remaining);
+
+    if (readerStateRef.current?.bookId === bookIdToClose) {
+      if (remaining.length === 0) {
+        setCrossBookReturnStack([]);
+        setReaderState(null);
+      } else {
+        const closedIdx = currentTabs.findIndex((t) => t.bookId === bookIdToClose);
+        const fallback = remaining[Math.max(0, Math.min(remaining.length - 1, closedIdx - 1))];
+        setReaderState({
+          bookId: fallback.bookId,
+          pageNumber: fallback.pageNumber,
+          topicId: fallback.topicId,
+          initialReflowMode: fallback.reflowMode,
+          initialScrollTop: fallback.scrollTop,
+          initialZoom: fallback.zoom,
+        });
+      }
+    }
+  }, []);
+
+  const handleCloseReader = useCallback(() => {
+    const activeBookId = readerStateRef.current?.bookId ?? null;
+    setCrossBookReturnStack([]);
+    setReaderState(null);
+    // Keep the most recent book warm for quick re-entry, release inactive background handles
+    void sharedPdfDocumentPool.releaseInactive(activeBookId);
+  }, []);
 
   const handleCrossBookJump = useCallback(
     (
       target: { bookId: string; pageNumber: number; topicId?: string },
       origin: CrossBookReturnEntry
     ) => {
+      handleUpdateActiveTabSnapshot({
+        bookId: origin.bookId,
+        pageNumber: origin.pageNumber,
+        topicId: origin.topicId,
+        reflowMode: origin.reflowMode,
+      });
       setCrossBookReturnStack((prev) => [...prev.slice(-7), origin]);
       handleOpenBook(target.bookId, target.pageNumber, target.topicId, undefined, undefined, {
         preserveReturnStack: true,
         initialReflowMode: origin.reflowMode,
       });
     },
-    [handleOpenBook]
+    [handleOpenBook, handleUpdateActiveTabSnapshot]
   );
 
   const handleReturnToOriginBook = useCallback(() => {
@@ -858,6 +733,7 @@ export function useStudyWorkspace() {
     });
   }, [handleOpenBook]);
 
+  // Receives settled page updates (debounced inside PdfReaderView) + batched visitedPages
   const handleReaderPageChange = useCallback((page: number, visitedBatch?: number[]) => {
     const curBookId = readerStateRef.current?.bookId ?? null;
     const currentBook = curBookId
@@ -881,6 +757,11 @@ export function useStudyWorkspace() {
         targetPassageLabel: undefined,
       };
     });
+    if (curBookId) {
+      setOpenReaderTabs((prev) =>
+        prev.map((t) => (t.bookId === curBookId ? { ...t, pageNumber: page } : t))
+      );
+    }
     if (!curBookId || !currentBook) return;
     const pagesToRecord =
       visitedBatch && visitedBatch.length > 0 ? [...visitedBatch, page] : [page];
@@ -1167,12 +1048,6 @@ export function useStudyWorkspace() {
         void saveLog(log);
       }
 
-      setSkippedTopicIds((prev) => {
-        const next = new Set(prev);
-        next.add(topicId);
-        return next;
-      });
-      setDrawNonce((n) => n + 1);
       return now;
     },
     []
@@ -1194,7 +1069,6 @@ export function useStudyWorkspace() {
         return updated;
       })
     );
-    setDrawNonce((n) => n + 1);
   }, []);
 
   const handleUpdateBook = useCallback((updated: TextbookMeta) => {
@@ -1256,94 +1130,6 @@ export function useStudyWorkspace() {
     );
   }, [cards, readerState, activeReaderBook]);
 
-  const handleReoptimizeBookTopics = useCallback(
-    async (
-      bookId: string,
-      targetArchetype: BookArchetype
-    ): Promise<{
-      tier: ReoptimizeTier;
-      activeTopicsCount: number;
-      quarantinedCount: number;
-      mergedCount: number;
-    } | null> => {
-      const targetBook = booksRef.current.find((b) => b.id === bookId);
-      if (!targetBook) return null;
-
-      const pdfSource = await getBookPdfSource(targetBook);
-      let updatedBook: TextbookMeta;
-      let tier: ReoptimizeTier = 'in_memory';
-      let activeTopicsCount = 0;
-      let quarantinedCount = 0;
-      let mergedCount = 0;
-
-      if (pdfSource) {
-        const res = await reoptimizeBookTopicsFromPdfOutline(
-          targetBook,
-          pdfSource,
-          targetArchetype,
-          { source: 'manual' }
-        );
-        updatedBook = res.book;
-        tier = res.tier;
-        activeTopicsCount = res.activeTopicsCount;
-        quarantinedCount = res.quarantinedCount;
-        mergedCount = res.mergedCount;
-      } else {
-        const res = reoptimizeBookTopicsInMemory(targetBook, targetArchetype, {
-          source: 'manual',
-        });
-        updatedBook = res.book;
-        tier = 'in_memory';
-        activeTopicsCount = res.activeTopicsCount;
-        quarantinedCount = res.quarantinedCount;
-        mergedCount = res.mergedCount;
-      }
-
-      await saveBookMeta(updatedBook);
-      setBooks((prev) => prev.map((b) => (b.id === updatedBook.id ? updatedBook : b)));
-      return { tier, activeTopicsCount, quarantinedCount, mergedCount };
-    },
-    [getBookPdfSource]
-  );
-
-  const handleReoptimizeAllBooks = useCallback(
-    async (
-      onProgress?: (done: number, total: number, currentTitle: string) => void
-    ): Promise<ReoptimizeLibrarySummary> => {
-      const currentBooks = [...booksRef.current];
-      const summary = await reoptimizeLibraryBooks(
-        currentBooks,
-        async (book, targetArchetype) => {
-          const preservedSource = book.structuralProfile?.source ?? 'auto';
-          const pdfSource = await getBookPdfSource(book);
-          const res = pdfSource
-            ? await reoptimizeBookTopicsFromPdfOutline(book, pdfSource, targetArchetype, {
-                source: preservedSource,
-              })
-            : (() => {
-                const mem = reoptimizeBookTopicsInMemory(book, targetArchetype, {
-                  source: preservedSource,
-                });
-                return {
-                  book: mem.book,
-                  tier: 'in_memory' as const,
-                  activeTopicsCount: mem.activeTopicsCount,
-                  quarantinedCount: mem.quarantinedCount,
-                  mergedCount: mem.mergedCount,
-                };
-              })();
-          await saveBookMeta(res.book);
-          return res;
-        },
-        onProgress
-      );
-
-      setBooks(summary.updatedBooks);
-      return summary;
-    },
-    [getBookPdfSource]
-  );
-
   return {
     // Core entities & refs
     books,
@@ -1367,49 +1153,24 @@ export function useStudyWorkspace() {
     readerHandedness,
     handleChangeReaderHandedness,
 
-    // Discovery & Rotation
-    granularity,
-    handleChangeGranularity,
-    activePassageIndex,
-    setActivePassageIndex,
-    handleNextPassage,
-    activeSubSectionIndex,
-    setActiveSubSectionIndex,
-    handleNextSubSection,
-    lengthPref,
-    setLengthPref,
-    preferredBookId,
-    setPreferredBookId,
-    pinnedTopicOverride,
-    setPinnedTopicOverride,
-    skippedTopicIds,
-    setSkippedTopicIds,
-    drawNonce,
-    setDrawNonce,
-    rotationFocus,
-    handleChangeRotationFocus,
+    // Auto-backup & Spaced Recall
     autoBackupSettings,
     setAutoBackupSettings,
     handleChangeAutoBackupSettings,
     autoBackupDue,
-    passageAnalyzing,
-    rotationFilteredBooks,
-    activeBookId,
-    todaysPick,
-    rotationFilteredCards,
-    filteredDueCards,
+    dueCards,
     reviewClockNow,
     canUndoGrade: gradeUndoStack.length > 0,
     lastGradedRating:
       gradeUndoStack.length > 0 ? gradeUndoStack[gradeUndoStack.length - 1].rating : null,
     handleUndoLastGrade,
-    handleSelectActiveBook,
-    handleNextPick,
 
     // Reader state & navigation
     readerState,
     setReaderState,
     readerStateRef,
+    openReaderTabs,
+    setOpenReaderTabs,
     readerAnnotations,
     setReaderAnnotations,
     crossBookReturnStack,
@@ -1417,6 +1178,11 @@ export function useStudyWorkspace() {
     activeReaderBook,
     activeTopicCards,
     handleOpenBook,
+    handleSwitchReaderTab,
+    handleAddReaderTab,
+    handleCloseReaderTab,
+    handleCloseReader,
+    handleUpdateActiveTabSnapshot,
     handleCrossBookJump,
     handleReturnToOriginBook,
     handleReaderPageChange,
@@ -1446,8 +1212,6 @@ export function useStudyWorkspace() {
     completeTopicCore,
     handleExcludeTopic,
     handleUpdateBook,
-    handleReoptimizeBookTopics,
-    handleReoptimizeAllBooks,
     persistBookMetadataDraft,
   };
 }

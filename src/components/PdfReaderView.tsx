@@ -4,12 +4,7 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Copy,
   FilePlus2,
-  Highlighter,
-  Library,
-  MessageSquarePlus,
-  Underline as UnderlineIcon,
   Undo2,
   X,
 } from 'lucide-react';
@@ -114,6 +109,7 @@ import {
 } from '../lib/readerBookmarks';
 import { usePdfDocumentLifecycle } from '../hooks/usePdfDocumentLifecycle';
 import { nowPerfMs } from '../lib/pageFlipPerf';
+import type { OpenReaderTab } from '../lib/pdfDocumentPool';
 import { HIGHLIGHT_STYLES, type ReaderTool } from './reader/highlightPalette';
 import { ReaderTopBar } from './reader/ReaderTopBar';
 import { ReaderAnnotationLayer } from './reader/ReaderAnnotationLayer';
@@ -121,10 +117,12 @@ import {
   ReaderSelectionOverlay,
   type ReaderSelectionOverlayHandle,
 } from './reader/ReaderSelectionOverlay';
+import { ReaderSelectionActionBar } from './reader/ReaderSelectionActionBar';
 import { ReaderAnnotationInspector } from './reader/ReaderAnnotationInspector';
 import { ReaderBookmarksDrawer } from './reader/ReaderBookmarksDrawer';
 import { ReaderSpreadSecondaryPage } from './reader/ReaderSpreadSecondaryPage';
 import { ReaderBottomDock } from './reader/ReaderBottomDock';
+import { ReaderToolsSheet } from './reader/ReaderToolsSheet';
 import { ReaderReflowView } from './reader/ReaderReflowView';
 import { ReaderVerticalScrollView } from './reader/ReaderVerticalScrollView';
 import { ReaderCrossLookupDrawer } from './reader/ReaderCrossLookupDrawer';
@@ -145,10 +143,21 @@ export interface CrossBookReturnEntry {
   reflowMode?: boolean;
 }
 
+interface ReaderTabSnapshot {
+  bookId: string;
+  pageNumber: number;
+  scrollTop?: number;
+  zoom?: number;
+  topicId?: string;
+  reflowMode?: boolean;
+}
+
 interface PdfReaderViewProps {
   book: TextbookMeta;
   initialPage: number;
   initialReflowMode?: boolean;
+  initialScrollTop?: number;
+  initialZoom?: number;
   activeTopicId?: string;
   targetYFraction?: number;
   targetPassageLabel?: string;
@@ -158,11 +167,15 @@ interface PdfReaderViewProps {
   allAnnotations?: PdfAnnotation[];
   allCards?: StudyCard[];
   indexedPagesByBook?: Record<string, IndexedPageTextEntry[]>;
+  openTabs?: OpenReaderTab[];
   crossBookReturnEntry?: CrossBookReturnEntry | null;
   displayTheme: DisplayTheme;
   readerHandedness?: ReaderHandedness;
   onChangeDisplayTheme: (theme: DisplayTheme) => void;
   onBack: () => void;
+  onSwitchTab?: (targetBookId: string, outgoingSnapshot?: ReaderTabSnapshot) => void;
+  onAddTab?: (targetBookId: string, outgoingSnapshot?: ReaderTabSnapshot) => void;
+  onCloseTab?: (bookIdToClose: string) => void;
   onPageChange: (page: number, visitedPagesBatch?: number[]) => void;
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (ann: PdfAnnotation) => void;
@@ -192,6 +205,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   book,
   initialPage,
   initialReflowMode = false,
+  initialScrollTop,
+  initialZoom,
   activeTopicId,
   targetYFraction,
   targetPassageLabel,
@@ -201,11 +216,15 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   allAnnotations,
   allCards,
   indexedPagesByBook,
+  openTabs,
   crossBookReturnEntry,
   displayTheme,
   readerHandedness = 'right',
   onChangeDisplayTheme,
   onBack,
+  onSwitchTab,
+  onAddTab,
+  onCloseTab,
   onPageChange,
   onAddAnnotation,
   onUpdateAnnotation,
@@ -226,7 +245,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   onJobError,
 }) => {
   const [pageNumber, setPageNumber] = useState<number>(initialPage);
-  const [zoom, setZoom] = useState<number>(1.0);
+  const [zoom, setZoom] = useState<number>(() =>
+    typeof initialZoom === 'number' && Number.isFinite(initialZoom)
+      ? clampPdfZoom(initialZoom)
+      : 1.0
+  );
   const [paperMode, setPaperMode] = useState<ReaderPaperMode>(() =>
     getDefaultReaderPaperMode(displayTheme)
   );
@@ -235,11 +258,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const [crossLookupInitialQuery, setCrossLookupInitialQuery] = useState<string>('');
   const [scrollMode, setScrollMode] = useState<ReaderScrollMode>(() => {
     try {
-      return localStorage.getItem('vade_reader_scroll_mode') === 'vertical'
-        ? 'vertical'
-        : 'horizontal';
+      return localStorage.getItem('vade_reader_scroll_mode') === 'horizontal'
+        ? 'horizontal'
+        : 'vertical';
     } catch {
-      return 'horizontal';
+      return 'vertical';
     }
   });
   const [pageFlipAnim, setPageFlipAnim] = useState<{
@@ -377,6 +400,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     text: string;
     rects: PdfRect[];
     pageNumber?: number;
+    anchorRect?: DOMRect;
   } | null>(null);
   const selectionDraftRef = useRef(selectionDraft);
   selectionDraftRef.current = selectionDraft;
@@ -489,11 +513,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     direction: 'next' | 'prev';
     targetPage: number;
   } | null>(null);
-  const [pageJumpInput, setPageJumpInput] = useState<string>(String(initialPage));
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const verticalScrollTopRef = useRef<number>(initialScrollTop ?? 0);
   const pageContainerRef = useRef<HTMLDivElement>(null);
   const pageTextItemsRef = useRef<PositionedPdfTextItem[]>([]);
   const overflowMenuRef = useRef<HTMLDivElement>(null);
@@ -963,7 +987,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     pendingVisitedPagesRef.current.clear();
     pageFlipRequestedAtRef.current = nowPerfMs();
     setPageNumber(initialPage);
-    setPageJumpInput(String(initialPage));
   }, [initialPage, book.id]);
 
   // Auto-hide reader bars after calm inactivity while reading
@@ -1089,7 +1112,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   useEffect(() => {
     const prevPage = prevPageRef.current;
     prevPageRef.current = pageNumber;
-    setPageJumpInput(String(pageNumber));
 
     // Only clear text selection if a selection/handle is actually active (avoids extra re-render per flip)
     if (selectionDraftRef.current || selectionOverlayRef.current?.isActive()) {
@@ -1232,7 +1254,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       setScrollMode(nextMode);
       if (nextMode === 'vertical') {
         setTwoPageSpread(false);
-        setTool('read');
+        setTool((cur) => (cur === 'pen' || cur === 'snip' ? 'read' : cur));
         flashNotice('Continuous Vertical Scroll ON');
       } else {
         flashNotice('Horizontal Page Flip ON');
@@ -1241,6 +1263,73 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       keepChromeAwake();
     },
     [flashNotice, keepChromeAwake]
+  );
+
+  const handleSelectReadingMode = useCallback(
+    (mode: 'vertical' | 'horizontal' | 'reflow') => {
+      if (mode === 'reflow') {
+        if (!reflowMode) {
+          handleToggleReflowMode();
+        } else {
+          setShowOverflowMenu(false);
+        }
+        return;
+      }
+      if (reflowMode) {
+        setReflowMode(false);
+      }
+      handleChangeScrollMode(mode);
+    },
+    [reflowMode, handleToggleReflowMode, handleChangeScrollMode]
+  );
+
+  const handleVerticalScrollTopChange = useCallback((top: number) => {
+    verticalScrollTopRef.current = top;
+  }, []);
+
+  const handleVerticalScrollChromeIntent = useCallback(
+    (intent: 'hide' | 'show') => {
+      if (intent === 'hide') {
+        if (!hasPinnedOverlay) {
+          setChromeVisible(false);
+        }
+      } else {
+        keepChromeAwake();
+      }
+    },
+    [hasPinnedOverlay, keepChromeAwake]
+  );
+
+  const buildCurrentTabSnapshot = useCallback((): ReaderTabSnapshot => {
+    return {
+      bookId: book.id,
+      pageNumber: pageNumberRef.current,
+      scrollTop:
+        scrollMode === 'vertical'
+          ? verticalScrollTopRef.current
+          : scrollContainerRef.current?.scrollTop ?? 0,
+      zoom: zoomRef.current,
+      topicId: currentTopic?.id ?? activeTopicId,
+      reflowMode,
+    };
+  }, [book.id, scrollMode, currentTopic?.id, activeTopicId, reflowMode]);
+
+  const handleSwitchVolumeTab = useCallback(
+    (targetBookId: string) => {
+      if (!onSwitchTab || targetBookId === book.id) return;
+      flushPendingPagePersistence();
+      onSwitchTab(targetBookId, buildCurrentTabSnapshot());
+    },
+    [book.id, onSwitchTab, flushPendingPagePersistence, buildCurrentTabSnapshot]
+  );
+
+  const handleAddVolumeTab = useCallback(
+    (targetBookId: string) => {
+      if (!onAddTab) return;
+      flushPendingPagePersistence();
+      onAddTab(targetBookId, buildCurrentTabSnapshot());
+    },
+    [onAddTab, flushPendingPagePersistence, buildCurrentTabSnapshot]
   );
 
   const handleStepPage = useCallback((delta: -1 | 1) => {
@@ -1654,7 +1743,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   );
 
   // Extract live selection bounds inside the PDF text layer (supports Android selection handles)
-  const readCurrentSelectionDraft = useCallback((): { text: string; rects: PdfRect[] } | null => {
+  const readCurrentSelectionDraft = useCallback((): {
+    text: string;
+    rects: PdfRect[];
+    anchorRect?: DOMRect;
+  } | null => {
     if (toolRef.current !== 'read' || !pageViewport || !pageContainerRef.current) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -1691,7 +1784,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
     const normalized = normalizeHighlightRects(rawPdfRects);
     if (normalized.length === 0) return null;
-    return { text, rects: normalized };
+    return { text, rects: normalized, anchorRect: range.getBoundingClientRect() };
   }, [pageViewport]);
 
   const handleTextSelectionCheck = useCallback(() => {
@@ -1724,7 +1817,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     (
       kind: 'highlight' | 'underline',
       alsoOpenCard: boolean,
-      overrideColor?: HighlightColor
+      overrideColor?: HighlightColor,
+      noteText?: string
     ) => {
       const draft = selectionDraft ?? (nativeAndroid ? null : readCurrentSelectionDraft());
       if (!draft) return;
@@ -1733,6 +1827,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           ? draft.pageNumber
           : primaryDisplayPage;
       const chosenColor = overrideColor ?? highlightColor;
+      const cleanedNote = noteText?.trim() || undefined;
       const newAnn: PdfAnnotation = {
         id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         bookId: book.id,
@@ -1741,6 +1836,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         color: chosenColor,
         rects: normalizeHighlightRects(draft.rects),
         selectedText: draft.text,
+        noteText: cleanedNote,
         createdAt: Date.now(),
         syncedToPdf: false,
         source: 'vade',
@@ -1748,7 +1844,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       onAddAnnotation(newAnn);
       clearTextSelection();
       flashNotice(
-        kind === 'underline'
+        cleanedNote
+          ? `Saved highlight + note on p. ${targetPage}`
+          : kind === 'underline'
           ? `Underline saved offline on p. ${targetPage} — tap Save PDF to embed`
           : `Highlight saved offline on p. ${targetPage} — tap Save PDF to embed`
       );
@@ -1801,7 +1899,14 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   );
 
   const handleExternalPageSelectionCommit = useCallback(
-    (draft: { text: string; rects: PdfRect[]; pageNumber: number } | null) => {
+    (
+      draft: {
+        text: string;
+        rects: PdfRect[];
+        pageNumber: number;
+        anchorRect?: DOMRect;
+      } | null
+    ) => {
       if (draft) {
         selectionOverlayRef.current?.clear();
         setSelectionDraft(draft);
@@ -1984,7 +2089,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         suppressNextTapUntilRef.current = Date.now() + 650;
         keepChromeAwake();
       }
-    }, 320);
+    }, 200);
   };
 
   const handlePageSurfacePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2685,19 +2790,20 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     });
   };
 
-  const handlePageJumpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = Number.parseInt(pageJumpInput, 10);
-    if (!Number.isFinite(parsed)) {
-      setPageJumpInput(String(pageNumber));
-      return;
-    }
-    const clamped = Math.max(1, Math.min(totalPages, parsed));
-    setPageNumber(clamped);
-    setPageJumpInput(String(clamped));
-    setShowOverflowMenu(false);
-    keepChromeAwake();
-  };
+  const resolvedOpenTabs = useMemo<OpenReaderTab[]>(
+    () =>
+      openTabs && openTabs.length > 0
+        ? openTabs
+        : [{ bookId: book.id, title: book.title, pageNumber }],
+    [openTabs, book.id, book.title, pageNumber]
+  );
+  const resolvedAllBooks = useMemo(
+    () => (allBooks && allBooks.length > 0 ? allBooks : [book]),
+    [allBooks, book]
+  );
+  const hasVolumeTabStrip =
+    Boolean(onSwitchTab) &&
+    (resolvedOpenTabs.length > 1 || resolvedAllBooks.length > 1);
 
   return (
     <div
@@ -2735,24 +2841,25 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
       {/* Center Live PDF Viewport Pane (shrinks gracefully alongside docked Tablet panes) */}
       <div className="relative flex-1 min-w-0 h-full overflow-hidden">
-      {/* Modular Memoized Top Reader Bar (Search, Bookmarks, 2-Page Spread, TOC, Save PDF, Tool Sub-bar) */}
+      {/* Slim Auto-Hiding Top Header + Integrated Multi-Volume Tab Strip */}
       <ReaderTopBar
         visible={effectiveChromeVisible}
+        activeBookId={book.id}
         bookTitle={book.title}
         currentTopic={currentTopic ?? null}
         spreadPair={spreadPair}
         totalPages={totalPages}
         autoCropMargins={autoCropMargins}
         columnSnap={columnSnap}
-        canSpread={canSpread}
-        twoPageSpread={twoPageSpread}
         reflowMode={reflowMode}
-        bookmarkCount={bookBookmarks.length}
-        isCurrentPageBookmarked={isCurrentPageBookmarked}
         showDocSearch={showDocSearch}
-        showBookmarksDrawer={showBookmarksDrawer}
         showToc={showToc}
         unsavedAnnotCount={unsavedVadeAnnots.length}
+        openTabs={resolvedOpenTabs}
+        allBooks={resolvedAllBooks}
+        onSwitchTab={onSwitchTab ? handleSwitchVolumeTab : undefined}
+        onAddTab={onAddTab ? handleAddVolumeTab : undefined}
+        onCloseTab={onCloseTab}
         docSearchInputRef={docSearchInputRef}
         docSearchQuery={docSearchQuery}
         docSearchScanning={docSearchScanning}
@@ -2780,12 +2887,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             return next;
           });
         }}
-        onToggleBookmarks={() => {
-          setShowOverflowMenu(false);
-          setShowBookmarksDrawer((open) => !open);
-        }}
-        onToggleTwoPageSpread={handleToggleTwoPageSpread}
-        onToggleReflowMode={handleToggleReflowMode}
         onToggleToc={() => {
           setShowOverflowMenu(false);
           setShowToc((open) => !open);
@@ -2833,7 +2934,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           className={`fixed left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] transition-all duration-200 ${
             effectiveChromeVisible
               ? tool !== 'read'
-                ? 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? hasVolumeTabStrip
+                  ? 'top-[calc(140px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : hasVolumeTabStrip
+                ? 'top-[calc(94px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : 'top-[calc(58px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
               : 'top-[calc(12px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
           }`}
@@ -3036,9 +3141,13 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           </div>
         ) : !loadError && scrollMode === 'vertical' && pdfDoc ? (
           <div
-            className={`flex-1 flex flex-col min-h-0 pb-[calc(64px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
+            className={`flex-1 flex flex-col min-h-0 pb-[calc(60px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
               showDocSearch
-                ? 'pt-[calc(108px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? hasVolumeTabStrip
+                  ? 'pt-[calc(142px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(108px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : hasVolumeTabStrip
+                ? 'pt-[calc(90px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : 'pt-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
             }`}
           >
@@ -3047,6 +3156,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               bookId={book.id}
               totalPages={totalPages}
               currentPage={pageNumber}
+              initialScrollTop={initialScrollTop}
               targetWidth={Math.max(260, Math.min(containerWidth - 24, 960))}
               zoom={zoom}
               paperMode={paperMode}
@@ -3060,6 +3170,13 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               selectionClearNonce={selectionClearNonce}
               onVisiblePageChange={(pg) => {
                 setPageNumber(pg);
+              }}
+              onScrollTopChange={handleVerticalScrollTopChange}
+              onScrollChromeIntent={handleVerticalScrollChromeIntent}
+              onPinchZoomCommit={(nextZoom) => {
+                const clamped = clampPdfZoom(nextZoom);
+                zoomRef.current = clamped;
+                setZoom(clamped);
               }}
               onSelectAnnotation={(id) =>
                 setActiveAnnotNoteId((prev) => (prev === id ? null : id))
@@ -3078,7 +3195,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           onClick={handleViewportTap}
           className={`h-full w-full overflow-auto px-3 pb-[calc(84px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
             showDocSearch
-              ? 'pt-[calc(112px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              ? hasVolumeTabStrip
+                ? 'pt-[calc(146px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(112px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : hasVolumeTabStrip
+              ? 'pt-[calc(94px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
               : 'pt-[calc(60px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
           }`}
         >
@@ -3371,101 +3492,39 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         )}
       </div>
 
-      {/* Floating text selection action bar (auto-hidden via compositor opacity/transform while dragging handles) */}
+      {/* Context-Anchored Floating Text Selection Bar with Inline Clinical Note Composer */}
       {selectionDraft && (
-        <div
-          data-testid="text-selection-action-bar"
-          data-dragging-hidden={isSelectionDragging ? 'true' : 'false'}
-          aria-hidden={isSelectionDragging || undefined}
-          className={`fixed bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-12px)] flex flex-col gap-1.5 px-2.5 py-2 rounded-2xl bg-[#14191F]/96 dark:bg-[#1C242E]/96 eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white shadow-2xl border border-slate-700/90 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white backdrop-blur-md transition-[opacity,transform] duration-150 ease-out ${
-            isSelectionDragging
-              ? 'opacity-0 translate-y-1.5 pointer-events-none'
-              : 'opacity-100 translate-y-0'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              {(Object.keys(HIGHLIGHT_STYLES) as HighlightColor[]).map((col) => (
-                <button
-                  key={col}
-                  type="button"
-                  aria-label={`Select ${HIGHLIGHT_STYLES[col].label} highlight color`}
-                  onClick={() => setHighlightColor(col)}
-                  className={`w-6 h-6 rounded-full ${HIGHLIGHT_STYLES[col].swatch} transition-transform ${
-                    highlightColor === col
-                      ? 'ring-2 ring-white ring-offset-2 ring-offset-[#14191F] eink:ring-black eink:ring-offset-white eink-dark:ring-white eink-dark:ring-offset-black scale-105'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                />
-              ))}
-            </div>
-            <button
-              type="button"
-              aria-label="Dismiss selection actions"
-              onClick={clearTextSelection}
-              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-300 eink:text-black eink-dark:text-white hover:bg-white/10 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 hover:text-white shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => commitTextSelectionAnnotation('highlight', false)}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Highlighter className="w-3.5 h-3.5 text-[#F5D142] eink:text-current eink-dark:text-current" aria-hidden="true" />
-              <span>Highlight</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => commitTextSelectionAnnotation('underline', false)}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-            >
-              <UnderlineIcon className="w-3.5 h-3.5 text-[#7DD3FC] eink:text-current eink-dark:text-current" aria-hidden="true" />
-              <span>Underline</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => commitTextSelectionAnnotation('highlight', true)}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-[#4DA897] eink:bg-black eink-dark:bg-white text-[#0B0E11] eink:text-white eink-dark:text-black hover:opacity-90 text-xs font-semibold whitespace-nowrap shrink-0 transition-opacity"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>+ Card</span>
-            </button>
-            <button
-              type="button"
-              data-testid="page-select-compare"
-              onClick={() => {
-                const text = selectionDraft.text;
-                clearTextSelection();
-                openCrossLookup(text);
-              }}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Library className="w-3.5 h-3.5 text-[#7CD0BF] eink:text-current eink-dark:text-current" aria-hidden="true" />
-              <span>Compare</span>
-            </button>
-            <button
-              type="button"
-              aria-label="Copy selected text"
-              onClick={() => {
-                const textToCopy = selectionDraft.text;
-                clearTextSelection();
-                if (textToCopy) {
-                  void copyTextWithFallback(textToCopy).then((copied) => {
-                    flashNotice(
-                      copied ? 'Copied selected passage' : 'Could not copy to clipboard'
-                    );
-                  });
-                }
-              }}
-              className="inline-flex items-center justify-center min-h-[38px] min-w-[38px] rounded-xl text-slate-300 eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black hover:bg-white/10 hover:text-white shrink-0 transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        <ReaderSelectionActionBar
+          selectedText={selectionDraft.text}
+          anchorRect={selectionDraft.anchorRect}
+          highlightColor={highlightColor}
+          isSelectionDragging={isSelectionDragging}
+          onSelectColor={setHighlightColor}
+          onHighlight={(noteText) =>
+            commitTextSelectionAnnotation('highlight', false, undefined, noteText)
+          }
+          onUnderline={(noteText) =>
+            commitTextSelectionAnnotation('underline', false, undefined, noteText)
+          }
+          onCreateCard={() => commitTextSelectionAnnotation('highlight', true)}
+          onCompare={() => {
+            const text = selectionDraft.text;
+            clearTextSelection();
+            openCrossLookup(text);
+          }}
+          onCopy={() => {
+            const textToCopy = selectionDraft.text;
+            clearTextSelection();
+            if (textToCopy) {
+              void copyTextWithFallback(textToCopy).then((copied) => {
+                flashNotice(
+                  copied ? 'Copied selected passage' : 'Could not copy to clipboard'
+                );
+              });
+            }
+          }}
+          onDismiss={clearTextSelection}
+        />
       )}
 
       {/* Tap-to-Edit / Recolor Annotation Inspector (Highlight, Underline, Ink, Clinical Note) */}
@@ -3566,83 +3625,39 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }}
       />
 
-      {/* Modular Memoized Bottom Reading Dock & Overflow Menu */}
-      <ReaderBottomDock
-        visible={effectiveChromeVisible}
-        tool={tool}
+      {/* Grouped 3-Section Reader Tools Sheet (Reading & Layout, Paper & Display, Study & Capture) */}
+      <ReaderToolsSheet
+        open={showOverflowMenu}
+        sheetRef={overflowMenuRef}
         readerHandedness={readerHandedness}
-        bookmarkCount={bookBookmarks.length}
-        isCurrentPageBookmarked={isCurrentPageBookmarked}
-        onToggleToc={() => {
-          setShowOverflowMenu(false);
-          setShowToc((open) => !open);
-        }}
-        onToggleBookmarks={() => {
-          setShowOverflowMenu(false);
-          setShowBookmarksDrawer((open) => !open);
-        }}
-        isVisualLandscape={isVisualLandscape}
-        orientationMode={orientationMode}
-        showOverflowMenu={showOverflowMenu}
-        overflowMenuRef={overflowMenuRef}
-        overflowTriggerRef={overflowTriggerRef}
-        palmRejection={palmRejection}
+        scrollMode={scrollMode}
+        reflowMode={reflowMode}
+        zoom={zoom}
         autoCropMargins={autoCropMargins}
         columnSnap={columnSnap}
         canSpread={canSpread}
         twoPageSpread={twoPageSpread}
-        reflowMode={reflowMode}
-        scrollMode={scrollMode}
+        isVisualLandscape={isVisualLandscape}
+        orientationMode={orientationMode}
         paperMode={paperMode}
         isEinkReader={isEinkReader}
-        isDarkEink={isEinkDark}
         einkTapZones={einkTapZones}
-        zoom={zoom}
-        pageNumber={pageNumber}
-        totalPages={totalPages}
-        spreadPair={spreadPair}
-        pageJumpInput={pageJumpInput}
-        onSelectTool={(nextTool) => {
-          setShowOverflowMenu(false);
-          if (nextTool !== 'read') {
-            if (twoPageSpread) setTwoPageSpread(false);
-            if (reflowMode && nextTool !== 'highlight' && nextTool !== 'underline') {
-              setReflowMode(false);
-            }
-            if (scrollMode === 'vertical') setScrollMode('horizontal');
-          }
-          setTool(nextTool);
-        }}
-        onToggleOrientation={handleToggleOrientation}
-        onToggleOverflowMenu={() => {
+        tool={tool}
+        highlightColor={highlightColor}
+        palmRejection={palmRejection}
+        onClose={() => setShowOverflowMenu(false)}
+        onSelectReadingMode={handleSelectReadingMode}
+        onZoomOut={() => {
           keepChromeAwake();
-          setShowOverflowMenu((open) => !open);
+          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'out'));
         }}
-        onOpenCompleteSheet={() => {
-          setShowOverflowMenu(false);
-          setCompleteError('');
-          setShowCompleteSheet(true);
-        }}
-        onOpenNewCardModal={() => {
-          setShowOverflowMenu(false);
-          setCardFront('');
-          setCardBack('');
-          clearSnipDraft();
-          setCardError('');
-          setShowCardModal(true);
-        }}
-        onTogglePalmRejection={() => {
-          setPalmRejection((v) => {
-            const next = !v;
-            flashNotice(
-              next
-                ? 'Palm Rejection ON — Stylus writes, finger scrolls'
-                : 'Palm Rejection OFF — Touch & stylus can draw'
-            );
-            return next;
-          });
-          setShowOverflowMenu(false);
+        onZoomReset={() => {
           keepChromeAwake();
+          applyZoomKeepingFocalPoint(1.0);
+        }}
+        onZoomIn={() => {
+          keepChromeAwake();
+          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'in'));
         }}
         onToggleAutoCrop={() => {
           handleToggleAutoCrop();
@@ -3657,8 +3672,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           keepChromeAwake();
         }}
         onToggleTwoPageSpread={handleToggleTwoPageSpread}
-        onToggleReflowMode={handleToggleReflowMode}
-        onChangeScrollMode={handleChangeScrollMode}
+        onToggleOrientation={handleToggleOrientation}
+        onEnterImmersive={() => {
+          setShowOverflowMenu(false);
+          setTool('read');
+          setChromeVisible(false);
+        }}
         onSelectPaperMode={(mode) => {
           handleSelectPaperMode(mode);
           setShowOverflowMenu(false);
@@ -3673,27 +3692,73 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           setShowOverflowMenu(false);
           triggerEinkFullRefresh();
         }}
-        onEnterImmersive={() => {
+        onSelectTool={(nextTool) => {
           setShowOverflowMenu(false);
-          setTool('read');
-          setChromeVisible(false);
+          if (nextTool !== 'read') {
+            if (twoPageSpread) setTwoPageSpread(false);
+            if (reflowMode && nextTool !== 'highlight' && nextTool !== 'underline') {
+              setReflowMode(false);
+            }
+            if (scrollMode === 'vertical' && (nextTool === 'pen' || nextTool === 'snip')) {
+              setScrollMode('horizontal');
+            }
+          }
+          setTool(nextTool);
         }}
-        onOpenCrossLookup={() => openCrossLookup('')}
+        onSelectColor={(col) => {
+          setHighlightColor(col);
+          if (tool === 'pen' && penSubTool === 'erase') setPenSubTool('draw');
+        }}
+        onTogglePalmRejection={() => {
+          setPalmRejection((v) => {
+            const next = !v;
+            flashNotice(
+              next
+                ? 'Palm Rejection ON — Stylus writes, finger scrolls'
+                : 'Palm Rejection OFF — Touch & stylus can draw'
+            );
+            return next;
+          });
+          setShowOverflowMenu(false);
+          keepChromeAwake();
+        }}
+        onOpenNewCardModal={() => {
+          setShowOverflowMenu(false);
+          setCardFront('');
+          setCardBack('');
+          clearSnipDraft();
+          setCardError('');
+          setShowCardModal(true);
+        }}
+        onOpenCompleteSheet={() => {
+          setShowOverflowMenu(false);
+          setCompleteError('');
+          setShowCompleteSheet(true);
+        }}
         onOpenGlobalSearch={() => {
           setShowOverflowMenu(false);
           onOpenGlobalSearch();
         }}
-        onZoomOut={() => {
+      />
+
+      {/* Slim Auto-Hiding Bottom Footer with Interactive Page Scrubber & 4 Thumb Actions */}
+      <ReaderBottomDock
+        visible={effectiveChromeVisible}
+        tool={tool}
+        readerHandedness={readerHandedness}
+        bookmarkCount={bookBookmarks.length}
+        isCurrentPageBookmarked={isCurrentPageBookmarked}
+        showToolsSheet={showOverflowMenu}
+        toolsTriggerRef={overflowTriggerRef}
+        isEinkReader={isEinkReader}
+        isDarkEink={isEinkDark}
+        pageNumber={pageNumber}
+        totalPages={totalPages}
+        spreadPair={spreadPair}
+        topics={book.topics}
+        onJumpToPage={(pg) => {
+          setPageNumber(pg);
           keepChromeAwake();
-          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'out'));
-        }}
-        onZoomReset={() => {
-          keepChromeAwake();
-          applyZoomKeepingFocalPoint(1.0);
-        }}
-        onZoomIn={() => {
-          keepChromeAwake();
-          applyZoomKeepingFocalPoint(stepPdfZoom(zoomRef.current, 'in'));
         }}
         onPrevPage={() => {
           keepChromeAwake();
@@ -3703,8 +3768,25 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           keepChromeAwake();
           handleStepPage(1);
         }}
-        onChangePageJumpInput={setPageJumpInput}
-        onSubmitPageJump={handlePageJumpSubmit}
+        onQuickToggleAnnotate={() => {
+          setShowOverflowMenu(false);
+          if (tool !== 'read') {
+            setTool('read');
+          } else {
+            if (twoPageSpread) setTwoPageSpread(false);
+            setTool('highlight');
+          }
+          keepChromeAwake();
+        }}
+        onOpenCrossLookup={() => openCrossLookup('')}
+        onToggleBookmarks={() => {
+          setShowOverflowMenu(false);
+          setShowBookmarksDrawer((open) => !open);
+        }}
+        onToggleToolsSheet={() => {
+          keepChromeAwake();
+          setShowOverflowMenu((open) => !open);
+        }}
       />
       </div>
 

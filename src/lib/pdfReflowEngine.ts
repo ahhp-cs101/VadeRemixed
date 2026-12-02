@@ -1,5 +1,26 @@
-import type { PositionedPageInput, PositionedSpan } from './passageIntelligence';
 import type { HighlightColor } from '../types/vade';
+
+/** Positioned text span extracted from a PDF page (origin bottom-left in PDF points). */
+export interface PositionedSpan {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  fontName?: string;
+  fontKey?: string;
+  spaceBefore?: boolean;
+}
+
+export interface PositionedPageInput {
+  pageNumber: number;
+  pageWidth: number;
+  pageHeight: number;
+  spans: PositionedSpan[];
+  viewBoxOffsetX?: number;
+  viewBoxOffsetY?: number;
+}
 
 export type ReflowBlockKind = 'heading' | 'paragraph' | 'list-item' | 'callout' | 'figure' | 'table';
 export type ReflowMediaKind = 'figure' | 'table';

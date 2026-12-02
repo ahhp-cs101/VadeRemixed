@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   buildFts5MatchQuery,
   buildNativePageUpsertPayload,
-  hydrateNativeFactRow,
   NativeSqliteBackend,
   sanitizeFtsToken,
 } from './nativeSqliteBackend';
@@ -203,19 +202,19 @@ describe('Vade v4.1 — Hybrid Native Android SQLite FTS5 Backend', () => {
     assert.equal(sanitizeFtsToken('"sugammadex"*'), 'sugammadex');
     assert.equal(sanitizeFtsToken('mg/kg'), 'mgkg');
 
-    const strict = buildFts5MatchQuery([['sugammadex'], ['rocuronium']], [], 'strict');
+    const strict = buildFts5MatchQuery([['sugammadex'], ['rocuronium']], 'strict');
     assert.equal(strict, '"sugammadex"* AND "rocuronium"*');
 
-    const withFuzzy = buildFts5MatchQuery([['suggamadex', 'sugammadex'], ['reversal']], [], 'strict');
+    const withFuzzy = buildFts5MatchQuery([['suggamadex', 'sugammadex'], ['reversal']], 'strict');
     assert.equal(withFuzzy, '("suggamadex"* OR "sugammadex"*) AND "reversal"*');
 
-    const relaxed = buildFts5MatchQuery([['dantrolene']], ['hyperthermia', 'ryr1'], 'relaxed');
+    const relaxed = buildFts5MatchQuery([['dantrolene'], ['hyperthermia']], 'relaxed');
     assert.ok(relaxed.includes('"dantrolene"*'));
     assert.ok(relaxed.includes('"hyperthermia"*'));
     assert.ok(relaxed.includes(' OR '));
   });
 
-  it('canonicalizes UK/US medical terms and serializes clinical facts cleanly for native SQLite', () => {
+  it('canonicalizes UK/US medical terms cleanly for native SQLite without fact extraction', () => {
     const entries: IndexedPageTextEntry[] = [
       {
         id: 'peck::88',
@@ -227,22 +226,12 @@ describe('Vade v4.1 — Hybrid Native Android SQLite FTS5 Backend', () => {
       },
     ];
 
-    const payload = buildNativePageUpsertPayload('peck', 'Peck & Hill', entries);
+    const payload = buildNativePageUpsertPayload(entries);
     assert.equal(payload.pages.length, 1);
     assert.ok(payload.pages[0].canonicalText.includes('epinephrine'));
     assert.ok(payload.pages[0].canonicalText.includes('succinylcholine'));
     assert.ok(payload.pages[0].canonicalText.includes('hyperkalemia'));
-    assert.equal(payload.pages[0].hasDose, true);
-    assert.equal(payload.pages[0].hasRedFlag, true);
-    assert.ok(payload.facts.length >= 1);
-
-    const hydrated = hydrateNativeFactRow({
-      ...payload.facts[0],
-      bookId: 'peck',
-    });
-    assert.equal(hydrated.bookId, 'peck');
-    assert.equal(hydrated.pageNumber, 88);
-    assert.ok(hydrated.conceptIds.length >= 1);
+    assert.ok(payload.vocabDeltas.some((v) => v.term === 'epinephrine'));
   });
 
   it('executes full SearchBackendAdapter contract (backfill, typo FTS5 search, autocomplete, dossier, discrepancies)', async () => {
@@ -316,28 +305,11 @@ describe('Vade v4.1 — Hybrid Native Android SQLite FTS5 Backend', () => {
     assert.equal(searchRes.hits.length, 1);
     assert.equal(searchRes.hits[0].pageNumber, 420);
 
-    // 3. Autocomplete merges ontology concepts and native SQLite terms
+    // 3. Autocomplete returns native SQLite vocabulary terms
     const ac = await backend.autocomplete('sugam', 6);
     assert.ok(ac.some((s) => s.label.toLowerCase().includes('sugammadex')));
 
-    // 4. Concept Dossier pulls native SQLite facts and flags cross-book numerical discrepancies
-    const dossier = await backend.getConceptDossier({
-      queryOrConceptId: 'bupivacaine',
-      books,
-    });
-    assert.ok(dossier.dosingFacts.length >= 2);
-    assert.ok(dossier.discrepancies.length >= 1, 'should detect 2 mg/kg vs 3 mg/kg discrepancy');
-    assert.equal(dossier.discrepancies[0].unitFamily, 'mg/kg');
-
-    // 4b. Misspelled Concept Dossier query upgrades via fuzzy correction to canonical concept & facts
-    const typoDossier = await backend.getConceptDossier({
-      queryOrConceptId: 'suggamadex',
-      books,
-    });
-    assert.equal(typoDossier.title.toLowerCase(), 'sugammadex');
-    assert.ok(typoDossier.dosingFacts.length >= 1, 'should populate sugammadex dosing facts after typo upgrade');
-
-    // 5. Remove book & clearAll clean native SQLite state accurately
+    // 4. Remove book & clearAll clean native SQLite state accurately
     await backend.removeBook('stoelting');
     const stAfterRemove = await backend.getStatus();
     assert.equal(stAfterRemove.tokenizedPages, 2);

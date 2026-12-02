@@ -1,22 +1,15 @@
 /**
- * Vade v4.1 — Hybrid Intelligence Engine Client.
- *
- * Transparently routes all search, autocomplete, backfill, and Concept Dossier queries
- * through the highest-performance local backend available on the current platform:
- *  1. Native Android SQLite FTS5 (`native-sqlite-fts5`) via `NativeSearchPlugin` (<5ms, zero WebView RAM)
- *  2. Dedicated Intelligence Web Worker (`worker-idb-bm25`) on Web / Desktop / PWA / older APKs (<25ms)
- *  3. In-process IndexedDB BM25 (`main-idb-bm25`) fallback if Workers are unavailable
+ * Hybrid Local Full-Text Search Client.
+ * Routes full-text search & autocomplete through:
+ *  1. Native Android SQLite FTS5 (`native-sqlite-fts5`)
+ *  2. Dedicated Search Web Worker (`worker-idb-bm25`)
+ *  3. In-process IndexedDB BM25 (`main-idb-bm25`) fallback
  */
 
-import {
-  setDynamicClinicalConcepts,
-  type ClinicalConceptDefinition,
-} from './clinicalOntology';
 import { IdbInvertedBackend } from './idbInvertedBackend';
 import type {
   AutocompleteSuggestion,
   Bm25SearchResponse,
-  ConceptDossier,
   IntelligenceEngineStatus,
   SearchBackendAdapter,
 } from './invertedSearchEngine';
@@ -32,9 +25,6 @@ import type {
 type StatusListener = (status: IntelligenceEngineStatus) => void;
 export type SearchBackendId = 'worker-idb-bm25' | 'main-idb-bm25' | 'native-sqlite-fts5';
 
-/**
- * Pure backend-selection helper (unit-tested) so Android / Web routing is deterministic.
- */
 export function resolveSearchBackendChoice(params: {
   isAndroidNative: boolean;
   nativePluginAvailable: boolean;
@@ -46,7 +36,7 @@ export function resolveSearchBackendChoice(params: {
   return params.hasWebWorker ? 'worker-idb-bm25' : 'main-idb-bm25';
 }
 
-class IntelligenceEngineClient implements SearchBackendAdapter {
+class SearchEngineClient implements SearchBackendAdapter {
   private nativeBackend: NativeSqliteBackend | null = null;
   private worker: Worker | null = null;
   private fallback: IdbInvertedBackend | null = null;
@@ -59,7 +49,6 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
   >();
   private statusListeners = new Set<StatusListener>();
   private lastStatus: IntelligenceEngineStatus | null = null;
-  private lastDynamicConcepts: ClinicalConceptDefinition[] = [];
 
   public get backendId(): SearchBackendId {
     if (this.nativeBackend) return 'native-sqlite-fts5';
@@ -81,7 +70,6 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
     }
 
     this.initPromise = (async () => {
-      // 1. Prefer Native Android SQLite FTS5 when available on Android Capacitor runtime
       try {
         const nativePing = await probeNativeSearchAvailability();
         if (nativePing?.available) {
@@ -92,10 +80,9 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
           return;
         }
       } catch {
-        // Fall through cleanly to Web Worker BM25
+        // Fall through to Web Worker BM25
       }
 
-      // 2. Dedicated Web Worker BM25 (Web, Desktop, PWA, or older Android APKs)
       if (typeof Worker !== 'undefined' && typeof indexedDB !== 'undefined') {
         try {
           const w = new Worker(new URL('../workers/intelligenceWorker.ts', import.meta.url), {
@@ -115,13 +102,13 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
               if (msg.type === 'result') {
                 entry.resolve(msg.result);
               } else {
-                entry.reject(new Error(msg.error || 'Intelligence worker RPC failed'));
+                entry.reject(new Error(msg.error || 'Search worker RPC failed'));
               }
             }
           };
           w.onerror = () => {
             for (const entry of this.pending.values()) {
-              entry.reject(new Error('Intelligence worker terminated unexpectedly'));
+              entry.reject(new Error('Search worker terminated unexpectedly'));
             }
             this.pending.clear();
             try {
@@ -133,18 +120,12 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
             this.initFallback();
           };
           this.worker = w;
-          if (this.lastDynamicConcepts.length > 0) {
-            void this.callWorker<boolean>('syncDynamicConcepts', {
-              concepts: this.lastDynamicConcepts,
-            }).catch(() => {});
-          }
           return;
         } catch {
           // Fall through to in-process fallback
         }
       }
 
-      // 3. In-process IndexedDB BM25 fallback
       this.initFallback();
     })();
 
@@ -160,9 +141,6 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
     this.fallback = new IdbInvertedBackend('main-idb-bm25', (status) => {
       this.broadcastStatus(status);
     });
-    if (this.lastDynamicConcepts.length > 0) {
-      void this.fallback.syncDynamicConcepts(this.lastDynamicConcepts);
-    }
   }
 
   private callWorker<T>(method: WorkerRpcMethod, payload?: unknown): Promise<T> {
@@ -263,31 +241,6 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
     return this.fallback!.autocomplete(prefix, limit);
   }
 
-  public async getConceptDossier(params: {
-    queryOrConceptId: string;
-    books: Array<{ id: string; title: string }>;
-  }): Promise<ConceptDossier> {
-    await this.ensureReady();
-    if (this.nativeBackend) return this.nativeBackend.getConceptDossier(params);
-    if (this.worker) return this.callWorker<ConceptDossier>('getConceptDossier', params);
-    return this.fallback!.getConceptDossier(params);
-  }
-
-  public async syncDynamicConcepts(concepts: ClinicalConceptDefinition[]): Promise<void> {
-    this.lastDynamicConcepts = concepts;
-    setDynamicClinicalConcepts(concepts);
-    await this.ensureReady();
-    if (this.nativeBackend) {
-      await this.nativeBackend.syncDynamicConcepts(concepts);
-      return;
-    }
-    if (this.worker) {
-      await this.callWorker<boolean>('syncDynamicConcepts', { concepts });
-      return;
-    }
-    await this.fallback!.syncDynamicConcepts(concepts);
-  }
-
   public async getStatus(): Promise<IntelligenceEngineStatus> {
     await this.ensureReady();
     const status = this.nativeBackend
@@ -300,4 +253,4 @@ class IntelligenceEngineClient implements SearchBackendAdapter {
   }
 }
 
-export const intelligenceEngine = new IntelligenceEngineClient();
+export const intelligenceEngine = new SearchEngineClient();

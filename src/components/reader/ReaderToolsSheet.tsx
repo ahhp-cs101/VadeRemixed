@@ -1,0 +1,561 @@
+import React from 'react';
+import {
+  AlignLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
+  BookOpen,
+  CheckCircle2,
+  Columns2,
+  Contrast,
+  Crop,
+  FileText,
+  Hand,
+  Highlighter,
+  Maximize2,
+  Moon,
+  MousePointerClick,
+  PenTool,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Scan,
+  Search,
+  Sun,
+  Underline as UnderlineIcon,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type {
+  HighlightColor,
+  ReaderPaperMode,
+  ReaderScrollMode,
+} from '../../types/vade';
+import type { ColumnSnapState } from '../../lib/pdfSmartViewport';
+import type { ReaderOrientationMode } from '../../lib/nativeSafBridge';
+import type { ReaderHandedness } from '../../lib/ergonomicsPreferences';
+import { formatZoomPercent, MAX_PDF_ZOOM, MIN_PDF_ZOOM } from '../../lib/pdfZoom';
+import { HIGHLIGHT_STYLES, type ReaderTool } from './highlightPalette';
+
+interface ReaderToolsSheetProps {
+  open: boolean;
+  sheetRef: React.RefObject<HTMLDivElement | null>;
+  readerHandedness: ReaderHandedness;
+  // Reading & Layout
+  scrollMode: ReaderScrollMode;
+  reflowMode: boolean;
+  zoom: number;
+  autoCropMargins: boolean;
+  columnSnap: ColumnSnapState;
+  canSpread: boolean;
+  twoPageSpread: boolean;
+  isVisualLandscape: boolean;
+  orientationMode: ReaderOrientationMode;
+  // Paper & Display
+  paperMode: ReaderPaperMode;
+  isEinkReader: boolean;
+  einkTapZones: boolean;
+  // Study & Capture
+  tool: ReaderTool;
+  highlightColor: HighlightColor;
+  palmRejection: boolean;
+  // Callbacks
+  onClose: () => void;
+  onSelectReadingMode: (mode: 'vertical' | 'horizontal' | 'reflow') => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onZoomIn: () => void;
+  onToggleAutoCrop: () => void;
+  onCycleColumnSnap: () => void;
+  onToggleTwoPageSpread: () => void;
+  onToggleOrientation: () => void;
+  onEnterImmersive: () => void;
+  onSelectPaperMode: (mode: ReaderPaperMode) => void;
+  onToggleEinkTapZones: () => void;
+  onTriggerEinkRefresh: () => void;
+  onSelectTool: (next: ReaderTool) => void;
+  onSelectColor: (col: HighlightColor) => void;
+  onTogglePalmRejection: () => void;
+  onOpenNewCardModal: () => void;
+  onOpenCompleteSheet: () => void;
+  onOpenGlobalSearch: () => void;
+}
+
+/**
+ * Grouped Reader Tools Sheet organizing all reading layout, display paper, and study capture
+ * tools into 3 scannable sections. Renders as a responsive bottom sheet on phones and an
+ * anchored floating panel on desktop/tablets.
+ */
+export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
+  open,
+  sheetRef,
+  readerHandedness,
+  scrollMode,
+  reflowMode,
+  zoom,
+  autoCropMargins,
+  columnSnap,
+  canSpread,
+  twoPageSpread,
+  isVisualLandscape,
+  orientationMode,
+  paperMode,
+  isEinkReader,
+  einkTapZones,
+  tool,
+  highlightColor,
+  palmRejection,
+  onClose,
+  onSelectReadingMode,
+  onZoomOut,
+  onZoomReset,
+  onZoomIn,
+  onToggleAutoCrop,
+  onCycleColumnSnap,
+  onToggleTwoPageSpread,
+  onToggleOrientation,
+  onEnterImmersive,
+  onSelectPaperMode,
+  onToggleEinkTapZones,
+  onTriggerEinkRefresh,
+  onSelectTool,
+  onSelectColor,
+  onTogglePalmRejection,
+  onOpenNewCardModal,
+  onOpenCompleteSheet,
+  onOpenGlobalSearch,
+}) => {
+  if (!open) return null;
+
+  const activeReadingMode: 'vertical' | 'horizontal' | 'reflow' = reflowMode
+    ? 'reflow'
+    : scrollMode;
+  const isLeftHanded = readerHandedness === 'left';
+
+  return (
+    <>
+      {/* Subtle Mobile Backdrop */}
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        className="fixed inset-0 z-40 bg-black/35 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none"
+      />
+
+      <div
+        ref={sheetRef}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Reader tools"
+        data-testid="reader-tools-sheet"
+        className={`fixed z-50 inset-x-0 bottom-0 sm:inset-x-auto ${
+          isLeftHanded ? 'sm:left-4' : 'sm:right-4'
+        } sm:bottom-[calc(66px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] w-full sm:w-[372px] max-h-[82vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-2xl pb-safe vade-sheet-up sm:vade-popover-in`}
+      >
+        {/* Mobile Sheet Grab Handle & Header */}
+        <div className="sticky top-0 z-10 bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md px-4 pt-2.5 pb-2 border-b border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white/40">
+          <div className="sm:hidden mx-auto mb-2 w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
+              Reader Tools
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close reader tools"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3.5 space-y-4">
+          {/* SECTION 1: READING & LAYOUT */}
+          <section aria-label="Reading and layout" className="space-y-2.5">
+            <h3 className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300">
+              Reading &amp; Layout
+            </h3>
+
+            {/* 3-Way Mode Segmented Control */}
+            <div
+              role="radiogroup"
+              aria-label="Reading layout mode"
+              data-testid="reader-layout-mode-switcher"
+              className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200/80 dark:border-[#26303B] eink:border-black eink-dark:border-white"
+            >
+              {(
+                [
+                  { id: 'vertical', label: 'Scroll', Icon: ArrowUpDown },
+                  { id: 'horizontal', label: 'Page Flip', Icon: ArrowLeftRight },
+                  { id: 'reflow', label: 'Reflow', Icon: AlignLeft },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = activeReadingMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`layout-mode-${id}`}
+                    onClick={() => onSelectReadingMode(id)}
+                    className={`min-h-[40px] px-2 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Zoom Control Row (Page modes only) */}
+            {!reflowMode && (
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
+                  Page Zoom
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={zoom <= MIN_PDF_ZOOM}
+                    aria-label="Zoom out"
+                    onClick={onZoomOut}
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Current zoom ${formatZoomPercent(zoom)}. Tap to reset to 100%`}
+                    onClick={onZoomReset}
+                    className="min-h-[38px] min-w-[56px] px-2 rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white font-mono-num text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
+                  >
+                    {formatZoomPercent(zoom)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zoom >= MAX_PDF_ZOOM}
+                    aria-label="Zoom in"
+                    onClick={onZoomIn}
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Compact Layout Toggles Grid */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {!reflowMode && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={autoCropMargins}
+                    data-testid="auto-crop-toggle"
+                    onClick={onToggleAutoCrop}
+                    className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                      autoCropMargins
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Scan className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">Auto-Crop</span>
+                    </span>
+                    <span className="text-[10px] font-semibold opacity-80">
+                      {autoCropMargins ? 'On' : 'Off'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="column-snap-toggle"
+                    onClick={onCycleColumnSnap}
+                    className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                      columnSnap !== 'full'
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Columns2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">2-Col Snap</span>
+                    </span>
+                    <span className="text-[10px] font-semibold capitalize opacity-80">
+                      {columnSnap}
+                    </span>
+                  </button>
+                </>
+              )}
+
+              {canSpread && !reflowMode && (
+                <button
+                  type="button"
+                  aria-pressed={twoPageSpread}
+                  data-testid="two-page-spread-toggle"
+                  onClick={onToggleTwoPageSpread}
+                  className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                    twoPageSpread
+                      ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                      : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">2-Page Spread</span>
+                  </span>
+                  <span className="text-[10px] font-semibold opacity-80">
+                    {twoPageSpread ? 'On' : 'Off'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="tools-rotate-btn"
+                onClick={onToggleOrientation}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <RotateCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {isVisualLandscape ? 'Portrait' : 'Landscape'}
+                  </span>
+                </span>
+                {orientationMode !== 'auto' && (
+                  <span className="text-[10px] font-semibold capitalize opacity-75">
+                    {orientationMode}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onEnterImmersive}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">Hide Bars</span>
+              </button>
+            </div>
+          </section>
+
+          <div className="border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white/40" />
+
+          {/* SECTION 2: PAPER & DISPLAY */}
+          <section aria-label="Paper and display" className="space-y-2.5">
+            <h3 className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300">
+              Paper &amp; Display
+            </h3>
+
+            <div
+              role="radiogroup"
+              aria-label="Reader paper display mode"
+              data-testid="reader-paper-mode-switcher"
+              className="grid grid-cols-2 gap-1.5"
+            >
+              {(
+                [
+                  {
+                    id: 'paper',
+                    label: 'Daylight',
+                    Icon: Sun,
+                    swatch: 'bg-[#FAF9F6] border-slate-300',
+                  },
+                  {
+                    id: 'night',
+                    label: 'Night Call',
+                    Icon: Moon,
+                    swatch: 'bg-[#181C21] border-slate-600',
+                  },
+                  {
+                    id: 'eink',
+                    label: 'E-Ink',
+                    Icon: FileText,
+                    swatch: 'bg-white border-black',
+                  },
+                  {
+                    id: 'eink-dark',
+                    label: 'E-Ink Dark',
+                    Icon: Contrast,
+                    swatch: 'bg-black border-white',
+                  },
+                ] as const
+              ).map(({ id, label, Icon, swatch }) => {
+                const active = paperMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`paper-mode-${id}`}
+                    onClick={() => onSelectPaperMode(id)}
+                    className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`w-3.5 h-3.5 rounded-full border shrink-0 ${swatch}`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {isEinkReader && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="eink-tap-zones-toggle"
+                  onClick={onToggleEinkTapZones}
+                  className="min-h-[44px] px-3 rounded-xl border border-black eink-dark:border-white flex items-center justify-between gap-1.5 text-xs font-medium text-black eink-dark:text-white"
+                >
+                  <span className="truncate">Tap Zones</span>
+                  <span className="text-[10px] font-bold">
+                    {einkTapZones ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="eink-refresh-btn"
+                  onClick={onTriggerEinkRefresh}
+                  className="min-h-[44px] px-3 rounded-xl border border-black eink-dark:border-white flex items-center justify-center gap-1.5 text-xs font-medium text-black eink-dark:text-white"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Full Refresh</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          <div className="border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white/40" />
+
+          {/* SECTION 3: STUDY & CAPTURE */}
+          <section aria-label="Study and capture" className="space-y-2.5">
+            <h3 className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300">
+              Study &amp; Capture
+            </h3>
+
+            {/* 5-Way Annotation Mode Selector */}
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'read', label: 'Read', Icon: MousePointerClick },
+                  { id: 'highlight', label: 'Highlight', Icon: Highlighter },
+                  { id: 'underline', label: 'Underline', Icon: UnderlineIcon },
+                  { id: 'pen', label: 'Pen', Icon: PenTool },
+                  { id: 'snip', label: 'Snip', Icon: Crop },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = tool === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`tools-mode-${id}`}
+                    onClick={() => onSelectTool(id)}
+                    className={`min-h-[48px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-full">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Color Swatches + Palm Rejection */}
+            <div className="flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-1.5">
+                {(Object.keys(HIGHLIGHT_STYLES) as HighlightColor[]).map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    aria-label={`Default highlight color ${HIGHLIGHT_STYLES[col].label}`}
+                    aria-pressed={highlightColor === col}
+                    onClick={() => onSelectColor(col)}
+                    className={`w-6 h-6 rounded-full ${HIGHLIGHT_STYLES[col].swatch} transition-transform ${
+                      highlightColor === col
+                        ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white dark:ring-offset-[#14191F] eink:ring-black eink-dark:ring-white eink-dark:ring-offset-black scale-105'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                aria-pressed={palmRejection}
+                onClick={onTogglePalmRejection}
+                className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  palmRejection
+                    ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                    : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{palmRejection ? 'Stylus Only' : 'Palm Guard'}</span>
+              </button>
+            </div>
+
+            {/* Quick Study Actions */}
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={onOpenNewCardModal}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 transition-colors"
+              >
+                <Plus
+                  className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                  aria-hidden="true"
+                />
+                <span>New Clinical Pearl Flashcard</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenCompleteSheet}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 transition-colors"
+              >
+                <CheckCircle2
+                  className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                  aria-hidden="true"
+                />
+                <span>Mark Section Complete</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 transition-colors"
+              >
+                <Search
+                  className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                  aria-hidden="true"
+                />
+                <span>Search Entire Library &amp; Notes</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </>
+  );
+};

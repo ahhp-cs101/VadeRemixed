@@ -8,7 +8,7 @@ import type {
 } from '../../types/vade';
 import type { InDocPageMatch } from '../../lib/inDocSearch';
 import type { PdfInternalLink } from '../../lib/pdfInternalLinks';
-import { computeSafeCanvasDpr } from '../../lib/pdfZoom';
+import { computePinchZoom, computeSafeCanvasDpr } from '../../lib/pdfZoom';
 import {
   readEmbeddedPdfAnnotations,
   readPageInternalLinks,
@@ -20,6 +20,7 @@ import {
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
+import { sharedPdfDocumentPool } from '../../lib/pdfDocumentPool';
 import {
   ReaderAnnotationLayer,
   type PageViewportMetrics,
@@ -35,6 +36,7 @@ interface ReaderVerticalScrollViewProps {
   bookId: string;
   totalPages: number;
   currentPage: number;
+  initialScrollTop?: number;
   targetWidth: number;
   zoom: number;
   paperMode: ReaderPaperMode;
@@ -47,10 +49,15 @@ interface ReaderVerticalScrollViewProps {
   activeSelectionPage?: number | null;
   selectionClearNonce?: number;
   onVisiblePageChange: (pageNumber: number) => void;
+  onScrollTopChange?: (scrollTop: number) => void;
+  onScrollChromeIntent?: (intent: 'hide' | 'show') => void;
+  onPinchZoomCommit?: (nextZoom: number) => void;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onToggleChrome: () => void;
-  onSelectionCommit?: (draft: { text: string; rects: PdfRect[]; pageNumber: number } | null) => void;
+  onSelectionCommit?: (
+    draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
+  ) => void;
   onSwipeAnnotationCommit?: (
     kind: 'highlight' | 'underline',
     draft: { text: string; rects: PdfRect[]; pageNumber: number }
@@ -62,7 +69,9 @@ interface VerticalPageTileProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
   pageNumber: number;
-  isScrolling: boolean;
+  distanceFromCenter: number;
+  isFastScrollingRef: React.MutableRefObject<boolean>;
+  settleTick: number;
   targetWidth: number;
   zoom: number;
   estWidth: number;
@@ -78,7 +87,9 @@ interface VerticalPageTileProps {
   selectionClearNonce: number;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
-  onSelectionCommit?: (draft: { text: string; rects: PdfRect[]; pageNumber: number } | null) => void;
+  onSelectionCommit?: (
+    draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
+  ) => void;
   onSwipeAnnotationCommit?: (
     kind: 'highlight' | 'underline',
     draft: { text: string; rects: PdfRect[]; pageNumber: number }
@@ -105,14 +116,35 @@ export function computeVerticalWindowRange(
 }
 
 const TILE_LABEL_AND_GAP_PX = 38;
-const SCROLL_SETTLE_DELAY_MS = 240;
+const SCROLL_SETTLE_DELAY_MS = 190;
+const TOUCH_LONG_PRESS_MS = 200;
+const MOUSE_DRAG_THRESHOLD_PX = 5;
+
+function scheduleIdleWork(cb: () => void, fallbackMs = 45): () => void {
+  const win = typeof window !== 'undefined'
+    ? (window as Window & {
+        requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (handle: number) => void;
+      })
+    : null;
+  if (win && typeof win.requestIdleCallback === 'function') {
+    const id = win.requestIdleCallback(cb, { timeout: Math.max(fallbackMs, 120) });
+    return () => {
+      win.cancelIdleCallback?.(id);
+    };
+  }
+  const timer = globalThis.setTimeout(cb, fallbackMs);
+  return () => globalThis.clearTimeout(timer);
+}
 
 const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
   ({
     pdfDoc,
     bookId,
     pageNumber,
-    isScrolling,
+    distanceFromCenter,
+    isFastScrollingRef,
+    settleTick,
     targetWidth,
     zoom,
     estWidth,
@@ -142,8 +174,10 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     viewportRef.current = viewport;
     const [embeddedAnnots, setEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
     const [links, setLinks] = useState<PdfInternalLink[]>([]);
+    const [coldPainted, setColdPainted] = useState<boolean>(false);
 
     const renderedCrispKeyRef = useRef<string | null>(null);
+    const hydratedKeyRef = useRef<string | null>(null);
     const pageTextItemsRef = useRef<PositionedPdfTextItem[]>([]);
     const spatialIndexCacheRef = useRef<{
       itemsRef: PositionedPdfTextItem[];
@@ -152,6 +186,11 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     } | null>(null);
     const longPressTimerRef = useRef<number | null>(null);
     const longPressOriginRef = useRef<{
+      pointerId: number;
+      clientX: number;
+      clientY: number;
+    } | null>(null);
+    const mouseDragOriginRef = useRef<{
       pointerId: number;
       clientX: number;
       clientY: number;
@@ -173,9 +212,10 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
         longPressTimerRef.current = null;
       }
       longPressOriginRef.current = null;
+      mouseDragOriginRef.current = null;
     }, []);
 
-    // Release live canvas GPU backing store immediately when this tile leaves the virtual window
+    // Release live tile canvas GPU backing store immediately when this tile leaves the virtual window
     useEffect(() => {
       return () => {
         cancelPendingLongPress();
@@ -215,124 +255,246 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     }, []);
 
     useEffect(() => {
-      const crispKey = `${bookId}|${pageNumber}|${targetWidth}|${zoom.toFixed(3)}`;
-      // Skip redundant re-render if already rendered crisply & hydrated for this geometry
-      if (!isScrolling && renderedCrispKeyRef.current === crispKey) {
+      const geometryKey = `${targetWidth}|${zoom.toFixed(3)}`;
+      const crispKey = `${bookId}|${pageNumber}|${geometryKey}`;
+
+      // Already rendered crisply for this exact geometry -> ZERO work on scroll settle!
+      if (renderedCrispKeyRef.current === crispKey) {
         return;
       }
 
       let cancelled = false;
       let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
-      let hydrateTimer: number | null = null;
+      let startTimer: number | null = null;
+      let cancelIdleHydrate: (() => void) | null = null;
+      let cancelIdleWarmIndex: (() => void) | null = null;
 
-      void (async () => {
-        let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
-        const offscreen = document.createElement('canvas');
-        try {
-          page = await pdfDoc.getPage(pageNumber);
-          if (cancelled) return;
-
-          const baseViewport = page.getViewport({ scale: 1 });
-          const fitScale = Math.max(0.45, targetWidth / baseViewport.width);
-          const effectiveScale = fitScale * zoom;
-          const vp = page.getViewport({ scale: effectiveScale });
-          const dpr = computeSafeCanvasDpr(
-            vp.width,
-            vp.height,
-            window.devicePixelRatio || 1,
-            nativeAndroid ? 5_000_000 : 8_000_000,
-            { preview: isScrolling, maxDpr: 2.0 }
-          );
-
-          const canvas = canvasRef.current;
-          if (!canvas || cancelled) return;
-
-          const pixelW = Math.max(1, Math.floor(vp.width * dpr));
-          const pixelH = Math.max(1, Math.floor(vp.height * dpr));
-
-          offscreen.width = pixelW;
-          offscreen.height = pixelH;
-          const offCtx = offscreen.getContext('2d');
-          if (!offCtx) return;
-          offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-          renderTask = page.render({ canvasContext: offCtx, viewport: vp, canvas: offscreen });
-          await renderTask.promise;
-          if (cancelled) return;
-
-          const liveCanvas = canvasRef.current;
-          if (!liveCanvas) return;
-          liveCanvas.width = pixelW;
-          liveCanvas.height = pixelH;
-          liveCanvas.style.width = `${vp.width}px`;
-          liveCanvas.style.height = `${vp.height}px`;
-          const liveCtx = liveCanvas.getContext('2d');
-          if (liveCtx) {
-            liveCtx.setTransform(1, 0, 0, 1, 0, 0);
-            liveCtx.clearRect(0, 0, pixelW, pixelH);
-            liveCtx.drawImage(offscreen, 0, 0);
-          }
-
-          setViewport({
-            width: vp.width,
-            height: vp.height,
-            scale: effectiveScale,
-            pdfWidth: baseViewport.width,
-            pdfHeight: baseViewport.height,
-          });
-
-          // Skip non-visual text/annotation/link extraction while user is actively scrolling
-          if (isScrolling) {
-            return;
-          }
-
-          renderedCrispKeyRef.current = crispKey;
-
-          // Defer non-visual metadata hydration slightly so visible canvases paint first
-          hydrateTimer = window.setTimeout(() => {
-            void (async () => {
+      const scheduleMetadataAndSpatialWarmup = (pdfWidthHint: number) => {
+        const hydrateId = `${bookId}|${pageNumber}`;
+        if (hydratedKeyRef.current === hydrateId) {
+          // Still ensure spatial index is pre-warmed if needed
+          if (!spatialIndexCacheRef.current && pageTextItemsRef.current.length > 0) {
+            cancelIdleWarmIndex = scheduleIdleWork(() => {
               if (cancelled) return;
-              let metaPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
-              try {
-                metaPage = await pdfDoc.getPage(pageNumber);
-                if (cancelled) return;
-                const metaBaseVp = metaPage.getViewport({ scale: 1 });
-                const [emb, pageLinks, textContent] = await Promise.all([
-                  readEmbeddedPdfAnnotations(metaPage, bookId, pageNumber),
-                  readPageInternalLinks(pdfDoc, metaPage, pageNumber),
-                  metaPage.getTextContent(),
-                ]);
-                if (cancelled) return;
-                setEmbeddedAnnots(emb);
-                setLinks(pageLinks);
-                pageTextItemsRef.current = extractCanonicalPositionedTextItems(
-                  metaBaseVp,
-                  textContent.items
-                );
-                spatialIndexCacheRef.current = null;
-              } catch {
-                // Ignore cancelled metadata reads on fast scroll
-              } finally {
-                metaPage?.cleanup();
+              const items = pageTextItemsRef.current;
+              if (items.length > 0 && !spatialIndexCacheRef.current) {
+                spatialIndexCacheRef.current = {
+                  itemsRef: items,
+                  pdfWidth: pdfWidthHint,
+                  index: buildPageWordSpatialIndex(items, pdfWidthHint),
+                };
               }
-            })();
-          }, 120);
-        } catch {
-          // Ignore cancelled renders on rapid scroll
-        } finally {
-          // Always free temporary offscreen GPU backing store immediately
-          offscreen.width = 0;
-          offscreen.height = 0;
-          page?.cleanup();
+            }, 35);
+          }
+          return;
         }
-      })();
+
+        const hydrateDelay = distanceFromCenter === 0 ? 35 : 110;
+        cancelIdleHydrate = scheduleIdleWork(() => {
+          void (async () => {
+            if (cancelled) return;
+            let metaPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
+            try {
+              metaPage = await pdfDoc.getPage(pageNumber);
+              if (cancelled) return;
+              const metaBaseVp = metaPage.getViewport({ scale: 1 });
+              const [emb, pageLinks, textContent] = await Promise.all([
+                readEmbeddedPdfAnnotations(metaPage, bookId, pageNumber),
+                readPageInternalLinks(pdfDoc, metaPage, pageNumber),
+                metaPage.getTextContent(),
+              ]);
+              if (cancelled) return;
+              setEmbeddedAnnots(emb);
+              setLinks(pageLinks);
+              const items = extractCanonicalPositionedTextItems(metaBaseVp, textContent.items);
+              pageTextItemsRef.current = items;
+              spatialIndexCacheRef.current = null;
+              hydratedKeyRef.current = hydrateId;
+
+              // Pre-warm spatial word index during idle for the visible page so first click/drag is 0ms
+              if (distanceFromCenter <= 1 && items.length > 0) {
+                cancelIdleWarmIndex = scheduleIdleWork(() => {
+                  if (cancelled) return;
+                  if (pageTextItemsRef.current === items) {
+                    spatialIndexCacheRef.current = {
+                      itemsRef: items,
+                      pdfWidth: metaBaseVp.width,
+                      index: buildPageWordSpatialIndex(items, metaBaseVp.width),
+                    };
+                  }
+                }, 40);
+              }
+            } catch {
+              // Ignore cancelled metadata reads on fast scroll
+            } finally {
+              metaPage?.cleanup();
+            }
+          })();
+        }, hydrateDelay);
+      };
+
+      // 1. Instant <2ms synchronous warm bitmap cache hit from sharedPdfDocumentPool
+      const warmHit = sharedPdfDocumentPool.getCachedBitmap(bookId, pageNumber, geometryKey);
+      if (warmHit && canvasRef.current) {
+        const liveCanvas = canvasRef.current;
+        liveCanvas.width = warmHit.canvas.width;
+        liveCanvas.height = warmHit.canvas.height;
+        liveCanvas.style.width = `${warmHit.viewportWidth}px`;
+        liveCanvas.style.height = `${warmHit.viewportHeight}px`;
+        const liveCtx = liveCanvas.getContext('2d');
+        if (liveCtx) {
+          liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+          liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+          liveCtx.drawImage(warmHit.canvas, 0, 0);
+        }
+        setViewport({
+          width: warmHit.viewportWidth,
+          height: warmHit.viewportHeight,
+          scale: warmHit.scale,
+          pdfWidth: warmHit.pdfWidth,
+          pdfHeight: warmHit.pdfHeight,
+        });
+        setColdPainted(false);
+
+        if (!warmHit.isPreview) {
+          renderedCrispKeyRef.current = crispKey;
+          scheduleMetadataAndSpatialWarmup(warmHit.pdfWidth);
+          return () => {
+            cancelled = true;
+            cancelIdleHydrate?.();
+            cancelIdleWarmIndex?.();
+          };
+        }
+        // If warmHit was a fast-scroll preview and scroll hasn't settled yet, hold until settleTick
+        if (isFastScrollingRef.current) {
+          return () => {
+            cancelled = true;
+          };
+        }
+      }
+
+      // 2. Priority-scheduled cold PDF.js canvas render (center page = 0ms, ±1 = 18ms, ±2 = 50ms)
+      const priorityDelayMs =
+        distanceFromCenter === 0 ? 0 : distanceFromCenter === 1 ? 18 : 50;
+
+      const executeRender = () => {
+        void (async () => {
+          if (cancelled) return;
+          let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
+          const offscreen = document.createElement('canvas');
+          let storedInPool = false;
+          try {
+            page = await pdfDoc.getPage(pageNumber);
+            if (cancelled) return;
+
+            const baseViewport = page.getViewport({ scale: 1 });
+            const fitScale = Math.max(0.45, targetWidth / baseViewport.width);
+            const effectiveScale = fitScale * zoom;
+            const vp = page.getViewport({ scale: effectiveScale });
+            const previewRender = isFastScrollingRef.current;
+            const dpr = computeSafeCanvasDpr(
+              vp.width,
+              vp.height,
+              window.devicePixelRatio || 1,
+              nativeAndroid ? 5_000_000 : 8_000_000,
+              { preview: previewRender, maxDpr: 2.0 }
+            );
+
+            const canvas = canvasRef.current;
+            if (!canvas || cancelled) return;
+
+            const pixelW = Math.max(1, Math.floor(vp.width * dpr));
+            const pixelH = Math.max(1, Math.floor(vp.height * dpr));
+
+            offscreen.width = pixelW;
+            offscreen.height = pixelH;
+            const offCtx = offscreen.getContext('2d');
+            if (!offCtx) return;
+            offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            renderTask = page.render({ canvasContext: offCtx, viewport: vp, canvas: offscreen });
+            await renderTask.promise;
+            if (cancelled) return;
+
+            const liveCanvas = canvasRef.current;
+            if (!liveCanvas) return;
+            liveCanvas.width = pixelW;
+            liveCanvas.height = pixelH;
+            liveCanvas.style.width = `${vp.width}px`;
+            liveCanvas.style.height = `${vp.height}px`;
+            const liveCtx = liveCanvas.getContext('2d');
+            if (liveCtx) {
+              liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+              liveCtx.clearRect(0, 0, pixelW, pixelH);
+              liveCtx.drawImage(offscreen, 0, 0);
+            }
+
+            // Store offscreen bitmap inside warm pool LRU (pool now owns its GPU lifecycle)
+            sharedPdfDocumentPool.putCachedBitmap(bookId, {
+              pageNumber,
+              geometryKey,
+              canvas: offscreen,
+              viewportWidth: vp.width,
+              viewportHeight: vp.height,
+              pdfWidth: baseViewport.width,
+              pdfHeight: baseViewport.height,
+              scale: effectiveScale,
+              dpr,
+              isPreview: previewRender,
+            });
+            storedInPool = true;
+
+            setViewport({
+              width: vp.width,
+              height: vp.height,
+              scale: effectiveScale,
+              pdfWidth: baseViewport.width,
+              pdfHeight: baseViewport.height,
+            });
+            if (!warmHit) {
+              setColdPainted(true);
+            }
+
+            if (!previewRender) {
+              renderedCrispKeyRef.current = crispKey;
+              scheduleMetadataAndSpatialWarmup(baseViewport.width);
+            }
+          } catch {
+            // Ignore cancelled renders on rapid scroll
+          } finally {
+            if (!storedInPool) {
+              offscreen.width = 0;
+              offscreen.height = 0;
+            }
+            page?.cleanup();
+          }
+        })();
+      };
+
+      if (priorityDelayMs === 0) {
+        executeRender();
+      } else {
+        startTimer = window.setTimeout(executeRender, priorityDelayMs);
+      }
 
       return () => {
         cancelled = true;
-        if (hydrateTimer !== null) window.clearTimeout(hydrateTimer);
+        if (startTimer !== null) window.clearTimeout(startTimer);
+        cancelIdleHydrate?.();
+        cancelIdleWarmIndex?.();
         renderTask?.cancel();
       };
-    }, [pdfDoc, bookId, pageNumber, isScrolling, targetWidth, zoom, nativeAndroid]);
+    }, [
+      pdfDoc,
+      bookId,
+      pageNumber,
+      distanceFromCenter,
+      settleTick,
+      targetWidth,
+      zoom,
+      nativeAndroid,
+      isFastScrollingRef,
+    ]);
 
     useEffect(() => {
       const overlay = swipeOverlayRef.current;
@@ -349,7 +511,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     }, [isSwipeTool]);
 
     const handleSelectionCommit = useCallback(
-      (draft: { text: string; rects: PdfRect[] } | null) => {
+      (draft: { text: string; rects: PdfRect[]; anchorRect?: DOMRect } | null) => {
         onSelectionCommit?.(draft ? { ...draft, pageNumber } : null);
       },
       [onSelectionCommit, pageNumber]
@@ -382,6 +544,14 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
       const pointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
+
+      // Desktop mouse / pen: direct click-and-drag word selection (>5px drag)
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
+        mouseDragOriginRef.current = { pointerId, clientX: startX, clientY: startY };
+        return;
+      }
+
+      // Touch: snappy 200ms press-and-slide word selection (cancelled cleanly on >10px scroll motion)
       longPressOriginRef.current = { pointerId, clientX: startX, clientY: startY };
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTimerRef.current = null;
@@ -399,10 +569,33 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
         if (started) {
           onSuppressContainerTap(550);
         }
-      }, 320);
+      }, TOUCH_LONG_PRESS_MS);
     };
 
     const handleTilePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const mouseOrigin = mouseDragOriginRef.current;
+      if (mouseOrigin && mouseOrigin.pointerId === e.pointerId) {
+        if (
+          Math.hypot(e.clientX - mouseOrigin.clientX, e.clientY - mouseOrigin.clientY) >=
+          MOUSE_DRAG_THRESHOLD_PX
+        ) {
+          mouseDragOriginRef.current = null;
+          const rect = tileRef.current?.getBoundingClientRect();
+          if (rect) {
+            const started = selectionOverlayRef.current?.startMouseDragWordSelection(
+              mouseOrigin.pointerId,
+              mouseOrigin.clientX,
+              mouseOrigin.clientY,
+              rect
+            );
+            if (started) {
+              onSuppressContainerTap(500);
+            }
+          }
+        }
+        return;
+      }
+
       const origin = longPressOriginRef.current;
       if (!origin || origin.pointerId !== e.pointerId) return;
       if (Math.hypot(e.clientX - origin.clientX, e.clientY - origin.clientY) > 10) {
@@ -411,7 +604,10 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     };
 
     const handleTilePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-      if (longPressOriginRef.current?.pointerId === e.pointerId) {
+      if (
+        longPressOriginRef.current?.pointerId === e.pointerId ||
+        mouseDragOriginRef.current?.pointerId === e.pointerId
+      ) {
         cancelPendingLongPress();
       }
     };
@@ -552,13 +748,20 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             e.preventDefault();
           }
         }}
-        className={`relative isolate mx-auto shrink-0 rounded-sm select-none ${frameClass}`}
+        className={`relative isolate mx-auto shrink-0 rounded-sm select-none ${
+          tool === 'read' ? 'cursor-text' : ''
+        } ${frameClass}`}
         style={{
           width: `${viewport ? viewport.width : estWidth}px`,
           height: `${viewport ? viewport.height : estHeight}px`,
         }}
       >
-        <canvas ref={canvasRef} className={`block rounded-sm ${paperFilterClass}`} />
+        <canvas
+          ref={canvasRef}
+          className={`block rounded-sm ${paperFilterClass} ${
+            coldPainted && !isEinkReader ? 'vade-page-reveal' : ''
+          }`}
+        />
         {viewport && (
           <ReaderAnnotationLayer
             pageViewport={viewport}
@@ -613,16 +816,19 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 VerticalPageTile.displayName = 'VerticalPageTile';
 
 /**
- * Strictly Virtualized Continuous Vertical Scroll PDF view.
- * Mounts ONLY `[visiblePage - 2 .. visiblePage + 2]` (max 5 tiles total!) using O(1)
- * spacer math and a rAF-throttled passive scroll listener—never mounting DOM nodes or
- * IntersectionObservers for all 13,485 pages at once.
+ * Strictly Virtualized Zero-Lag Continuous Vertical Scroll PDF View.
+ * - Mounts ONLY `[visiblePage - 2 .. visiblePage + 2]` (max 5 tiles total!) via O(1) spacer math.
+ * - Blits warm page bitmaps synchronously in <2ms from `sharedPdfDocumentPool`.
+ * - Never cancels or re-renders already-crisp tiles when scrolling starts or stops.
+ * - Supports 2-finger GPU pinch-to-zoom preview, scroll-direction chrome auto-hide,
+ *   exact scrollTop tab restoration, direct mouse drag-to-select, and 200ms touch word-snap.
  */
 export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> = ({
   pdfDoc,
   bookId,
   totalPages,
   currentPage,
+  initialScrollTop,
   targetWidth,
   zoom,
   paperMode,
@@ -635,6 +841,9 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   activeSelectionPage = null,
   selectionClearNonce = 0,
   onVisiblePageChange,
+  onScrollTopChange,
+  onScrollChromeIntent,
+  onPinchZoomCommit,
   onSelectAnnotation,
   onActivatePdfLink,
   onToggleChrome,
@@ -646,12 +855,22 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   const lastReportedPageRef = useRef<number>(currentPage);
   const selfReportedPagesRef = useRef<Set<number>>(new Set());
   const isSelectionDraggingRef = useRef(false);
+  const isFastScrollingRef = useRef(false);
   const suppressTapUntilRef = useRef(0);
+  const ignoreChromeScrollUntilRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
   const scrollSettleTimerRef = useRef<number | null>(null);
-  const [defaultAspectRatio, setDefaultAspectRatio] = useState(1.32);
+  const lastScrollTopRef = useRef<number>(initialScrollTop ?? 0);
+  const scrollDeltaAccumRef = useRef<number>(0);
+  const zoomRef = useRef<number>(zoom);
+  zoomRef.current = zoom;
+
+  const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(
+    () => sharedPdfDocumentPool.getBookAspectRatio(bookId) ?? 1.32
+  );
   const [windowCenterPage, setWindowCenterPage] = useState<number>(currentPage);
-  const [isScrolling, setIsScrolling] = useState<boolean>(false);
+  const [settleTick, setSettleTick] = useState<number>(0);
+  const [pinchScale, setPinchScale] = useState<number | null>(null);
 
   const estWidth = Math.max(240, Math.floor(targetWidth * zoom));
   const estHeight = Math.max(320, Math.floor(estWidth * defaultAspectRatio));
@@ -674,21 +893,97 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     [onSelectionDraggingChange, suppressContainerTap]
   );
 
-  // Lock vertical container scroll while dragging selection handles or swiping highlights
+  // Lock vertical container scroll while dragging selection handles or swiping highlights,
+  // and provide smooth 2-finger GPU pinch-to-zoom preview
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    let activePinch: {
+      initialZoom: number;
+      initialDistance: number;
+      latestZoom: number;
+    } | null = null;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        if (dist >= 12) {
+          activePinch = {
+            initialZoom: zoomRef.current,
+            initialDistance: dist,
+            latestZoom: zoomRef.current,
+          };
+        }
+      }
+    };
+
     const onTouchMove = (e: TouchEvent) => {
       if (e.touches.length === 1 && isSelectionDraggingRef.current) {
         e.preventDefault();
+        return;
+      }
+      if (activePinch && e.touches.length === 2) {
+        e.preventDefault();
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        const { targetZoom, previewScale } = computePinchZoom(
+          activePinch.initialZoom,
+          activePinch.initialDistance,
+          dist
+        );
+        activePinch.latestZoom = targetZoom;
+        setPinchScale(previewScale);
       }
     };
-    container.addEventListener('touchmove', onTouchMove, { passive: false });
-    return () => container.removeEventListener('touchmove', onTouchMove);
-  }, []);
 
-  // Measure first page aspect ratio once so virtual slot height matches real page geometry
+    const finishPinch = () => {
+      if (!activePinch) return;
+      const done = activePinch;
+      activePinch = null;
+      setPinchScale(null);
+      suppressContainerTap(320);
+      if (Math.abs(done.latestZoom - done.initialZoom) >= 0.03) {
+        onPinchZoomCommit?.(done.latestZoom);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (activePinch && e.touches.length < 2) {
+        finishPinch();
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.004);
+      onPinchZoomCommit?.(zoomRef.current * factor);
+    };
+
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchmove', onTouchMove, { passive: false });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', finishPinch, { passive: true });
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', finishPinch);
+      container.removeEventListener('wheel', onWheel);
+    };
+  }, [onPinchZoomCommit, suppressContainerTap]);
+
+  // Measure page aspect ratio once (or read cached from pool) so virtual slot heights match real geometry
   useEffect(() => {
+    const cachedRatio = sharedPdfDocumentPool.getBookAspectRatio(bookId);
+    if (cachedRatio) {
+      setDefaultAspectRatio(cachedRatio);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       let p: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
@@ -697,7 +992,9 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         if (cancelled) return;
         const vp = p.getViewport({ scale: 1 });
         if (vp.width > 0 && vp.height > 0) {
-          setDefaultAspectRatio(vp.height / vp.width);
+          const ratio = vp.height / vp.width;
+          sharedPdfDocumentPool.setBookAspectRatio(bookId, ratio);
+          setDefaultAspectRatio(ratio);
         }
       } catch {
         // Keep standard textbook aspect ratio
@@ -708,7 +1005,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, totalPages]);
+  }, [pdfDoc, bookId, totalPages]);
 
   // Programmatic jump (TOC, scrubber, Next/Prev, Search)
   useEffect(() => {
@@ -724,16 +1021,30 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       setWindowCenterPage(currentPage);
       const container = containerRef.current;
       if (container) {
-        container.scrollTop = Math.max(0, (currentPage - 1) * slotHeightRef.current);
+        ignoreChromeScrollUntilRef.current = Date.now() + 450;
+        const targetTop = Math.max(0, (currentPage - 1) * slotHeightRef.current);
+        container.scrollTop = targetTop;
+        lastScrollTopRef.current = targetTop;
+        onScrollTopChange?.(targetTop);
       }
     }
-  }, [currentPage]);
+  }, [currentPage, onScrollTopChange]);
 
-  // Initial scroll to currentPage on mount
+  // Initial exact scroll restoration on mount (supports seamless multi-volume tab switching)
   useEffect(() => {
     const container = containerRef.current;
-    if (container && currentPage > 1) {
-      container.scrollTop = Math.max(0, (currentPage - 1) * slotHeightRef.current);
+    if (container) {
+      ignoreChromeScrollUntilRef.current = Date.now() + 400;
+      const targetTop =
+        typeof initialScrollTop === 'number' && initialScrollTop >= 0
+          ? initialScrollTop
+          : currentPage > 1
+          ? Math.max(0, (currentPage - 1) * slotHeightRef.current)
+          : 0;
+      if (targetTop > 0) {
+        container.scrollTop = targetTop;
+        lastScrollTopRef.current = targetTop;
+      }
     }
     return () => {
       if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
@@ -742,15 +1053,17 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // O(1) passive rAF-throttled scroll tracker (zero per-page DOM observers)
+  // O(1) passive rAF-throttled scroll tracker (zero React state churn during steady scroll!)
   const handleScroll = useCallback(() => {
-    setIsScrolling(true);
+    isFastScrollingRef.current = true;
     if (scrollSettleTimerRef.current !== null) {
       window.clearTimeout(scrollSettleTimerRef.current);
     }
     scrollSettleTimerRef.current = window.setTimeout(() => {
       scrollSettleTimerRef.current = null;
-      setIsScrolling(false);
+      isFastScrollingRef.current = false;
+      // Bump settleTick once so any preview-DPR tiles upgrade to crisp DPR (crisp tiles no-op!)
+      setSettleTick((t) => t + 1);
     }, SCROLL_SETTLE_DELAY_MS);
 
     if (scrollRafRef.current !== null) return;
@@ -758,8 +1071,34 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       scrollRafRef.current = null;
       const container = containerRef.current;
       if (!container) return;
+
+      const curTop = container.scrollTop;
+      onScrollTopChange?.(curTop);
+
+      // Scroll-direction chrome auto-hide / reveal
+      const delta = curTop - lastScrollTopRef.current;
+      lastScrollTopRef.current = curTop;
+      if (Date.now() >= ignoreChromeScrollUntilRef.current) {
+        if (curTop < 28) {
+          scrollDeltaAccumRef.current = 0;
+          onScrollChromeIntent?.('show');
+        } else if (delta > 0) {
+          scrollDeltaAccumRef.current = Math.max(0, scrollDeltaAccumRef.current) + delta;
+          if (scrollDeltaAccumRef.current > 36 && curTop > 52) {
+            scrollDeltaAccumRef.current = 0;
+            onScrollChromeIntent?.('hide');
+          }
+        } else if (delta < 0) {
+          scrollDeltaAccumRef.current = Math.min(0, scrollDeltaAccumRef.current) + delta;
+          if (scrollDeltaAccumRef.current < -28) {
+            scrollDeltaAccumRef.current = 0;
+            onScrollChromeIntent?.('show');
+          }
+        }
+      }
+
       const sh = Math.max(1, slotHeightRef.current);
-      const focusY = container.scrollTop + container.clientHeight * 0.35;
+      const focusY = curTop + container.clientHeight * 0.35;
       const nextPage = Math.max(1, Math.min(totalPages, Math.floor(focusY / sh) + 1));
       setWindowCenterPage((prev) => (prev === nextPage ? prev : nextPage));
       if (nextPage !== lastReportedPageRef.current) {
@@ -768,7 +1107,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         onVisiblePageChange(nextPage);
       }
     });
-  }, [totalPages, onVisiblePageChange]);
+  }, [totalPages, onVisiblePageChange, onScrollTopChange, onScrollChromeIntent]);
 
   const { startPage, endPage } = useMemo(
     () => computeVerticalWindowRange(windowCenterPage, totalPages, 2),
@@ -805,48 +1144,62 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       onClick={handleContainerClick}
       className="flex-1 overflow-auto px-2 sm:px-6 py-4 min-h-0"
     >
-      {topSpacerHeight > 0 && (
-        <div aria-hidden="true" style={{ height: `${topSpacerHeight}px`, width: '1px' }} />
-      )}
-      {visiblePageNumbers.map((p) => (
-        <div
-          key={p}
-          data-vertical-page-wrapper={p}
-          className="flex flex-col items-center gap-1.5 mb-4"
-        >
-          <VerticalPageTile
-            pdfDoc={pdfDoc}
-            bookId={bookId}
-            pageNumber={p}
-            isScrolling={isScrolling}
-            targetWidth={targetWidth}
-            zoom={zoom}
-            estWidth={estWidth}
-            estHeight={estHeight}
-            paperMode={paperMode}
-            annotations={annotations}
-            searchMatches={searchMatchesByPage.get(p) ?? []}
-            activeSearchMatchId={activeSearchMatchId}
-            highlightColor={highlightColor}
-            penStrokeWidth={penStrokeWidth}
-            tool={tool}
-            activeSelectionPage={activeSelectionPage}
-            selectionClearNonce={selectionClearNonce}
-            onSelectAnnotation={onSelectAnnotation}
-            onActivatePdfLink={onActivatePdfLink}
-            onSelectionCommit={onSelectionCommit}
-            onSwipeAnnotationCommit={onSwipeAnnotationCommit}
-            onSelectionDraggingChange={handleTileDraggingChange}
-            onSuppressContainerTap={suppressContainerTap}
-          />
-          <span className="text-[10px] font-mono-num opacity-55">
-            p. {p} / {totalPages}
-          </span>
-        </div>
-      ))}
-      {bottomSpacerHeight > 0 && (
-        <div aria-hidden="true" style={{ height: `${bottomSpacerHeight}px`, width: '1px' }} />
-      )}
+      <div
+        style={
+          pinchScale !== null
+            ? {
+                transform: `scale(${pinchScale})`,
+                transformOrigin: 'center top',
+                willChange: 'transform',
+              }
+            : undefined
+        }
+      >
+        {topSpacerHeight > 0 && (
+          <div aria-hidden="true" style={{ height: `${topSpacerHeight}px`, width: '1px' }} />
+        )}
+        {visiblePageNumbers.map((p) => (
+          <div
+            key={p}
+            data-vertical-page-wrapper={p}
+            className="flex flex-col items-center gap-1.5 mb-4"
+          >
+            <VerticalPageTile
+              pdfDoc={pdfDoc}
+              bookId={bookId}
+              pageNumber={p}
+              distanceFromCenter={Math.abs(p - windowCenterPage)}
+              isFastScrollingRef={isFastScrollingRef}
+              settleTick={settleTick}
+              targetWidth={targetWidth}
+              zoom={zoom}
+              estWidth={estWidth}
+              estHeight={estHeight}
+              paperMode={paperMode}
+              annotations={annotations}
+              searchMatches={searchMatchesByPage.get(p) ?? []}
+              activeSearchMatchId={activeSearchMatchId}
+              highlightColor={highlightColor}
+              penStrokeWidth={penStrokeWidth}
+              tool={tool}
+              activeSelectionPage={activeSelectionPage}
+              selectionClearNonce={selectionClearNonce}
+              onSelectAnnotation={onSelectAnnotation}
+              onActivatePdfLink={onActivatePdfLink}
+              onSelectionCommit={onSelectionCommit}
+              onSwipeAnnotationCommit={onSwipeAnnotationCommit}
+              onSelectionDraggingChange={handleTileDraggingChange}
+              onSuppressContainerTap={suppressContainerTap}
+            />
+            <span className="text-[10px] font-mono-num opacity-55">
+              p. {p} / {totalPages}
+            </span>
+          </div>
+        ))}
+        {bottomSpacerHeight > 0 && (
+          <div aria-hidden="true" style={{ height: `${bottomSpacerHeight}px`, width: '1px' }} />
+        )}
+      </div>
     </div>
   );
 };

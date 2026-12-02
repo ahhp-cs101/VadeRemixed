@@ -1,11 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../polyfills.ts';
-import {
-  buildOfflineTopicPreview,
-  normalizeAiApiBaseUrl,
-  resolveActiveBookId,
-} from './aiStudyClient.ts';
 import { mergeAiDetectedTopics, pickTodaysRead } from './topicEngine.ts';
 import { mergeVadeBackup } from './backupRestore.ts';
 import type { TextbookMeta } from '../types/vade.ts';
@@ -70,39 +65,6 @@ test('pickTodaysRead draws strictly from the single selected activeBookId', () =
   }
 });
 
-test('resolveActiveBookId preserves valid selection and falls back to first book', () => {
-  const b1 = makeBook('b1', 'Book 1', ['Topic A']);
-  const b2 = makeBook('b2', 'Book 2', ['Topic B']);
-
-  assert.equal(resolveActiveBookId([b1, b2], 'b2'), 'b2');
-  assert.equal(resolveActiveBookId([b1, b2], 'deleted_book'), 'b1');
-  assert.equal(resolveActiveBookId([b1, b2], null), 'b1');
-  assert.equal(resolveActiveBookId([], 'b1'), null);
-});
-
-test('buildOfflineTopicPreview extracts clean sentences and strips redundant title prefix', () => {
-  const raw =
-    '1. Neuromuscular Blockade & Sugammadex Reversal\nSugammadex encapsulates rocuronium in a 1:1 ratio within plasma. Quantitative train-of-four monitoring confirms recovery at TOF >= 0.90. Further discussion covers renal clearance.';
-  const preview = buildOfflineTopicPreview(
-    raw,
-    '1. Neuromuscular Blockade & Sugammadex Reversal'
-  );
-  assert.ok(preview);
-  assert.ok(!preview.startsWith('1. Neuromuscular'));
-  assert.match(preview, /Sugammadex encapsulates rocuronium/);
-  assert.match(preview, /TOF >= 0\.90/);
-  assert.equal(buildOfflineTopicPreview('too short', 'Topic'), null);
-
-  const withRunningHeader =
-    'Chapter 5 · Perioperative Crises 12 Chapter 5 Malignant Hyperthermia Crisis Protocol Malignant hyperthermia (MH) is an autosomal dominant pharmacogenetic disorder triggered by volatile anesthetics. Immediate dantrolene 2.5 mg/kg IV reverses sarcoplasmic calcium release.';
-  const cleanedHeader = buildOfflineTopicPreview(
-    withRunningHeader,
-    '5. Malignant Hyperthermia Crisis Protocol'
-  );
-  assert.ok(cleanedHeader);
-  assert.ok(cleanedHeader.startsWith('Malignant hyperthermia (MH)'));
-});
-
 test('mergeAiDetectedTopics updates TOC-less book while preserving prior completion and quarantining boilerplate', () => {
   const scannedBook = makeBook('scan1', 'Scanned Airway Manual', ['Reading Section · Pages 1–10']);
   scannedBook.detectionMethod = 'scanned_fallback';
@@ -159,14 +121,6 @@ test('mergeVadeBackup preserves cached AI book profiles and topic clinical brief
     merged.books[0].topics[0].aiBrief?.summary,
     'Preoxygenation maximizes functional residual capacity oxygen reserve.'
   );
-});
-
-test('normalizeAiApiBaseUrl accepts valid http(s) origins and rejects accidental API keys or invalid strings', () => {
-  assert.equal(normalizeAiApiBaseUrl('https://vade.example.com///'), 'https://vade.example.com');
-  assert.equal(normalizeAiApiBaseUrl('http://192.168.1.50:3000/'), 'http://192.168.1.50:3000');
-  assert.equal(normalizeAiApiBaseUrl('AQ.Ab8RN6L2xcW1WHgRUoMuRDhBJzew'), '');
-  assert.equal(normalizeAiApiBaseUrl(''), '');
-  assert.equal(normalizeAiApiBaseUrl(undefined), '');
 });
 
 test('Android WebView polyfills provide Map.getOrInsertComputed, Promise.withResolvers, Promise.try, and URL.parse', async () => {

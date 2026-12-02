@@ -1,18 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Layers, X } from 'lucide-react';
 import type { StudyCard } from '../types/vade';
-import type { SmartCardSeed } from './ConceptDossierModal';
 import {
   buildClozeCard,
   buildStructuredQaCard,
   detectSimilarExistingCards,
   extractClozeCandidates,
-  getDefaultCardModeForArchetype,
   parseClozeSegments,
   selectDefaultClozeIds,
 } from '../lib/smartClozeEngine';
-import { BOOK_ARCHETYPE_CATALOG } from '../lib/bookArchetypeEngine';
 import { useBackHandler } from '../lib/backNavigation';
+
+export interface SmartCardSeed {
+  sourceText: string;
+  noteContext?: string;
+  bookId: string;
+  bookTitle: string;
+  topicId: string;
+  topicTitle: string;
+  contextBreadcrumb?: string[];
+  pageNumber: number;
+}
 
 interface SmartClozeComposerModalProps {
   open: boolean;
@@ -60,7 +68,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
     if (!open || !seed) return;
     const clean = seed.sourceText.replace(/\s+/g, ' ').trim();
     setSourceText(clean);
-    setMode(getDefaultCardModeForArchetype(seed.bookArchetype));
+    setMode('cloze');
     setCustomFront(null);
     setCustomBack(null);
     setSavedNotice(false);
@@ -70,7 +78,6 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
 
   const candidates = useMemo(() => extractClozeCandidates(sourceText), [sourceText]);
 
-  // Keep selectedIds synced cleanly when the user edits source text
   useEffect(() => {
     if (candidates.length === 0) return;
     setSelectedIds((prev) => {
@@ -86,16 +93,9 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
       return buildClozeCard(sourceText, candidates, selectedIds, seed?.noteContext, {
         topicTitle: seed?.topicTitle,
         contextBreadcrumb: seed?.contextBreadcrumb,
-        archetype: seed?.bookArchetype,
       });
     }
-    return buildStructuredQaCard(
-      sourceText,
-      candidates,
-      selectedIds,
-      seed?.topicTitle,
-      seed?.bookArchetype
-    );
+    return buildStructuredQaCard(sourceText, candidates, selectedIds, seed?.topicTitle);
   }, [
     mode,
     sourceText,
@@ -104,7 +104,6 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
     seed?.noteContext,
     seed?.topicTitle,
     seed?.contextBreadcrumb,
-    seed?.bookArchetype,
   ]);
 
   const effectiveFront = customFront !== null ? customFront : generated.front;
@@ -171,12 +170,10 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
         <div className="px-4 sm:px-5 pt-2.5 sm:pt-4 pb-3 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate">
-              Smart Flashcard Builder
+              Flashcard Builder
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 truncate font-mono-num">
-              {seed.bookTitle}
-              {seed.bookArchetype ? ` · ${BOOK_ARCHETYPE_CATALOG[seed.bookArchetype].shortLabel}` : ''}
-              {` · p. ${seed.pageNumber}`}
+              {seed.bookTitle} · p. {seed.pageNumber}
             </p>
           </div>
 
@@ -236,7 +233,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
             </button>
           </div>
 
-          {/* Detected Clinical Terms to Blank */}
+          {/* Detected Terms to Blank */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
@@ -271,12 +268,12 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
               </div>
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No structured doses, thresholds, or drugs detected automatically—edit the prompt below directly.
+                No doses, thresholds, or drugs detected automatically—edit the prompt below directly.
               </p>
             )}
           </div>
 
-          {/* Live Front Preview (how it appears in Spaced Recall before reveal) */}
+          {/* Live Front Preview */}
           <div className="p-3.5 rounded-xl border border-slate-200/85 dark:border-[#232B35] eink:border eink:border-black eink-dark:border eink-dark:border-white bg-slate-50/60 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black space-y-1.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
               Recall Preview (Before Reveal)
@@ -324,7 +321,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
             </div>
           )}
 
-          {/* Optional Direct Edit Fields */}
+          {/* Direct Edit Fields */}
           <div className="space-y-2.5">
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
@@ -371,7 +368,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
             {savedNotice ? (
               <>
                 <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Saved to FSRS</span>
+                <span>Saved</span>
               </>
             ) : (
               <>

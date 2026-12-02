@@ -1,5 +1,4 @@
 import type {
-  BookArchetype,
   ConfidenceLevel,
   DetectionMethod,
   HeadingCandidate,
@@ -12,17 +11,57 @@ import type {
   TextbookMeta,
   TopicSection,
 } from '../types/vade';
-import {
-  computeEffectiveMaxCoherentPages,
-  getArchetypePolicy,
-  isCaseQaQuestionTitle,
-  matchesBookRelativeLength,
-  normalizeBoilerplateHeading,
-  resolveBookArchetype,
-  sanitizeOutlineTitle,
-} from './bookArchetypeEngine';
 
-export { sanitizeOutlineTitle };
+/**
+ * Cleans outline/bookmark titles by stripping ASCII control characters and decoding
+ * byte-swapped UTF-16LE CJK-range mojibake sequences occasionally emitted by publisher PDFs.
+ */
+export function sanitizeOutlineTitle(raw: string): string {
+  if (!raw) return '';
+
+  const isSwappedAsciiUnit = (code: number): boolean => {
+    if ((code & 0xff) !== 0) return false;
+    const hi = code >> 8;
+    return hi >= 0x20 && hi <= 0x7e;
+  };
+
+  let swappedCount = 0;
+  let realCjkCount = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (isSwappedAsciiUnit(code)) {
+      swappedCount += 1;
+    } else if (code >= 0x3000 && code <= 0x9fff) {
+      realCjkCount += 1;
+    }
+  }
+
+  let decoded = raw;
+  const shouldDecodeAllSwapped =
+    realCjkCount === 0 && (swappedCount >= 2 || (swappedCount >= 1 && raw.includes('\u0000')));
+
+  if (shouldDecodeAllSwapped) {
+    let buf = '';
+    for (let i = 0; i < raw.length; i++) {
+      const code = raw.charCodeAt(i);
+      buf += isSwappedAsciiUnit(code) ? String.fromCharCode(code >> 8) : raw[i];
+    }
+    decoded = buf;
+  }
+
+  return decoded
+    .replace(/\u0000/g, '')
+    .replace(/[\u0001-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeBoilerplateHeading(sanitized: string): string {
+  return sanitized
+    .replace(/^(?:appendix\s+[a-z0-9]+|chapter\s+\d+|section\s+[ivxlcdm\d]+|\d{1,4})\s*[:.–-]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const FRONT_MATTER_TITLE_PATTERNS: RegExp[] = [
   /^cover$/i,
@@ -90,10 +129,7 @@ function isAlphaLetterDividerTitle(cleanTitle: string): boolean {
  * Strips leading numeric labels ("004 - Preface") and appendix prefixes ("Appendix M: Abbreviations")
  * before matching universal patterns.
  */
-export function classifyBoilerplateTitle(
-  rawTitle: string,
-  archetype?: BookArchetype
-): QuarantineReason | null {
+export function classifyBoilerplateTitle(rawTitle: string): QuarantineReason | null {
   const sanitized = sanitizeOutlineTitle(rawTitle);
   if (!sanitized) return 'front_matter_title';
   const title = normalizeBoilerplateHeading(sanitized);
@@ -128,16 +164,6 @@ export function classifyBoilerplateTitle(
   }
   for (const rx of DIVIDER_TITLE_PATTERNS) {
     if (rx.test(sanitized) || rx.test(title)) return 'divider_or_wrapper';
-  }
-
-  // Drug monographs & crisis manuals often include quick-reference index/abbreviations pages
-  if (
-    (archetype === 'drug_monograph' || archetype === 'crisis_manual') &&
-    /^(quick\s+reference\s+index|list\s+of\s+drugs|drug\s+classes\s+index|how\s+to\s+use|using\s+this\s+manual)$/i.test(
-      title
-    )
-  ) {
-    return 'divider_or_wrapper';
   }
 
   return null;
@@ -298,36 +324,22 @@ function normalizePage(page: number, totalPages: number): number {
   return Math.max(1, Math.min(totalPages, Math.round(page)));
 }
 
-export interface OutlineBuildOptions {
-  archetype?: BookArchetype;
-  medianWordsPerPage?: number;
-}
-
 /**
  * Resolves a hierarchical PDF Outline tree into balanced, coherent study topics.
- * - Drops boilerplate subtrees (Preface, TOC, per-chapter References, Index, A-Z dividers).
- * - Adapts chunk-splitting ceiling to the textbook's structural archetype and words-per-page density.
- * - Preserves atomic entries (single drug monographs, surgical procedures, crisis cards, error essays)
- *   rather than fragmenting their internal sub-templates.
+ * Drops boilerplate subtrees (Preface, TOC, per-chapter References, Index, A-Z dividers).
  */
 export function buildTopicsFromOutline(
   bookId: string,
   outlineNodes: RawOutlineNode[],
   totalPages: number,
-  pageSamples: Map<number, PageTextSample> = new Map(),
-  options?: OutlineBuildOptions
+  pageSamples: Map<number, PageTextSample> = new Map()
 ): {
   topics: TopicSection[];
   coreStartPage: number;
   coreEndPage: number;
   detectionMethod: DetectionMethod;
 } {
-  const archetype = options?.archetype;
-  const maxCoherentPages = archetype
-    ? computeEffectiveMaxCoherentPages(archetype, options?.medianWordsPerPage)
-    : MAX_COHERENT_CHAPTER_PAGES;
-  const preserveAtomic = archetype ? getArchetypePolicy(archetype).preserveAtomicUnits : false;
-
+  const maxCoherentPages = MAX_COHERENT_CHAPTER_PAGES;
   const entries: FlattenedOutlineEntry[] = [];
 
   function walk(
@@ -347,10 +359,6 @@ export function buildTopicsFromOutline(
       )
       .sort((a, b) => a.pageNumber - b.pageNumber);
 
-    // For case_qa outlines where Case headers ("1 Asthma and COPD") and questions ("A.1. What is...")
-    // sit as flat siblings at the same depth, carry the latest case header forward into each question.
-    let activeCaseSiblingHeader: string | undefined;
-
     for (let i = 0; i < valid.length; i++) {
       const node = valid[i];
       const nextSibling = valid[i + 1];
@@ -368,8 +376,6 @@ export function buildTopicsFromOutline(
       const cleanTitle = sanitizeOutlineTitle(node.title);
       const isAlphaLetterWrapper = isAlphaLetterDividerTitle(cleanTitle);
 
-      // ALWAYS descend A–Z single-letter / range / "A–Z: X" wrapper nodes into their children
-      // regardless of pageCount <= maxCoherentPages so individual drug monographs are never trapped.
       if (isAlphaLetterWrapper && node.children.length > 0 && !inheritedQuarantine) {
         walk(
           node.children,
@@ -382,8 +388,7 @@ export function buildTopicsFromOutline(
         continue;
       }
 
-      const titleReason =
-        inheritedQuarantine ?? classifyBoilerplateTitle(cleanTitle, archetype) ?? undefined;
+      const titleReason = inheritedQuarantine ?? classifyBoilerplateTitle(cleanTitle) ?? undefined;
       const isPartWrapper =
         (depth === 0 || isAlphaLetterWrapper) &&
         node.children.length > 0 &&
@@ -391,38 +396,13 @@ export function buildTopicsFromOutline(
           /^(part|section|unit|volume)\b/i.test(cleanTitle) ||
           span > maxCoherentPages);
 
-      // Track sibling case headers in case_qa books
-      let effectiveChapter = inheritedChapter;
-      let effectiveBreadcrumb = ancestorTrail;
-      if (archetype === 'case_qa' && !titleReason) {
-        if (isCaseQaQuestionTitle(cleanTitle)) {
-          if (activeCaseSiblingHeader) {
-            effectiveChapter = activeCaseSiblingHeader;
-            const alreadyInTrail = ancestorTrail.some(
-              (b) => b.toLowerCase() === activeCaseSiblingHeader!.toLowerCase()
-            );
-            effectiveBreadcrumb = alreadyInTrail
-              ? ancestorTrail
-              : [...ancestorTrail, activeCaseSiblingHeader];
-          }
-        } else if (
-          !isAlphaLetterWrapper &&
-          !/^(part|section|unit|volume)\b/i.test(cleanTitle)
-        ) {
-          activeCaseSiblingHeader = cleanTitle;
-        }
-      }
-
-      // If preserving atomic entries (drug monograph, procedure, crisis, error), only descend when
-      // this node is a high-level Part/Section wrapper or drastically exceeds the atomic span cap
-      const atomicDescendThreshold = preserveAtomic
-        ? Math.max(maxCoherentPages * 2, 16)
-        : maxCoherentPages;
+      const effectiveChapter = inheritedChapter;
+      const effectiveBreadcrumb = ancestorTrail;
 
       const shouldDescend =
         !titleReason &&
         node.children.length > 0 &&
-        (isPartWrapper || span > atomicDescendThreshold);
+        (isPartWrapper || span > maxCoherentPages);
 
       if (shouldDescend) {
         walk(
@@ -685,135 +665,6 @@ export interface DiscoveryPick {
   reasonLabel: string;
 }
 
-/**
- * Re-applies archetype-aware boilerplate quarantine and word-budget chunking to an
- * already-imported textbook without re-importing the PDF or losing study progress,
- * confidence ratings, or bookmarks.
- * Clears stale cached passages so Today's Read immediately re-extracts with the new archetype.
- */
-export function rechunkBookTopicsForArchetype(
-  book: TextbookMeta,
-  archetype: BookArchetype,
-  options?: {
-    medianWordsPerPage?: number;
-  }
-): {
-  updatedBook: TextbookMeta;
-  activeCount: number;
-  quarantinedCount: number;
-  splitCount: number;
-} {
-  const policy = getArchetypePolicy(archetype);
-  const wpp = options?.medianWordsPerPage ?? book.structuralProfile?.medianWordsPerPage;
-  const maxChunkPages = computeEffectiveMaxCoherentPages(archetype, wpp);
-
-  const nextTopics: TopicSection[] = [];
-  let splitCount = 0;
-
-  for (const topic of book.topics) {
-    // Preserve explicit user exclusions
-    if (topic.quarantineReason === 'user_excluded') {
-      nextTopics.push({ ...topic, passages: undefined });
-      continue;
-    }
-
-    const titleReason = classifyBoilerplateTitle(topic.title, archetype);
-    const outsideCore =
-      topic.startPage < book.coreStartPage || topic.startPage > book.coreEndPage;
-    const effectiveReason: QuarantineReason | undefined =
-      titleReason ??
-      (outsideCore
-        ? topic.quarantineReason ??
-          (topic.startPage < book.coreStartPage ? 'front_matter_title' : 'back_matter_index')
-        : undefined);
-
-    if (effectiveReason) {
-      nextTopics.push({
-        ...topic,
-        excluded: true,
-        quarantineReason: effectiveReason,
-        passages: undefined,
-      });
-      continue;
-    }
-
-    // Strip any prior "(Part N)" suffix before deciding whether to split
-    const baseTitle = topic.title.replace(/\s*\(Part\s+\d+\)\s*$/i, '').trim();
-    const shouldSplitOversized =
-      !policy.preserveAtomicUnits && topic.pageCount > Math.round(maxChunkPages * 1.45);
-
-    if (shouldSplitOversized) {
-      const partCount = Math.max(2, Math.ceil(topic.pageCount / maxChunkPages));
-      const pagesPerPart = Math.ceil(topic.pageCount / partCount);
-      for (let part = 0; part < partCount; part++) {
-        const pStart = topic.startPage + part * pagesPerPart;
-        if (pStart > topic.endPage) break;
-        const pEnd = Math.min(topic.endPage, pStart + pagesPerPart - 1);
-        nextTopics.push({
-          ...topic,
-          id: part === 0 ? topic.id : `${topic.id}_pt${part + 1}`,
-          title: `${baseTitle} (Part ${part + 1})`,
-          startPage: pStart,
-          endPage: pEnd,
-          pageCount: Math.max(1, pEnd - pStart + 1),
-          excluded: false,
-          quarantineReason: undefined,
-          // Preserve completion/confidence on Part 1; subsequent splits start unread unless already read
-          status: part === 0 ? topic.status : 'unread',
-          readCount: part === 0 ? topic.readCount : 0,
-          passages: undefined,
-          subSections: undefined,
-        });
-      }
-      splitCount += 1;
-    } else {
-      nextTopics.push({
-        ...topic,
-        excluded: false,
-        quarantineReason: undefined,
-        passages: undefined,
-      });
-    }
-  }
-
-  const active = nextTopics.filter((t) => !t.excluded);
-  const coreStartPage = active.length > 0 ? Math.min(...active.map((t) => t.startPage)) : book.coreStartPage;
-  const coreEndPage = active.length > 0 ? Math.max(...active.map((t) => t.endPage)) : book.coreEndPage;
-  const sortedActiveSpans = active.map((t) => t.pageCount).sort((a, b) => a - b);
-  const medianTopicPages =
-    sortedActiveSpans.length > 0
-      ? sortedActiveSpans[Math.floor(sortedActiveSpans.length / 2)]
-      : undefined;
-
-  const updatedBook: TextbookMeta = {
-    ...book,
-    coreStartPage,
-    coreEndPage,
-    topics: nextTopics,
-    structuralProfile: book.structuralProfile
-      ? {
-          ...book.structuralProfile,
-          archetype,
-          ...(medianTopicPages !== undefined ? { medianTopicPages } : {}),
-        }
-      : {
-          archetype,
-          source: 'manual',
-          confidence: 'high',
-          signals: ['Topics optimized for selected format'],
-          ...(wpp ? { medianWordsPerPage: wpp } : {}),
-          ...(medianTopicPages !== undefined ? { medianTopicPages } : {}),
-          detectedAt: Date.now(),
-        },
-  };
-
-  return {
-    updatedBook,
-    activeCount: active.length,
-    quarantinedCount: nextTopics.length - active.length,
-    splitCount,
-  };
-}
 
 function mergeDetectedSections(
   book: TextbookMeta,
@@ -972,34 +823,35 @@ export function pickTodaysRead(
 
   if (allActive.length === 0) return null;
 
-  // Prefer candidates matching per-book relative length filter & not recently skipped
+  const matchesLength = (topic: TopicSection, pref: LengthPreference): boolean => {
+    if (pref === 'any') return true;
+    if (pref === 'short') return topic.pageCount <= 4;
+    if (pref === 'standard') return topic.pageCount >= 4 && topic.pageCount <= 12;
+    return topic.pageCount >= 10;
+  };
+
   let pool = allActive.filter(
-    ({ book, topic }) =>
-      !excludeIds.has(topic.id) &&
-      matchesBookRelativeLength(topic, book, options.lengthPreference)
+    ({ topic }) => !excludeIds.has(topic.id) && matchesLength(topic, options.lengthPreference)
   );
 
-  // Relax length preference if filter yields nothing
   if (pool.length === 0) {
     pool = allActive.filter(({ topic }) => !excludeIds.has(topic.id));
   }
-  // Relax exclusion if user cycled through every topic
   if (pool.length === 0) {
     pool = allActive;
   }
 
   const scoreTopicInBook = (book: TextbookMeta, topic: TopicSection): ScoredCandidate => {
     let weight = 1.0;
-    let reasonLabel = topic.aimedPickReason || topic.aiPickReason || 'Unread clinical section';
+    let reasonLabel = 'Unread clinical topic';
 
     const daysSinceBookOpened = book.lastOpenedAt
       ? (nowMs - book.lastOpenedAt) / (1000 * 60 * 60 * 24)
       : 30;
 
-    // Topic status & FSRS-inspired resurfacing
     if (topic.status === 'unread') {
       weight *= 1.8;
-      if (!options.activeBookId && daysSinceBookOpened >= 14 && !topic.aimedPickReason && !topic.aiPickReason) {
+      if (!options.activeBookId && daysSinceBookOpened >= 14) {
         reasonLabel = 'Unexplored textbook pick';
       }
     } else if (topic.nextDueAt && topic.nextDueAt <= nowMs) {
@@ -1018,20 +870,7 @@ export function pickTodaysRead(
       reasonLabel = 'Reinforcement read';
     }
 
-    // Gentle on-device clinical density / cached priority boost (100% offline)
-    const priorityScore = topic.clinicalDensityScore ?? topic.aiPriorityScore;
-    if (typeof priorityScore === 'number' && priorityScore > 50) {
-      weight *= 1 + ((priorityScore - 50) / 50) * 0.65;
-    }
-
-    // Archetype-aware sweet-spot boost (compact monographs/crises peak at 1-4p; textbooks at 2-10p)
-    const archetype = resolveBookArchetype(book);
-    const isCompactArchetype =
-      archetype === 'crisis_manual' ||
-      archetype === 'drug_monograph' ||
-      archetype === 'pocket_handbook' ||
-      archetype === 'error_pearls';
-    if (isCompactArchetype ? topic.pageCount >= 1 && topic.pageCount <= 5 : topic.pageCount >= 2 && topic.pageCount <= 12) {
+    if (topic.pageCount >= 2 && topic.pageCount <= 12) {
       weight *= 1.25;
     }
 
@@ -1594,3 +1433,210 @@ export function resolveReviewQueueState(
     isEarlyReview: Boolean(earlyCard),
   };
 }
+
+export type ExploreTopicStatusFilter = 'all' | 'unread' | 'in_progress' | 'completed';
+
+export interface ExploreTopicFeedItem {
+  book: TextbookMeta;
+  topic: TopicSection;
+  visitedInTopic: number;
+  progressPct: number;
+  derivedStatus: 'unread' | 'in_progress' | 'completed';
+  resumePage: number;
+}
+
+function countVisitedInRange(sortedVisited: number[], startPage: number, endPage: number): {
+  count: number;
+  lastVisitedInRange: number | null;
+} {
+  if (sortedVisited.length === 0) return { count: 0, lastVisitedInRange: null };
+  // Lower bound for startPage
+  let lo = 0;
+  let hi = sortedVisited.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sortedVisited[mid] < startPage) lo = mid + 1;
+    else hi = mid;
+  }
+  const firstIdx = lo;
+  if (firstIdx >= sortedVisited.length || sortedVisited[firstIdx] > endPage) {
+    return { count: 0, lastVisitedInRange: null };
+  }
+  // Upper bound for endPage
+  lo = firstIdx;
+  hi = sortedVisited.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sortedVisited[mid] <= endPage) lo = mid + 1;
+    else hi = mid;
+  }
+  const lastIdx = lo - 1;
+  return {
+    count: Math.max(0, lastIdx - firstIdx + 1),
+    lastVisitedInRange: sortedVisited[lastIdx] ?? null,
+  };
+}
+
+function seededShuffle<T>(items: T[], seed: number): T[] {
+  const out = items.slice();
+  let s = (seed ^ 0x9e3779b9) >>> 0;
+  for (let i = out.length - 1; i > 0; i--) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+/**
+ * Builds the browseable cross-textbook topic feed for the Explore home screen.
+ * Interleaves topics across textbooks round-robin so large 2,000+ topic books never
+ * drown out concise handbooks, and uses O(log V) binary search over sorted visitedPages.
+ */
+export function buildExploreTopicFeed(
+  books: TextbookMeta[],
+  options?: {
+    bookId?: string | null;
+    status?: ExploreTopicStatusFilter;
+    query?: string;
+    shuffleSeed?: number;
+  }
+): {
+  items: ExploreTopicFeedItem[];
+  totalActiveTopics: number;
+  countsByStatus: { all: number; unread: number; in_progress: number; completed: number };
+} {
+  const filterBookId = options?.bookId || null;
+  const statusFilter: ExploreTopicStatusFilter = options?.status ?? 'all';
+  const rawQuery = (options?.query ?? '').trim().toLowerCase();
+  const queryTokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
+  const shuffleSeed = options?.shuffleSeed ?? 0;
+
+  const targetBooks = filterBookId
+    ? books.filter((b) => b.id === filterBookId)
+    : books.slice().sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
+
+  const countsByStatus = { all: 0, unread: 0, in_progress: 0, completed: 0 };
+  const bucketsByBook: ExploreTopicFeedItem[][] = [];
+  let totalActiveTopics = 0;
+
+  for (const book of targetBooks) {
+    const sortedVisited =
+      book.visitedPages && book.visitedPages.length > 0
+        ? book.visitedPages.slice().sort((a, b) => a - b)
+        : [];
+    const bookBucket: ExploreTopicFeedItem[] = [];
+    const bookTitleLower = book.title.toLowerCase();
+
+    for (const topic of book.topics) {
+      if (topic.excluded) continue;
+      totalActiveTopics += 1;
+
+      if (queryTokens.length > 0) {
+        const haystack = [
+          topic.title,
+          topic.chapterTitle ?? '',
+          topic.contextBreadcrumb?.join(' ') ?? '',
+          bookTitleLower,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!queryTokens.every((tok) => haystack.includes(tok))) {
+          continue;
+        }
+      }
+
+      const span = Math.max(1, topic.pageCount || topic.endPage - topic.startPage + 1);
+      const { count: visitedInTopic, lastVisitedInRange } = countVisitedInRange(
+        sortedVisited,
+        topic.startPage,
+        topic.endPage
+      );
+      const progressPct =
+        topic.status === 'completed'
+          ? 100
+          : Math.min(100, Math.round((visitedInTopic / span) * 100));
+
+      const derivedStatus: 'unread' | 'in_progress' | 'completed' =
+        topic.status === 'completed' || progressPct >= 90
+          ? 'completed'
+          : visitedInTopic > 0
+            ? 'in_progress'
+            : 'unread';
+
+      countsByStatus.all += 1;
+      countsByStatus[derivedStatus] += 1;
+
+      if (statusFilter !== 'all' && derivedStatus !== statusFilter) {
+        continue;
+      }
+
+      const resumePage =
+        lastVisitedInRange !== null &&
+        lastVisitedInRange >= topic.startPage &&
+        lastVisitedInRange <= topic.endPage
+          ? lastVisitedInRange
+          : topic.startPage;
+
+      bookBucket.push({
+        book,
+        topic,
+        visitedInTopic,
+        progressPct,
+        derivedStatus,
+        resumePage,
+      });
+    }
+
+    if (bookBucket.length > 0) {
+      bucketsByBook.push(bookBucket);
+    }
+  }
+
+  let items: ExploreTopicFeedItem[] = [];
+
+  if (shuffleSeed > 0) {
+    const shuffledBuckets = bucketsByBook.map((bucket, idx) =>
+      seededShuffle(bucket, shuffleSeed + (idx + 1) * 7919)
+    );
+    const maxLen = shuffledBuckets.reduce((m, b) => Math.max(m, b.length), 0);
+    for (let i = 0; i < maxLen; i++) {
+      for (const bucket of shuffledBuckets) {
+        if (i < bucket.length) items.push(bucket[i]);
+      }
+    }
+  } else {
+    // Surface in-progress topics first (most recently read books first), then round-robin across books
+    const inProgressFirst: ExploreTopicFeedItem[] = [];
+    const remainingBuckets: ExploreTopicFeedItem[][] = [];
+
+    for (const bucket of bucketsByBook) {
+      const rest: ExploreTopicFeedItem[] = [];
+      for (const item of bucket) {
+        if (item.derivedStatus === 'in_progress') {
+          inProgressFirst.push(item);
+        } else {
+          rest.push(item);
+        }
+      }
+      if (rest.length > 0) remainingBuckets.push(rest);
+    }
+
+    items = inProgressFirst;
+    const maxLen = remainingBuckets.reduce((m, b) => Math.max(m, b.length), 0);
+    for (let i = 0; i < maxLen; i++) {
+      for (const bucket of remainingBuckets) {
+        if (i < bucket.length) items.push(bucket[i]);
+      }
+    }
+  }
+
+  return {
+    items,
+    totalActiveTopics,
+    countsByStatus,
+  };
+}
+

@@ -1,25 +1,13 @@
 /**
- * Vade v4.0 — Zero-AI Smart Cloze & Structured Q&A Flashcard Generator + Duplicate Detector.
+ * Lightweight Cloze Deletion & Q&A Flashcard Helper + Near-Duplicate Detector.
  *
- * Deterministically parses any clinical highlight, note, or textbook fact into tappable
- * high-yield clinical entities (doses, thresholds, drugs, receptors, rescue actions),
- * generates Anki/Vade-compatible `{{c1::...}}` cloze cards or structured Q&A cards,
- * and warns about near-duplicate flashcards already in your FSRS deck.
+ * Parses `{{c1::...}}` cloze syntax for FSRS spaced-repetition review, highlights
+ * doses, thresholds, and key clinical phrases for 1-tap cloze creation, and checks
+ * for near-duplicate flashcards already in the deck.
  */
 
-import type { BookArchetype, StudyCard } from '../types/vade';
-import {
-  CLINICAL_CONCEPT_ONTOLOGY,
-  tokenizeForInvertedIndex,
-} from './clinicalOntology';
-import { getArchetypePolicy } from './bookArchetypeEngine';
-
-export function getDefaultCardModeForArchetype(
-  archetype?: BookArchetype
-): 'cloze' | 'qa' {
-  if (!archetype) return 'cloze';
-  return getArchetypePolicy(archetype).defaultCardMode;
-}
+import type { StudyCard } from '../types/vade';
+import { tokenizeForSearchIndex } from './textTokenizer';
 
 export type ClozeEntityCategory =
   | 'dose'
@@ -62,24 +50,9 @@ const MECHANISM_SPAN_RX =
 const CRISIS_ACTION_SPAN_RX =
   /\b(?:Intralipid 20%|20% lipid emulsion|lipid emulsion|cricothyrotomy|Larson maneuver|Larson manoeuvre|first-line|drug of choice|absolutely contraindicated|contraindicated|black[- ]box warning|calcium gluconate|calcium chloride|tranexamic acid|dural puncture|blood patch|100%\s*O2|call for help|rapid sequence induction|awake fiberoptic|arterial line|central venous access|chest compressions|defibrillation)\b/gi;
 
-// Pre-build a single case-insensitive regex for ontology drugs & high-yield clinical nouns
-const ONTOLOGY_DRUG_ALIASES = Array.from(
-  new Set(
-    CLINICAL_CONCEPT_ONTOLOGY.flatMap((c) => c.aliases)
-      .filter((a) => a.length >= 4 && !/^\d/.test(a))
-      .sort((a, b) => b.length - a.length)
-  )
-);
+const ANESTHESIA_DRUG_SPAN_RX =
+  /\b(?:propofol|etomidate|ketamine|midazolam|dexmedetomidine|thiopental|sevoflurane|desflurane|isoflurane|nitrous oxide|halothane|rocuronium|vecuronium|cisatracurium|atracurium|succinylcholine|suxamethonium|sugammadex|neostigmine|glycopyrrolate|atropine|fentanyl|remifentanil|sufentanil|hydromorphone|morphine|methadone|naloxone|flumazenil|bupivacaine|ropivacaine|lidocaine|lignocaine|mepivacaine|chloroprocaine|tetracaine|epinephrine|adrenaline|norepinephrine|noradrenaline|phenylephrine|ephedrine|vasopressin|dobutamine|milrinone|esmolol|labetalol|nicardipine|clevidipine|nitroglycerin|sodium nitroprusside|dantrolene|ondansetron|dexamethasone|scopolamine|droperidol|heparin|protamine|warfarin|enoxaparin|apixaban|rivaroxaban|dabigatran|clopidogrel|aspirin|cefazolin|vancomycin|amiodarone|adenosine|magnesium sulfate|malignant hyperthermia|laryngospasm|bronchospasm|anaphylaxis|preeclampsia|eclampsia)\b/gi;
 
-const ONTOLOGY_ENTITY_RX = new RegExp(
-  `\\b(?:${ONTOLOGY_DRUG_ALIASES.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`,
-  'gi'
-);
-
-/**
- * Deterministically finds non-overlapping clinical entity spans inside a sentence or passage,
- * ordered by clinical recall priority (doses & thresholds first, then crisis actions, mechanisms, drugs).
- */
 export function extractClozeCandidates(rawText: string): ClozeCandidate[] {
   const text = rawText.replace(/\s+/g, ' ').trim();
   if (text.length < 8) return [];
@@ -121,9 +94,8 @@ export function extractClozeCandidates(rawText: string): ClozeCandidate[] {
   collect(DOSE_SPAN_RX, 'dose', 'Dose', 100);
   collect(CRISIS_ACTION_SPAN_RX, 'crisis_action', 'Protocol', 88);
   collect(MECHANISM_SPAN_RX, 'mechanism', 'Mechanism', 82);
-  collect(ONTOLOGY_ENTITY_RX, 'drug', 'Clinical Term', 74);
+  collect(ANESTHESIA_DRUG_SPAN_RX, 'drug', 'Clinical Term', 74);
 
-  // Resolve overlaps: higher priority wins, then longer span
   rawSpans.sort(
     (a, b) => b.priority - a.priority || (b.end - b.start) - (a.end - a.start) || a.start - b.start
   );
@@ -136,7 +108,6 @@ export function extractClozeCandidates(rawText: string): ClozeCandidate[] {
     }
   }
 
-  // Return sorted in left-to-right reading order with stable IDs
   chosen.sort((a, b) => a.start - b.start);
   return chosen.map((span, idx) => ({
     id: `cloze_${idx}_${span.start}`,
@@ -144,9 +115,6 @@ export function extractClozeCandidates(rawText: string): ClozeCandidate[] {
   }));
 }
 
-/**
- * Picks smart default candidate IDs to pre-select (top 1–2 highest-priority entities).
- */
 export function selectDefaultClozeIds(candidates: ClozeCandidate[], maxDefault = 2): string[] {
   if (candidates.length === 0) return [];
   return [...candidates]
@@ -170,16 +138,11 @@ function cleanClozeContextLabel(raw?: string): string {
   return cleaned.length > 48 ? `${cleaned.slice(0, 45).trimEnd()}…` : cleaned;
 }
 
-/**
- * Determines whether a short bullet/monograph fragment needs a `[Topic Title] — ` prefix
- * so the flashcard remains self-contained during FSRS review weeks later.
- */
 export function resolveClozeContextPrefix(
   rawText: string,
   options?: {
     topicTitle?: string;
     contextBreadcrumb?: string[];
-    archetype?: BookArchetype;
   }
 ): string {
   const topicLabel =
@@ -191,7 +154,6 @@ export function resolveClozeContextPrefix(
   const textLower = text.toLowerCase();
   const labelLower = topicLabel.toLowerCase();
 
-  // Already contains the topic label (or its main 5+ char keyword)
   if (textLower.includes(labelLower)) return '';
   const keyWords = labelLower
     .split(/[^a-z0-9]+/)
@@ -200,26 +162,11 @@ export function resolveClozeContextPrefix(
     return '';
   }
 
-  const isCompactArchetype =
-    options?.archetype === 'pocket_handbook' ||
-    options?.archetype === 'drug_monograph' ||
-    options?.archetype === 'crisis_manual' ||
-    options?.archetype === 'procedure_manual';
-
-  const looksLikeBulletOrFragment =
-    LEADING_BULLET_OR_FIELD_RX.test(text) ||
-    text.length < 130 ||
-    isCompactArchetype;
-
+  const looksLikeBulletOrFragment = LEADING_BULLET_OR_FIELD_RX.test(text) || text.length < 130;
   if (!looksLikeBulletOrFragment) return '';
   return `[${topicLabel}] — `;
 }
 
-/**
- * Builds a clean Cloze Deletion flashcard (`front` contains `{{c1::...}}`, `back` has full text + clinical answer list).
- * Automatically prepends `[Topic Title] — ` to short or subject-less handbook/monograph bullet clozes so
- * cards are never orphaned during spaced-repetition review.
- */
 export function buildClozeCard(
   rawText: string,
   candidates: ClozeCandidate[],
@@ -228,7 +175,6 @@ export function buildClozeCard(
   contextOptions?: {
     topicTitle?: string;
     contextBreadcrumb?: string[];
-    archetype?: BookArchetype;
   }
 ): { front: string; back: string } {
   const text = rawText.replace(/\s+/g, ' ').trim();
@@ -266,16 +212,11 @@ export function buildClozeCard(
   return { front, back };
 }
 
-/**
- * Deterministically builds a concise Clinical Q&A flashcard tailored to both
- * the detected clinical entity and the textbook's structural archetype.
- */
 export function buildStructuredQaCard(
   rawText: string,
   candidates: ClozeCandidate[],
   selectedIds: Set<string>,
-  topicTitle?: string,
-  archetype?: BookArchetype
+  topicTitle?: string
 ): { front: string; back: string } {
   const text = rawText.replace(/\s+/g, ' ').trim();
   const active = candidates
@@ -288,52 +229,7 @@ export function buildStructuredQaCard(
     'this clinical scenario';
   const primary = active[0];
 
-  // For Case & Problem Q&A books, lift an actual question verbatim if present in the excerpt
-  if (archetype === 'case_qa') {
-    const qMatch = text.match(/[^.!?]{14,175}\?/);
-    if (qMatch) {
-      const cleanQuestion = qMatch[0].replace(/^(?:[A-Z]\.|[0-9]{1,2}[.)])\s*/, '').trim();
-      const remainder = text.replace(qMatch[0], '').trim();
-      return {
-        front: cleanQuestion,
-        back: remainder || text,
-      };
-    }
-  }
-
   if (!primary) {
-    if (archetype === 'error_pearls') {
-      return {
-        front: topicTitle
-          ? `What is the clinical pitfall in "${topicTitle}" and how do you avoid it?`
-          : 'What is the key clinical pitfall described here and how do you prevent it?',
-        back: text,
-      };
-    }
-    if (archetype === 'crisis_manual') {
-      return {
-        front: topicTitle
-          ? `Crisis drill (${topicTitle}): what is the immediate first-line rescue action?`
-          : 'What is the immediate first-line rescue action in this crisis?',
-        back: text,
-      };
-    }
-    if (archetype === 'procedure_manual') {
-      return {
-        front: topicTitle
-          ? `Perioperative plan for ${topicTitle}: key preop, intraop, or postop rule?`
-          : 'What is the key perioperative management rule for this procedure?',
-        back: text,
-      };
-    }
-    if (archetype === 'drug_monograph') {
-      return {
-        front: topicTitle
-          ? `Drug profile (${topicTitle}): key pharmacology, dosing, or toxicity rule?`
-          : 'What is the key pharmacology or dosing rule for this agent?',
-        back: text,
-      };
-    }
     return {
       front: topicTitle ? `Key clinical takeaway for ${topicTitle}?` : 'What is the key clinical takeaway?',
       back: text,
@@ -341,42 +237,22 @@ export function buildStructuredQaCard(
   }
 
   let prompt = '';
-  if (archetype === 'error_pearls') {
-    prompt = `To avoid a common error with ${subjectDrug} (${topicTitle ?? 'clinical practice'}), what critical rule or value applies?`;
-  } else if (archetype === 'crisis_manual') {
-    prompt = `During ${topicTitle ?? subjectDrug}, what is the immediate rescue ${primary.category === 'dose' ? 'dose' : 'intervention'}?`;
-  } else if (archetype === 'procedure_manual' && primary.category !== 'dose') {
-    prompt = `For ${topicTitle ?? subjectDrug}, what key perioperative ${primary.category === 'threshold' ? 'target' : 'consideration'} governs management?`;
-  } else if (archetype === 'drug_monograph') {
-    switch (primary.category) {
-      case 'dose':
-        prompt = `Drug monograph (${subjectDrug}): what is the standard route and dose?`;
-        break;
-      case 'mechanism':
-        prompt = `Drug monograph (${subjectDrug}): what is its mode of action or pharmacokinetic mechanism?`;
-        break;
-      default:
-        prompt = `Drug monograph (${subjectDrug}): what key clinical effect, target, or toxicity must you recall?`;
-        break;
-    }
-  } else {
-    switch (primary.category) {
-      case 'dose':
-        prompt = `What is the recommended dose/regimen for ${subjectDrug} in this clinical context?`;
-        break;
-      case 'threshold':
-        prompt = `What is the clinical threshold/target associated with ${subjectDrug}?`;
-        break;
-      case 'mechanism':
-        prompt = `What is the mechanism or molecular target involved with ${subjectDrug}?`;
-        break;
-      case 'crisis_action':
-        prompt = `What is the critical rescue intervention or rule for ${subjectDrug}?`;
-        break;
-      default:
-        prompt = `Which clinical agent or concept is described: "${text.replace(primary.text, '[ ___ ]')}"?`;
-        break;
-    }
+  switch (primary.category) {
+    case 'dose':
+      prompt = `What is the recommended dose/regimen for ${subjectDrug} in this clinical context?`;
+      break;
+    case 'threshold':
+      prompt = `What is the clinical threshold/target associated with ${subjectDrug}?`;
+      break;
+    case 'mechanism':
+      prompt = `What is the mechanism or molecular target involved with ${subjectDrug}?`;
+      break;
+    case 'crisis_action':
+      prompt = `What is the critical rescue intervention or rule for ${subjectDrug}?`;
+      break;
+    default:
+      prompt = `Which clinical agent or concept is described: "${text.replace(primary.text, '[ ___ ]')}"?`;
+      break;
   }
 
   return {
@@ -385,17 +261,10 @@ export function buildStructuredQaCard(
   };
 }
 
-/**
- * Detects whether a StudyCard front contains Vade/Anki cloze syntax `{{c1::...}}`.
- */
 export function isClozeCardText(text: string): boolean {
   return /\{\{c\d+::[^}]+\}\}/i.test(text);
 }
 
-/**
- * Parses `{{c1::answer}}` syntax into structured segments for crisp 4-theme UI rendering
- * (masked as `[ … ]` before reveal, highlighted answer text upon reveal).
- */
 export function parseClozeSegments(text: string): ClozeRenderSegment[] {
   const segments: ClozeRenderSegment[] = [];
   const rx = /\{\{c(\d+)::([^}]+)\}\}/gi;
@@ -421,17 +290,10 @@ export function parseClozeSegments(text: string): ClozeRenderSegment[] {
   return segments;
 }
 
-/**
- * Strips `{{c1::...}}` wrappers so token comparison and exports see clean prose.
- */
 export function stripClozeSyntax(text: string): string {
   return text.replace(/\{\{c\d+::([^}]+)\}\}/gi, '$1');
 }
 
-/**
- * Fast deterministic near-duplicate & overlap detector against existing flashcards.
- * Uses canonical clinical token Jaccard similarity so you avoid creating redundant FSRS cards.
- */
 export function detectSimilarExistingCards(
   proposedFront: string,
   proposedBack: string,
@@ -440,7 +302,7 @@ export function detectSimilarExistingCards(
   limit = 3
 ): SimilarCardWarning[] {
   const proposedTokens = new Set(
-    tokenizeForInvertedIndex(`${stripClozeSyntax(proposedFront)} ${stripClozeSyntax(proposedBack)}`)
+    tokenizeForSearchIndex(`${stripClozeSyntax(proposedFront)} ${stripClozeSyntax(proposedBack)}`)
   );
   if (proposedTokens.size < 3 || existingCards.length === 0) return [];
 
@@ -448,7 +310,7 @@ export function detectSimilarExistingCards(
 
   for (const card of existingCards) {
     const cardTokens = new Set(
-      tokenizeForInvertedIndex(`${stripClozeSyntax(card.front)} ${stripClozeSyntax(card.back)}`)
+      tokenizeForSearchIndex(`${stripClozeSyntax(card.front)} ${stripClozeSyntax(card.back)}`)
     );
     if (cardTokens.size < 3) continue;
 

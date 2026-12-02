@@ -1,17 +1,10 @@
 import type {
   AiGroundingSource,
-  BookArchetype,
   BookBibliographicInfo,
   EmbeddedPdfMetadata,
   TextbookMeta,
 } from '../types/vade';
-import { PRESET_ROTATION_TAGS, normalizeRotationTag } from './rotationFocus';
-import { inferRotationTagsFromMetadata } from './publicMedicalApi';
 import { sanitizeExternalLinkUrl } from './pdfInternalLinks';
-import {
-  getArchetypePolicy,
-  resolveBookArchetype,
-} from './bookArchetypeEngine';
 
 export interface BookMetadataDraft {
   title: string;
@@ -24,7 +17,6 @@ export interface BookMetadataDraft {
   clinicalScope: string;
   rotationTags: string[];
   sources: AiGroundingSource[];
-  archetype?: BookArchetype;
 }
 
 export interface OnlineBookCandidate {
@@ -296,7 +288,6 @@ export function buildInitialBookDraft(
     clinicalScope: initialScope,
     rotationTags: [...(book.rotationTags ?? [])],
     sources: [...(info?.sources ?? legacyProfile?.sources ?? [])],
-    archetype: resolveBookArchetype(book),
   };
 }
 
@@ -323,7 +314,7 @@ export function applyBookDraftToMeta(
   const normalizedTags: string[] = [];
   const seenTags = new Set<string>();
   for (const tag of draft.rotationTags) {
-    const clean = normalizeRotationTag(tag);
+    const clean = tag.replace(/\s+/g, ' ').trim();
     if (clean && !seenTags.has(clean.toLowerCase())) {
       seenTags.add(clean.toLowerCase());
       normalizedTags.push(clean);
@@ -378,32 +369,11 @@ export function applyBookDraftToMeta(
       }
     : undefined;
 
-  const currentArchetype = resolveBookArchetype(book);
-  const archetypeChanged = Boolean(draft.archetype && draft.archetype !== currentArchetype);
-  const nextStructuralProfile = draft.archetype
-    ? archetypeChanged
-      ? {
-          archetype: draft.archetype,
-          source: 'manual' as const,
-          confidence: 'high' as const,
-          signals: [`Manually set to ${getArchetypePolicy(draft.archetype).label}`],
-          medianWordsPerPage: book.structuralProfile?.medianWordsPerPage,
-          medianTopicPages: book.structuralProfile?.medianTopicPages,
-          detectedAt: now,
-        }
-      : book.structuralProfile
-    : book.structuralProfile;
-
   return {
     ...book,
     title: cleanTitle,
     rotationTags: normalizedTags.length > 0 ? normalizedTags : undefined,
     bookInfo: nextBookInfo,
-    ...(nextStructuralProfile ? { structuralProfile: nextStructuralProfile } : {}),
-    // Clear cached passages if the user changed book archetype so Today's Read re-extracts with new parser rules
-    ...(archetypeChanged
-      ? { topics: book.topics.map((t) => ({ ...t, passages: undefined })) }
-      : {}),
   };
 }
 
@@ -461,10 +431,7 @@ export function parseOpenLibraryDocs(
       extractEditionFromText(fullTitle) ||
       (doc.edition_count && doc.edition_count > 1 ? `${doc.edition_count} editions` : undefined);
 
-    const suggestedRotationTags = inferRotationTagsFromMetadata(
-      `${fullTitle} ${subjects.join(' ')}`,
-      PRESET_ROTATION_TAGS
-    );
+    const suggestedRotationTags: string[] = [];
 
     const overview = [
       `${fullTitle}${authors.length > 0 ? ` by ${authors.slice(0, 2).join(' & ')}` : ''}.`,
@@ -567,10 +534,7 @@ export function parseCrossrefItems(
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    const suggestedRotationTags = inferRotationTagsFromMetadata(
-      `${fullTitle} ${subjects.join(' ')}`,
-      PRESET_ROTATION_TAGS
-    );
+    const suggestedRotationTags: string[] = [];
 
     const overview = [
       `${fullTitle}${authors.length > 0 ? ` by ${authors.slice(0, 2).join(' & ')}` : ''}.`,

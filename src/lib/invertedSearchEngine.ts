@@ -1,21 +1,16 @@
 /**
- * Vade v4.0 — Inverted Token Index, BM25F Statistical Ranker & Pluggable SearchBackendAdapter Seam.
+ * Lightweight Inverted Token Index, BM25F Statistical Ranker & Pluggable SearchBackendAdapter.
  *
- * Replaces O(N) main-thread linear string scans across 30,000+ indexed pages with
- * O(query_terms) inverted posting-list intersection + BM25F ranking (<25ms).
+ * Powers instant (<25ms) full-text search across 10,000+ textbook pages with heading boosts,
+ * reference-page downweighting, UK/US medical spelling normalization, and typo recovery—
+ * without clinical fact extraction or ontology bloat.
  */
 
 import {
-  expandClinicalQueryTokens,
-  extractClinicalFactsFromText,
-  findFuzzyTokenMatches,
-  getActiveClinicalConcepts,
-  normalizeClinicalToken,
-  tokenizeForInvertedIndex,
-  type ClinicalConceptDefinition,
-  type ClinicalFact,
-  type ConceptDiscrepancy,
-} from './clinicalOntology';
+  findFuzzyVocabMatches,
+  normalizeSearchToken,
+  tokenizeForSearchIndex,
+} from './textTokenizer';
 import type { IndexedPageTextEntry } from './searchIndexEngine';
 import type { TextbookMeta } from '../types/vade';
 
@@ -23,9 +18,6 @@ import type { TextbookMeta } from '../types/vade';
 export type CompactPosting = [number, number, number, number];
 
 export const POSTING_FLAG_REFERENCE_PAGE = 1 << 0;
-export const POSTING_FLAG_HAS_DOSE = 1 << 1;
-export const POSTING_FLAG_HAS_THRESHOLD = 1 << 2;
-export const POSTING_FLAG_HAS_RED_FLAG = 1 << 3;
 export const POSTING_FLAG_HEADING_HIT = 1 << 4;
 
 export interface InvertedPostingRecord {
@@ -39,7 +31,6 @@ export interface BookIndexMetaEntry {
   tokenizedPageCount: number;
   totalTokenLength: number;
   updatedAt: number;
-  /** Per-page token lengths so re-upserting an existing page updates totals accurately instead of double-counting */
   pageLengths?: Record<number, number>;
 }
 
@@ -50,7 +41,6 @@ export interface InvertedIndexMeta {
   totalDocs: number;
   totalTokenLength: number;
   books: Record<string, BookIndexMetaEntry>;
-  /** Vocabulary document frequency map (token -> doc count) for instant BM25 IDF, autocomplete & fuzzy typo recovery */
   vocabDf: Record<string, number>;
 }
 
@@ -61,7 +51,6 @@ export interface PageTokenizationOutput {
   termFreqs: Map<string, number>;
   headingTokens: Set<string>;
   flags: number;
-  facts: ClinicalFact[];
 }
 
 export interface Bm25SearchHit {
@@ -72,9 +61,6 @@ export interface Bm25SearchHit {
   matchedTerms: string[];
   snippet: string;
   isReferencePage: boolean;
-  hasDose: boolean;
-  hasThreshold: boolean;
-  hasRedFlag: boolean;
 }
 
 export interface Bm25SearchResponse {
@@ -83,42 +69,13 @@ export interface Bm25SearchResponse {
   totalMatchedDocs: number;
   latencyMs: number;
   fuzzyCorrections: Array<{ original: string; corrected: string }>;
-  synonymNotes: string[];
-  matchedConcepts: ClinicalConceptDefinition[];
   backend: 'worker-idb-bm25' | 'main-idb-bm25' | 'native-sqlite-fts5';
 }
 
 export interface AutocompleteSuggestion {
   label: string;
-  kind: 'concept' | 'term';
-  conceptId?: string;
-  category?: string;
+  kind: 'term';
   docCount?: number;
-}
-
-export interface ConceptDossierBookSummary {
-  bookId: string;
-  bookTitle: string;
-  factCount: number;
-  hitCount: number;
-  facts: ClinicalFact[];
-  topPages: Array<{ pageNumber: number; snippet: string; score: number }>;
-}
-
-export interface ConceptDossier {
-  query: string;
-  title: string;
-  concept?: ClinicalConceptDefinition;
-  matchedConcepts: ClinicalConceptDefinition[];
-  totalFacts: number;
-  dosingFacts: ClinicalFact[];
-  thresholdFacts: ClinicalFact[];
-  contraindicationFacts: ClinicalFact[];
-  protocolFacts: ClinicalFact[];
-  mechanismFacts: ClinicalFact[];
-  bookComparisons: ConceptDossierBookSummary[];
-  discrepancies: ConceptDiscrepancy[];
-  latencyMs: number;
 }
 
 export interface IntelligenceEngineStatus {
@@ -131,16 +88,9 @@ export interface IntelligenceEngineStatus {
   backfillTotalPages: number;
   tokenizedPages: number;
   uniqueTerms: number;
-  extractedFacts: number;
   indexedBooksCount: number;
 }
 
-/**
- * Pluggable SearchBackendAdapter seam:
- * - v4.0 default: Web Worker + IndexedDB v4 Sharded Inverted BM25 Engine.
- * - Future v4.1 Android extension: Native Android SQLite FTS5 Capacitor plugin can
- *   implement this exact interface without touching any UI or clinical NLP components.
- */
 export interface SearchBackendAdapter {
   readonly backendId: 'worker-idb-bm25' | 'main-idb-bm25' | 'native-sqlite-fts5';
   syncBackfill(books: Array<{ id: string; title: string }>): Promise<IntelligenceEngineStatus>;
@@ -160,11 +110,6 @@ export interface SearchBackendAdapter {
     limit?: number;
   }): Promise<Bm25SearchResponse>;
   autocomplete(prefix: string, limit?: number): Promise<AutocompleteSuggestion[]>;
-  getConceptDossier(params: {
-    queryOrConceptId: string;
-    books: Array<{ id: string; title: string }>;
-  }): Promise<ConceptDossier>;
-  syncDynamicConcepts(concepts: ClinicalConceptDefinition[]): Promise<void>;
   getStatus(): Promise<IntelligenceEngineStatus>;
 }
 
@@ -180,10 +125,6 @@ export function createEmptyIndexMeta(): InvertedIndexMeta {
   };
 }
 
-/**
- * Updates `meta` and `bookMeta` document counts and token lengths for a batch of pages
- * without double-counting pages that are overwritten.
- */
 export function applyPageLengthsToBookMeta(
   meta: InvertedIndexMeta,
   bookMeta: BookIndexMetaEntry,
@@ -221,15 +162,11 @@ export function applyPageLengthsToBookMeta(
 }
 
 /**
- * Converts a single indexed textbook page into token frequencies, heading boosts,
- * clinical fact flags, and structured zero-hallucination ClinicalFact records.
+ * Tokenizes a single indexed page into term frequencies, heading tokens, and reference flag.
  */
-export function tokenizePageForInvertedIndex(
-  entry: IndexedPageTextEntry,
-  bookTitle?: string
-): PageTokenizationOutput {
+export function tokenizePageForInvertedIndex(entry: IndexedPageTextEntry): PageTokenizationOutput {
   const text = entry.text ?? '';
-  const tokens = tokenizeForInvertedIndex(text);
+  const tokens = tokenizeForSearchIndex(text);
   const termFreqs = new Map<string, number>();
 
   for (let i = 0; i < tokens.length; i++) {
@@ -237,39 +174,18 @@ export function tokenizePageForInvertedIndex(
     termFreqs.set(tok, (termFreqs.get(tok) ?? 0) + 1);
   }
 
-  // Extract heading/opening line tokens (first ~220 chars often carry section headers & titles)
   const headingTokens = new Set<string>();
   const openingLines = text.split('\n').slice(0, 4);
-  let pageHeading: string | undefined;
   for (const line of openingLines) {
     const trimmed = line.trim();
     if (trimmed.length >= 3 && trimmed.length <= 95) {
-      if (!pageHeading && !/[.!?]$/.test(trimmed)) {
-        pageHeading = trimmed;
-      }
-      for (const t of tokenizeForInvertedIndex(trimmed)) {
+      for (const t of tokenizeForSearchIndex(trimmed)) {
         headingTokens.add(t);
       }
     }
   }
 
-  const facts = extractClinicalFactsFromText({
-    bookId: entry.bookId,
-    bookTitle,
-    pageNumber: entry.pageNumber,
-    text,
-    pageHeading,
-    isReferencePage: entry.isReferencePage,
-    maxFactsPerPage: 6,
-  });
-
-  let flags = 0;
-  if (entry.isReferencePage) flags |= POSTING_FLAG_REFERENCE_PAGE;
-  for (const f of facts) {
-    if (f.kind === 'dosing') flags |= POSTING_FLAG_HAS_DOSE;
-    else if (f.kind === 'threshold') flags |= POSTING_FLAG_HAS_THRESHOLD;
-    else if (f.kind === 'contraindication') flags |= POSTING_FLAG_HAS_RED_FLAG;
-  }
+  const flags = entry.isReferencePage ? POSTING_FLAG_REFERENCE_PAGE : 0;
 
   return {
     bookId: entry.bookId,
@@ -278,7 +194,6 @@ export function tokenizePageForInvertedIndex(
     termFreqs,
     headingTokens,
     flags,
-    facts,
   };
 }
 
@@ -290,16 +205,6 @@ export interface Bm25RankedDoc {
   flags: number;
 }
 
-/**
- * Pure, benchmarkable BM25F scoring over inverted posting lists.
- *
- * Parameters:
- * - k1 = 1.2 (term-frequency saturation)
- * - b = 0.75 (document length normalization — approximated with avgDocLen when per-doc lengths are compact)
- * - Primary user terms get 1.0 weight; expanded clinical synonyms get 0.72 weight; fuzzy corrections get 0.65 weight.
- * - Heading matches get a +25% BM25F field boost; clinical dose/red-flag pages get a mild clinical density boost;
- *   reference/bibliography pages are down-weighted by 75% (or excluded entirely when includeReferences=false).
- */
 export function scorePostingsBM25(params: {
   queryTokenWeights: Array<{ token: string; weight: number; isPrimary: boolean }>;
   postingsByToken: Record<string, CompactPosting[]>;
@@ -339,7 +244,6 @@ export function scorePostingsBM25(params: {
       if (params.allowedBookSlots && !params.allowedBookSlots.has(bookSlot)) continue;
       if (!includeReferences && (flags & POSTING_FLAG_REFERENCE_PAGE) !== 0) continue;
 
-      // Fast integer key: bookSlot up to 100k, pageNumber up to 1,000,000
       const docKey = bookSlot * 1_000_000 + pageNumber;
       let acc = accByDocKey.get(docKey);
       if (!acc) {
@@ -369,16 +273,10 @@ export function scorePostingsBM25(params: {
   for (const acc of accByDocKey.values()) {
     let finalScore = acc.score;
 
-    // Multi-term coverage boost when a page hits multiple distinct primary query terms
     if (primaryTokenCount > 1 && acc.primaryMatches > 1) {
       finalScore *= 1 + 0.28 * (acc.primaryMatches / primaryTokenCount);
     }
 
-    // Clinical richness nudge (doses, thresholds, red flags)
-    if ((acc.flags & POSTING_FLAG_HAS_DOSE) !== 0) finalScore *= 1.08;
-    if ((acc.flags & POSTING_FLAG_HAS_RED_FLAG) !== 0) finalScore *= 1.06;
-
-    // Reference / bibliography penalty when included
     if ((acc.flags & POSTING_FLAG_REFERENCE_PAGE) !== 0) {
       finalScore *= 0.25;
     }
@@ -399,9 +297,6 @@ export function scorePostingsBM25(params: {
   };
 }
 
-/**
- * Extracts a crisp, sentence-friendly snippet centered on the highest-density cluster of matched terms.
- */
 export function buildBm25Snippet(
   pageText: string,
   matchedTerms: string[],
@@ -437,10 +332,6 @@ export function buildBm25Snippet(
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
 }
 
-/**
- * Builds instant prefix autocomplete suggestions combining canonical clinical concepts
- * and the indexed textbook vocabulary (sorted by document frequency).
- */
 export function buildAutocompleteSuggestions(
   prefix: string,
   vocabDf: Record<string, number>,
@@ -449,81 +340,44 @@ export function buildAutocompleteSuggestions(
   const clean = prefix.trim().toLowerCase();
   if (clean.length < 2) return [];
 
-  const normPrefix = normalizeClinicalToken(clean) || clean;
-  const results: AutocompleteSuggestion[] = [];
-  const seenLabels = new Set<string>();
-
-  // 1. Curated + library-derived + user-custom clinical concepts first
-  for (const concept of getActiveClinicalConcepts()) {
-    const titleLower = concept.title.toLowerCase();
-    const aliasHit = concept.aliases.some(
-      (a) => a.startsWith(clean) || normalizeClinicalToken(a).startsWith(normPrefix)
-    );
-    if (titleLower.startsWith(clean) || titleLower.includes(` ${clean}`) || aliasHit) {
-      if (!seenLabels.has(titleLower)) {
-        seenLabels.add(titleLower);
-        results.push({
-          label: concept.title,
-          kind: 'concept',
-          conceptId: concept.id,
-          category: concept.drugClass ?? concept.category,
-        });
-      }
-    }
-    if (results.length >= Math.min(4, limit)) break;
-  }
-
-  // 2. Indexed textbook vocabulary tokens by document frequency
+  const normPrefix = normalizeSearchToken(clean) || clean;
   const termHits: Array<{ token: string; df: number }> = [];
   for (const [token, df] of Object.entries(vocabDf)) {
-    if (token.startsWith(normPrefix) && token.length >= 3 && !seenLabels.has(token)) {
+    if (token.startsWith(normPrefix) && token.length >= 3) {
       termHits.push({ token, df });
     }
   }
   termHits.sort((a, b) => b.df - a.df);
 
-  for (const hit of termHits) {
-    if (results.length >= limit) break;
-    results.push({
-      label: hit.token,
-      kind: 'term',
-      docCount: hit.df,
-    });
-  }
-
-  return results;
+  return termHits.slice(0, limit).map((hit) => ({
+    label: hit.token,
+    kind: 'term' as const,
+    docCount: hit.df,
+  }));
 }
 
-/**
- * Pure helper to prepare BM25 query token weights (primary + ontology synonyms + fuzzy typo recovery).
- */
 export function prepareBm25QueryPlan(
   query: string,
   vocabDf: Record<string, number>
 ): {
   queryTokenWeights: Array<{ token: string; weight: number; isPrimary: boolean }>;
   fuzzyCorrections: Array<{ original: string; corrected: string }>;
-  synonymNotes: string[];
-  matchedConcepts: ClinicalConceptDefinition[];
 } {
-  const { primaryTokens, expandedTokens, matchedConcepts, synonymNotes } =
-    expandClinicalQueryTokens(query);
-
+  const primaryTokens = Array.from(new Set(tokenizeForSearchIndex(query)));
   const weightsMap = new Map<string, { weight: number; isPrimary: boolean }>();
   const fuzzyCorrections: Array<{ original: string; corrected: string }> = [];
 
   for (const tok of primaryTokens) {
     weightsMap.set(tok, { weight: 1.0, isPrimary: true });
 
-    // If a primary token isn't found in the indexed vocabulary, try typo-tolerant fuzzy matching
     if (!vocabDf[tok] && tok.length >= 4) {
-      const fuzzy = findFuzzyTokenMatches(tok, vocabDf, 2);
+      const fuzzy = findFuzzyVocabMatches(tok, vocabDf, 2);
       if (fuzzy.length > 0) {
-        fuzzyCorrections.push({ original: tok, corrected: fuzzy[0].token });
+        fuzzyCorrections.push({ original: tok, corrected: fuzzy[0] });
         for (let i = 0; i < fuzzy.length; i++) {
           const cand = fuzzy[i];
-          if (!weightsMap.has(cand.token)) {
-            weightsMap.set(cand.token, {
+          if (!weightsMap.has(cand)) {
+            weightsMap.set(cand, {
               weight: i === 0 ? 0.78 : 0.55,
               isPrimary: true,
             });
@@ -533,37 +387,24 @@ export function prepareBm25QueryPlan(
     }
   }
 
-  for (const tok of expandedTokens) {
-    if (!weightsMap.has(tok)) {
-      weightsMap.set(tok, { weight: 0.72, isPrimary: false });
-    }
-  }
-
   const queryTokenWeights = Array.from(weightsMap.entries()).map(([token, info]) => ({
     token,
     weight: info.weight,
     isPrimary: info.isPrimary,
   }));
 
-  return {
-    queryTokenWeights,
-    fuzzyCorrections,
-    synonymNotes,
-    matchedConcepts,
-  };
+  return { queryTokenWeights, fuzzyCorrections };
 }
 
 /**
- * In-memory fast reference corpus builder for unit tests and benchmark validation
- * (e.g., verifying <25ms latency across a 30,000-page corpus).
+ * In-memory corpus for fast unit tests and search benchmarks.
  */
 export class InMemoryInvertedCorpus {
   public meta: InvertedIndexMeta = createEmptyIndexMeta();
   public postings: Record<string, CompactPosting[]> = {};
   public pages = new Map<string, IndexedPageTextEntry>();
-  public facts: ClinicalFact[] = [];
 
-  public addPage(entry: IndexedPageTextEntry, bookTitle?: string): void {
+  public addPage(entry: IndexedPageTextEntry): void {
     let bookMeta = this.meta.books[entry.bookId];
     if (!bookMeta) {
       bookMeta = {
@@ -576,7 +417,7 @@ export class InMemoryInvertedCorpus {
       this.meta.books[entry.bookId] = bookMeta;
     }
 
-    const tokOut = tokenizePageForInvertedIndex(entry, bookTitle);
+    const tokOut = tokenizePageForInvertedIndex(entry);
     const { overwrittenPages } = applyPageLengthsToBookMeta(
       this.meta,
       bookMeta,
@@ -597,9 +438,6 @@ export class InMemoryInvertedCorpus {
           this.meta.vocabDf[token] = filtered.length;
         }
       }
-      this.facts = this.facts.filter(
-        (f) => !(f.bookId === entry.bookId && f.pageNumber === entry.pageNumber)
-      );
     }
 
     for (const [token, tf] of tokOut.termFreqs.entries()) {
@@ -612,10 +450,6 @@ export class InMemoryInvertedCorpus {
       }
       list.push([bookMeta.slot, entry.pageNumber, tf, flags]);
       this.meta.vocabDf[token] = list.length;
-    }
-
-    if (tokOut.facts.length > 0) {
-      this.facts.push(...tokOut.facts);
     }
   }
 
@@ -656,9 +490,6 @@ export class InMemoryInvertedCorpus {
         matchedTerms: r.matchedTerms,
         snippet: buildBm25Snippet(page?.text ?? '', r.matchedTerms, query),
         isReferencePage: (r.flags & POSTING_FLAG_REFERENCE_PAGE) !== 0,
-        hasDose: (r.flags & POSTING_FLAG_HAS_DOSE) !== 0,
-        hasThreshold: (r.flags & POSTING_FLAG_HAS_THRESHOLD) !== 0,
-        hasRedFlag: (r.flags & POSTING_FLAG_HAS_RED_FLAG) !== 0,
       };
     });
 
@@ -668,8 +499,6 @@ export class InMemoryInvertedCorpus {
       totalMatchedDocs,
       latencyMs: Math.max(0.1, Number((performance.now() - start).toFixed(1))),
       fuzzyCorrections: plan.fuzzyCorrections,
-      synonymNotes: plan.synonymNotes,
-      matchedConcepts: plan.matchedConcepts,
       backend: 'main-idb-bm25',
     };
   }

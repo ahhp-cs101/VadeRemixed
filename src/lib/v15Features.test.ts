@@ -1,23 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { PdfAnnotation, ReadingSessionLog, StudyCard, TextbookMeta } from '../types/vade';
+import type { PdfAnnotation, TextbookMeta } from '../types/vade';
 import {
   exportNotebookToMarkdown,
   filterAndGroupNotebookEntries,
 } from './clinicalNotebook';
-import {
-  collectAllRotationTags,
-  filterBooksByRotation,
-  filterCardsByRotation,
-  getDaysUntilExam,
-  getGroupedRotationTags,
-  ROTATION_TAG_GROUPS,
-} from './rotationFocus';
-import {
-  buildRetentionHeatmap,
-  computeFsrsRetentionSummary,
-  computeWeakTopicRadar,
-} from './studyAnalytics';
 import {
   buildStraightLineHighlightBox,
   computeColumnSnapTarget,
@@ -148,149 +135,6 @@ test('clinicalNotebook filters, groups by color/book/chapter, and exports Obsidi
   assert.match(md, /#red-flag/);
   assert.match(md, /CPP = MAP - ICP/);
   assert.match(md, /Avoid permissive hypotension/);
-});
-
-test('rotationFocus filters books, chapters, and cards by rotation tag and computes exam countdown', () => {
-  const tags = collectAllRotationTags(sampleBooks);
-  assert.ok(tags.includes('Neuroanesthesia'));
-  assert.ok(tags.includes('Board Prep'));
-
-  const neuroBooks = filterBooksByRotation(sampleBooks, 'Neuroanesthesia');
-  assert.equal(neuroBooks.length, 1);
-  assert.equal(neuroBooks[0].topics.length, 1);
-  assert.equal(neuroBooks[0].topics[0].id, 't-neuro');
-
-  // Book-level tag includes all topics
-  const boardBooks = filterBooksByRotation(sampleBooks, 'Board Prep');
-  assert.equal(boardBooks[0].topics.length, 2);
-
-  const cards: StudyCard[] = [
-    {
-      id: 'c1',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-neuro',
-      topicTitle: 'Cerebral Autoregulation',
-      pageNumber: 7,
-      front: 'CPP formula?',
-      back: 'MAP - ICP',
-      createdAt: 1000,
-      stabilityDays: 1,
-      difficulty: 7,
-      reps: 2,
-      lapses: 2,
-      dueAt: 1000,
-    },
-    {
-      id: 'c2',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-icu',
-      topicTitle: 'Stewart Acid-Base Physiology',
-      pageNumber: 14,
-      front: 'Normal SID?',
-      back: '38-42 mEq/L',
-      createdAt: 1000,
-      stabilityDays: 20,
-      difficulty: 4,
-      reps: 5,
-      lapses: 0,
-      dueAt: 999_999_999_999,
-    },
-  ];
-  assert.equal(filterCardsByRotation(cards, sampleBooks, 'Neuroanesthesia').length, 1);
-  assert.equal(filterCardsByRotation(cards, sampleBooks, 'Board Prep').length, 2);
-
-  const nowMs = new Date(2026, 10, 21, 12, 0, 0).getTime();
-  assert.equal(getDaysUntilExam('2026-11-30', nowMs), 9);
-  assert.equal(getDaysUntilExam('2026-11-21', nowMs), 0);
-  assert.equal(getDaysUntilExam('invalid', nowMs), null);
-
-  // Verify expanded categorized anesthesia subspecialty, core topic & exam groups
-  assert.equal(ROTATION_TAG_GROUPS.length, 3);
-  const customBook: TextbookMeta = {
-    ...sampleBooks[0],
-    rotationTags: [...(sampleBooks[0].rotationTags ?? []), 'Liver Transplant Call'],
-  };
-  const grouped = getGroupedRotationTags([customBook]);
-  assert.equal(grouped[0].id, 'custom');
-  assert.ok(grouped[0].tags.includes('Liver Transplant Call'));
-  assert.ok(grouped.some((g) => g.id === 'subspecialties' && g.tags.includes('Cardiothoracic Anesthesia')));
-  assert.ok(grouped.some((g) => g.id === 'topics' && g.tags.includes('Pharmacology & TIVA')));
-  assert.ok(grouped.some((g) => g.id === 'exams' && g.tags.includes('EDAIC / FRCA')));
-});
-
-test('studyAnalytics builds 84-day retention heatmap, streak, FSRS retention %, and weak-topic radar', () => {
-  const day = 86_400_000;
-  const nowMs = Date.UTC(2026, 10, 21, 12, 0, 0);
-  const logs: ReadingSessionLog[] = [
-    {
-      id: 'l1',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-neuro',
-      topicTitle: 'Cerebral Autoregulation',
-      pageRange: 'pp. 5-12',
-      completedAt: nowMs - 2 * day,
-      confidence: 'shaky',
-      cardsCaptured: 1,
-    },
-    {
-      id: 'l2',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-icu',
-      topicTitle: 'Stewart Acid-Base Physiology',
-      pageRange: 'pp. 13-20',
-      completedAt: nowMs - day,
-      confidence: 'solid',
-      cardsCaptured: 1,
-    },
-    {
-      id: 'l3',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-icu',
-      topicTitle: 'Stewart Acid-Base Physiology',
-      pageRange: 'pp. 13-20',
-      completedAt: nowMs,
-      confidence: 'mastered',
-      cardsCaptured: 1,
-    },
-  ];
-  const cards: StudyCard[] = [
-    {
-      id: 'c1',
-      bookId: 'book-1',
-      bookTitle: 'Miller Anesthesia',
-      topicId: 't-neuro',
-      topicTitle: 'Cerebral Autoregulation',
-      pageNumber: 7,
-      front: 'CPP?',
-      back: 'MAP - ICP',
-      createdAt: 1000,
-      stabilityDays: 1,
-      difficulty: 8,
-      reps: 3,
-      lapses: 2,
-      dueAt: nowMs - 1000,
-      lastReviewedAt: nowMs,
-    },
-  ];
-
-  const heatmap = buildRetentionHeatmap(logs, cards, 84, nowMs);
-  assert.equal(heatmap.cells.length, 84);
-  assert.equal(heatmap.currentStreakDays, 3);
-  assert.equal(heatmap.longestStreakDays, 3);
-
-  const stats = computeFsrsRetentionSummary(cards, logs, nowMs);
-  assert.equal(stats.estimatedRetentionPct, 60); // 3 / (3 + 2)
-  assert.equal(stats.dueCards, 1);
-
-  const radar = computeWeakTopicRadar(cards, sampleBooks, 3);
-  assert.equal(radar.length, 1);
-  assert.equal(radar[0].topicId, 't-neuro');
-  assert.equal(radar[0].lapseCount, 2);
 });
 
 test('pdfSmartViewport detects white textbook margins, snaps 2-column zoom, hit-tests ink eraser, and builds straight-line highlights', () => {

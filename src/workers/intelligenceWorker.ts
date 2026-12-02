@@ -1,17 +1,12 @@
 /**
- * Vade v4.0 — Dedicated Clinical Intelligence Web Worker (Off Main UI Thread).
- *
- * Handles inverted BM25 search, typo-tolerant fuzzy vocabulary lookup, incremental
- * v3->v4 backfill from IndexedDB `page_text_index`, and deterministic Concept Dossier
- * synthesis completely off the UI thread so scrolling and reading stay 60-120 FPS.
+ * Dedicated Full-Text Search Web Worker (Off Main UI Thread).
+ * Handles inverted BM25 search, typo-tolerant vocabulary lookup, and incremental backfill.
  */
 
 import '../polyfills';
 import { IdbInvertedBackend } from '../lib/idbInvertedBackend';
 import type { IndexedPageTextEntry } from '../lib/searchIndexEngine';
 import type { IntelligenceEngineStatus } from '../lib/invertedSearchEngine';
-
-import type { ClinicalConceptDefinition } from '../lib/clinicalOntology';
 
 export type WorkerRpcMethod =
   | 'syncBackfill'
@@ -20,8 +15,6 @@ export type WorkerRpcMethod =
   | 'clearAll'
   | 'searchBM25'
   | 'autocomplete'
-  | 'getConceptDossier'
-  | 'syncDynamicConcepts'
   | 'getStatus';
 
 export interface WorkerRpcRequest {
@@ -86,23 +79,12 @@ self.onmessage = async (event: MessageEvent<WorkerRpcRequest>) => {
         result = await backend.autocomplete(p.prefix, p.limit);
         break;
       }
-      case 'getConceptDossier': {
-        const p = req.payload as Parameters<IdbInvertedBackend['getConceptDossier']>[0];
-        result = await backend.getConceptDossier(p);
-        break;
-      }
-      case 'syncDynamicConcepts': {
-        const p = req.payload as { concepts: ClinicalConceptDefinition[] };
-        await backend.syncDynamicConcepts(p?.concepts ?? []);
-        result = true;
-        break;
-      }
       case 'getStatus': {
         result = await backend.getStatus();
         break;
       }
       default:
-        throw new Error(`Unknown intelligence worker method: ${String(req.method)}`);
+        throw new Error(`Unknown search worker method: ${String(req.method)}`);
     }
 
     const msg: WorkerRpcResponse = { id: req.id, type: 'result', result };

@@ -1,34 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React from 'react';
 import {
-  BookOpen,
-  Calendar,
   Contrast,
   Database,
   FileText,
   Hand,
   Moon,
-  Plus,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Sun,
-  Tag,
-  Trash2,
   Type,
   X,
 } from 'lucide-react';
-import type { DisplayTheme, RotationFocusState, TextbookMeta } from '../types/vade';
-import { getDaysUntilExam, getGroupedRotationTags } from '../lib/rotationFocus';
+import type { DisplayTheme } from '../types/vade';
 import { useBackHandler } from '../lib/backNavigation';
 import {
   UI_TEXT_SCALE_OPTIONS,
   type ReaderHandedness,
   type UiTextScale,
 } from '../lib/ergonomicsPreferences';
-import {
-  createUserConceptAliasEntry,
-  type UserConceptAliasEntry,
-} from '../lib/customConcepts';
 
 interface WorkspacePreferencesDrawerProps {
   open: boolean;
@@ -39,11 +28,6 @@ interface WorkspacePreferencesDrawerProps {
   onChangeUiTextScale: (scale: UiTextScale) => void;
   readerHandedness: ReaderHandedness;
   onChangeReaderHandedness: (handedness: ReaderHandedness) => void;
-  books: TextbookMeta[];
-  rotationFocus: RotationFocusState;
-  onChangeRotationFocus: (next: RotationFocusState) => void;
-  userConceptAliases?: UserConceptAliasEntry[];
-  onChangeUserConceptAliases?: (next: UserConceptAliasEntry[]) => void;
   autoBackupDue: boolean;
   onOpenBackup: () => void;
   onOpenStorageHealth: () => void;
@@ -58,22 +42,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   onChangeUiTextScale,
   readerHandedness,
   onChangeReaderHandedness,
-  books,
-  rotationFocus,
-  onChangeRotationFocus,
-  userConceptAliases = [],
-  onChangeUserConceptAliases,
   autoBackupDue,
   onOpenBackup,
   onOpenStorageHealth,
 }) => {
-  const [draftExamName, setDraftExamName] = useState(rotationFocus.examName ?? '');
-  const [draftExamDate, setDraftExamDate] = useState(rotationFocus.examDateIso ?? '');
-  const [examSavedNotice, setExamSavedNotice] = useState(false);
-  const [draftConceptTitle, setDraftConceptTitle] = useState('');
-  const [draftConceptAliases, setDraftConceptAliases] = useState('');
-  const [conceptError, setConceptError] = useState<string | null>(null);
-
   useBackHandler(
     () => {
       if (open) {
@@ -86,57 +58,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
     { dismissOnEscape: true }
   );
 
-  const rotationTagGroups = useMemo(
-    () => getGroupedRotationTags(books),
-    [books]
-  );
-
-  const daysUntilExam = useMemo(
-    () => getDaysUntilExam(rotationFocus.examDateIso),
-    [rotationFocus.examDateIso]
-  );
-
   if (!open) return null;
-
-  const handleSaveExam = (e: React.FormEvent) => {
-    e.preventDefault();
-    onChangeRotationFocus({
-      ...rotationFocus,
-      examName: draftExamName.trim() || undefined,
-      examDateIso: draftExamDate.trim() || undefined,
-    });
-    setExamSavedNotice(true);
-    window.setTimeout(() => setExamSavedNotice(false), 1800);
-  };
-
-  const handleClearExam = () => {
-    setDraftExamName('');
-    setDraftExamDate('');
-    onChangeRotationFocus({
-      ...rotationFocus,
-      examName: undefined,
-      examDateIso: undefined,
-    });
-  };
-
-  const handleAddCustomConcept = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onChangeUserConceptAliases) return;
-    const entry = createUserConceptAliasEntry(draftConceptTitle, draftConceptAliases);
-    if (!entry) {
-      setConceptError('Enter at least 2 characters for the clinical term.');
-      return;
-    }
-    setConceptError(null);
-    onChangeUserConceptAliases([entry, ...userConceptAliases]);
-    setDraftConceptTitle('');
-    setDraftConceptAliases('');
-  };
-
-  const handleRemoveCustomConcept = (id: string) => {
-    if (!onChangeUserConceptAliases) return;
-    onChangeUserConceptAliases(userConceptAliases.filter((c) => c.id !== id));
-  };
 
   return (
     <div
@@ -167,10 +89,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                 id="workspace-preferences-title"
                 className="font-display text-base sm:text-lg font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate"
               >
-                Workspace &amp; Comfort
+                Display &amp; Settings
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 truncate">
-                Display, ergonomics, study focus &amp; offline data
+                Themes, reading ergonomics &amp; backups
               </p>
             </div>
           </div>
@@ -178,7 +100,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close workspace preferences"
+            aria-label="Close display and settings"
             data-testid="preferences-drawer-close"
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] shrink-0"
           >
@@ -236,7 +158,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
             </div>
           </section>
 
-          {/* 2. Accessibility & Ergonomics */}
+          {/* 2. Reading Ergonomics */}
           <section
             aria-labelledby="pref-ergonomics-heading"
             className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-4"
@@ -245,14 +167,17 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
               id="pref-ergonomics-heading"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
             >
-              Accessibility &amp; Ergonomics
+              Reading Ergonomics
             </h3>
 
             {/* UI Text Scale */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
                 <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Type className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white" aria-hidden="true" />
+                  <Type
+                    className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                    aria-hidden="true"
+                  />
                   <span>UI Comfort Size</span>
                 </span>
                 <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
@@ -292,7 +217,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
                 <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Hand className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white" aria-hidden="true" />
+                  <Hand
+                    className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                    aria-hidden="true"
+                  />
                   <span>Reader Thumb Dock</span>
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
@@ -334,205 +262,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
             </div>
           </section>
 
-          {/* 3. Rotation Focus & Exam Countdown */}
-          <section
-            aria-labelledby="pref-focus-heading"
-            className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-3.5"
-          >
-            <h3
-              id="pref-focus-heading"
-              className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
-            >
-              Study Focus &amp; Exam Target
-            </h3>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="pref-rotation-select"
-                className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
-              >
-                <Tag className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white" aria-hidden="true" />
-                <span>Active Rotation Filter</span>
-              </label>
-              <select
-                id="pref-rotation-select"
-                data-testid="rotation-focus-select"
-                value={rotationFocus.activeTag ?? ''}
-                onChange={(e) =>
-                  onChangeRotationFocus({
-                    ...rotationFocus,
-                    activeTag: e.target.value ? e.target.value : null,
-                  })
-                }
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs sm:text-sm text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white"
-              >
-                <option value="">All Rotations</option>
-                {rotationTagGroups.map((group) => (
-                  <optgroup key={group.id} label={group.label}>
-                    {group.tags.map((tag) => (
-                      <option key={tag} value={tag}>
-                        {tag}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-
-            <form onSubmit={handleSaveExam} className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Calendar className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white" aria-hidden="true" />
-                  <span>Target Exam Countdown</span>
-                </span>
-                {daysUntilExam !== null && (
-                  <span className="font-mono-num text-[11px] font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
-                    {daysUntilExam > 0
-                      ? `${daysUntilExam}d left`
-                      : daysUntilExam === 0
-                      ? 'Today'
-                      : `${Math.abs(daysUntilExam)}d ago`}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  aria-label="Exam or rotation name"
-                  value={draftExamName}
-                  onChange={(e) => setDraftExamName(e.target.value)}
-                  placeholder="e.g. ABA Advanced"
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
-                />
-                <input
-                  type="date"
-                  aria-label="Exam date"
-                  value={draftExamDate}
-                  onChange={(e) => setDraftExamDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs font-mono-num text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
-                  {examSavedNotice ? 'Exam target saved.' : ''}
-                </span>
-                <div className="flex items-center gap-2">
-                  {(rotationFocus.examName || rotationFocus.examDateIso) && (
-                    <button
-                      type="button"
-                      onClick={handleClearExam}
-                      className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
-                    >
-                      Clear
-                    </button>
-                  )}
-                  <button
-                    type="submit"
-                    data-testid="pref-save-exam-btn"
-                    className="min-h-[40px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
-                  >
-                    Save Target
-                  </button>
-                </div>
-              </div>
-            </form>
-          </section>
-
-          {/* 4. Custom Clinical Terms & Specialty Aliases */}
-          {onChangeUserConceptAliases && (
-            <section
-              aria-labelledby="pref-custom-concepts-heading"
-              className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-3"
-            >
-              <div className="space-y-1">
-                <h3
-                  id="pref-custom-concepts-heading"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
-                >
-                  <BookOpen
-                    className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
-                    aria-hidden="true"
-                  />
-                  <span>Custom Clinical Terms &amp; Aliases</span>
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 leading-relaxed">
-                  Add specialty drugs, syndromes, or abbreviations so offline search, autocomplete, and Concept Dossier link aliases automatically.
-                </p>
-              </div>
-
-              <form onSubmit={handleAddCustomConcept} className="space-y-2">
-                <input
-                  type="text"
-                  data-testid="pref-custom-concept-title"
-                  aria-label="Clinical term or drug name"
-                  value={draftConceptTitle}
-                  onChange={(e) => {
-                    setDraftConceptTitle(e.target.value);
-                    if (conceptError) setConceptError(null);
-                  }}
-                  placeholder="Term (e.g. Diabetic Ketoacidosis, Tranexamic Acid)"
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
-                />
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    data-testid="pref-custom-concept-aliases"
-                    aria-label="Comma-separated aliases or abbreviations"
-                    value={draftConceptAliases}
-                    onChange={(e) => setDraftConceptAliases(e.target.value)}
-                    placeholder="Aliases (e.g. DKA, ketoacidosis, TXA)"
-                    className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
-                  />
-                  <button
-                    type="submit"
-                    data-testid="pref-add-custom-concept-btn"
-                    className="inline-flex items-center gap-1 min-h-[42px] px-3.5 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Add</span>
-                  </button>
-                </div>
-                {conceptError && (
-                  <p className="text-[11px] text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white">
-                    {conceptError}
-                  </p>
-                )}
-              </form>
-
-              {userConceptAliases.length > 0 && (
-                <ul className="space-y-1.5" aria-label="Saved custom clinical terms">
-                  {userConceptAliases.map((item) => (
-                    <li
-                      key={item.id}
-                      data-testid="pref-custom-concept-item"
-                      className="px-3 py-2 rounded-xl border border-slate-200/85 dark:border-[#232B35] eink:border eink:border-black eink-dark:border eink-dark:border-white bg-slate-50/60 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
-                          {item.title}
-                        </p>
-                        {item.aliases.length > 0 && (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-                            {item.aliases.join(' · ')}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={`Remove custom term ${item.title}`}
-                        onClick={() => handleRemoveCustomConcept(item.id)}
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
-
-          {/* 5. Data, Backups & Optional AI Status */}
+          {/* 3. Backups & Search Index */}
           <section
             aria-labelledby="pref-data-heading"
             className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-2.5"
@@ -541,7 +271,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
               id="pref-data-heading"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
             >
-              Offline Data &amp; Search Index
+              Offline Data &amp; Search
             </h3>
 
             <button
@@ -560,10 +290,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                 />
                 <span className="min-w-0">
                   <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
-                    Backup, Sync &amp; Index Archives
+                    Backup &amp; Restore
                   </span>
                   <span className="block text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-                    Export workspace, sync packages &amp; portable .vade-index.gz
+                    Export notes, highlights, flashcards &amp; scheduled backups
                   </span>
                 </span>
               </span>
@@ -589,27 +319,13 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
               />
               <span className="min-w-0">
                 <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
-                  Storage Health &amp; Hybrid Search Engine
+                  Search Index &amp; Storage
                 </span>
                 <span className="block text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-                  BM25 / SQLite FTS5 indexing, PDF relinking &amp; quota
+                  Full-text indexing, PDF relinking &amp; local storage cleanup
                 </span>
               </span>
             </button>
-
-            {/* Quiet Optional AI Helper Status */}
-            <div
-              data-testid="pref-ai-status"
-              className="pt-2 flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300"
-            >
-              <Sparkles
-                className="w-3.5 h-3.5 mt-0.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
-                aria-hidden="true"
-              />
-              <p className="leading-relaxed">
-                100% Offline-First Mode: Zero external AI keys required. All passage extraction, BM25 / SQLite FTS5 search, Concept Dossiers, and Smart Cloze run locally on-device.
-              </p>
-            </div>
           </section>
         </div>
       </div>

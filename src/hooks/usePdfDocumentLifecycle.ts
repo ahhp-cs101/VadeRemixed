@@ -53,6 +53,7 @@ import {
 } from '../lib/searchIndexEngine';
 import { computeSpreadPages, partitionSpreadMatches } from '../lib/readerSpread';
 import { logPageFlipTiming, nowPerfMs } from '../lib/pageFlipPerf';
+import { sharedPdfDocumentPool } from '../lib/pdfDocumentPool';
 
 export interface CachedPdfPage {
   pageNumber: number;
@@ -154,7 +155,11 @@ export function usePdfDocumentLifecycle({
   setActiveLinkLanding,
   onPassivePageIndexed,
 }: UsePdfDocumentLifecycleOptions) {
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const sourceKey = `${book.nativeSafUri ?? 'idb'}|${book.fileSizeBytes}`;
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(() => {
+    const warm = sharedPdfDocumentPool.getEntry(book.id);
+    return warm && warm.sourceKey === sourceKey ? warm.pdfDoc : null;
+  });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pageViewport, setPageViewport] = useState<PdfPageViewport | null>(null);
   const [embeddedPageAnnots, setEmbeddedPageAnnots] = useState<PdfAnnotation[]>([]);
@@ -219,10 +224,17 @@ export function usePdfDocumentLifecycle({
     };
   }, [pdfDoc, book.id, pageNumber, onPassivePageIndexed]);
 
-  // Load PDF document via native Android SAF streaming (in APK) or IndexedDB BlobRangeTransport (in PWA)
+  // Acquire PDF document from the Warm Multi-Volume Pool (instant <50ms hit when switching open tabs,
+  // bounded LRU eviction of older handles with explicit GPU bitmap cleanup).
   useEffect(() => {
     let cancelled = false;
-    let destroyDoc: (() => Promise<void>) | null = null;
+    const warm = sharedPdfDocumentPool.getEntry(book.id);
+    if (warm && warm.sourceKey === sourceKey) {
+      setPdfDoc(warm.pdfDoc);
+      setLoadError(null);
+      return;
+    }
+
     setPdfDoc(null);
     setLoadError(null);
 
@@ -237,14 +249,12 @@ export function usePdfDocumentLifecycle({
       return openPdfDocumentFromBlob(blob);
     };
 
-    openTask()
-      .then(async (handle) => {
-        if (cancelled) {
-          await handle.destroy();
-          return;
+    sharedPdfDocumentPool
+      .acquire(book.id, sourceKey, openTask)
+      .then((entry) => {
+        if (!cancelled) {
+          setPdfDoc(entry.pdfDoc);
         }
-        destroyDoc = handle.destroy;
-        setPdfDoc(handle.pdfDoc);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -254,12 +264,8 @@ export function usePdfDocumentLifecycle({
 
     return () => {
       cancelled = true;
-      setPdfDoc(null);
-      if (destroyDoc) {
-        void destroyDoc();
-      }
     };
-  }, [book.id, book.nativeSafUri, book.fileSizeBytes]);
+  }, [book.id, sourceKey, book.nativeSafUri, book.fileSizeBytes]);
 
   // Release all offscreen + live GPU canvas backing stores on unmount
   useEffect(() => {

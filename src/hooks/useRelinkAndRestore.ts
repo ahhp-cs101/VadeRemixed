@@ -23,10 +23,8 @@ import {
 import {
   analyzePdfStructure,
   deepScanPdfStructure,
-  extractFrontMatterIsbn,
 } from '../lib/pdfReaderEngine';
 import { mergeDeepScannedTopics } from '../lib/topicEngine';
-import { fetchOpenLibraryBookInfo } from '../lib/publicMedicalApi';
 import {
   clearAllPageTextIndexes,
   deleteBookWithOptions,
@@ -51,7 +49,6 @@ import {
   type IndexRestoreMode,
   type VadeIndexBackupPayload,
 } from '../lib/searchIndexBackup';
-import { resolveActiveBookId, saveActiveBookId } from '../lib/aiStudyClient';
 import { blobToDataUrl, dataUrlToBlob } from '../lib/cardImageCodec';
 import {
   mergeVadeBackup,
@@ -59,7 +56,6 @@ import {
   type RestoreMode,
   type VadeBackupPayload,
 } from '../lib/backupRestore';
-import { PRESET_ROTATION_TAGS } from '../lib/rotationFocus';
 import {
   buildAutoBackupFileName,
   isAutoBackupDue,
@@ -159,7 +155,6 @@ async function collectPdfsFromBrowserDirectory(
 
 export interface UseRelinkAndRestoreOptions {
   loading: boolean;
-  isOnline: boolean;
   books: TextbookMeta[];
   setBooks: React.Dispatch<React.SetStateAction<TextbookMeta[]>>;
   booksRef: React.MutableRefObject<TextbookMeta[]>;
@@ -173,14 +168,6 @@ export interface UseRelinkAndRestoreOptions {
   setReaderState: React.Dispatch<React.SetStateAction<ReaderSessionState | null>>;
   setReaderAnnotations: React.Dispatch<React.SetStateAction<PdfAnnotation[]>>;
   setActiveTab: React.Dispatch<React.SetStateAction<ActiveTab>>;
-  setPreferredBookId: React.Dispatch<React.SetStateAction<string | null>>;
-  setPinnedTopicOverride: React.Dispatch<
-    React.SetStateAction<{ bookId: string; topicId: string; reasonLabel: string } | null>
-  >;
-  setSkippedTopicIds: React.Dispatch<React.SetStateAction<Set<string>>>;
-  setActivePassageIndex: React.Dispatch<React.SetStateAction<number>>;
-  setActiveSubSectionIndex: React.Dispatch<React.SetStateAction<number>>;
-  setDrawNonce: React.Dispatch<React.SetStateAction<number>>;
   setStorageInfo: React.Dispatch<React.SetStateAction<StorageQuotaInfo>>;
   missingPdfBookIds: Set<string>;
   autoBackupSettings: AutoBackupSettings;
@@ -201,7 +188,6 @@ export interface UseRelinkAndRestoreOptions {
 
 export function useRelinkAndRestore({
   loading,
-  isOnline,
   books,
   setBooks,
   booksRef,
@@ -215,12 +201,6 @@ export function useRelinkAndRestore({
   setReaderState,
   setReaderAnnotations,
   setActiveTab,
-  setPreferredBookId,
-  setPinnedTopicOverride,
-  setSkippedTopicIds,
-  setActivePassageIndex,
-  setActiveSubSectionIndex,
-  setDrawNonce,
   setStorageInfo,
   missingPdfBookIds,
   autoBackupSettings,
@@ -257,56 +237,6 @@ export function useRelinkAndRestore({
   const batchRelinkResolveRef = useRef<((files: File[]) => void) | null>(null);
   const relinkTargetBookIdRef = useRef<string | null>(null);
   const webBackupDirHandleRef = useRef<BrowserDirectoryHandle | null>(null);
-
-  const handleFetchBookInfo = useCallback(
-    async (bookId: string) => {
-      const book = booksRef.current.find((b) => b.id === bookId);
-      if (!book) return;
-      setScanBusyBookId(bookId);
-      setLibraryStatusMessage(
-        isOnline
-          ? `Looking up bibliographic info for "${book.title}" via Open Library…`
-          : `Building offline structural summary for "${book.title}"…`
-      );
-      try {
-        const source = await getBookPdfSource(book);
-        const isbn = source ? await extractFrontMatterIsbn(source, book.totalPages) : undefined;
-        const info = await fetchOpenLibraryBookInfo({
-          book,
-          isbn,
-          allowedRotationTags: PRESET_ROTATION_TAGS,
-          isOnline,
-        });
-
-        setBooks((prev) =>
-          prev.map((b) => {
-            if (b.id !== bookId) return b;
-            const mergedTags =
-              b.rotationTags && b.rotationTags.length > 0
-                ? b.rotationTags
-                : info.suggestedRotationTags.length > 0
-                  ? info.suggestedRotationTags
-                  : undefined;
-            const updated: TextbookMeta = {
-              ...b,
-              bookInfo: info,
-              ...(mergedTags ? { rotationTags: mergedTags } : {}),
-            };
-            void saveBookMeta(updated);
-            return updated;
-          })
-        );
-        setLibraryStatusMessage(`Saved bibliographic info for "${book.title}" offline.`);
-        window.setTimeout(() => setLibraryStatusMessage(null), 3500);
-      } catch {
-        setLibraryStatusMessage(`Could not update info for "${book.title}".`);
-        window.setTimeout(() => setLibraryStatusMessage(null), 3500);
-      } finally {
-        setScanBusyBookId(null);
-      }
-    },
-    [booksRef, getBookPdfSource, isOnline, setBooks, setLibraryStatusMessage]
-  );
 
   const handleDeepScanStructure = useCallback(
     async (bookId: string) => {
@@ -356,10 +286,6 @@ export function useRelinkAndRestore({
             return updated;
           })
         );
-        setPinnedTopicOverride(null);
-        setActivePassageIndex(0);
-        setActiveSubSectionIndex(0);
-        setDrawNonce((n) => n + 1);
         const activeCount = scanned.sections.filter((s) => !s.excluded).length;
         const sourceNote = scanned.usedPrintedToc
           ? ' from printed TOC'
@@ -380,17 +306,7 @@ export function useRelinkAndRestore({
         setScanBusyBookId(null);
       }
     },
-    [
-      booksRef,
-      getBookPdfSource,
-      setActivePassageIndex,
-      setActiveSubSectionIndex,
-      setBooks,
-      setDrawNonce,
-      setJobAlert,
-      setLibraryStatusMessage,
-      setPinnedTopicOverride,
-    ]
+    [booksRef, getBookPdfSource, setBooks, setJobAlert, setLibraryStatusMessage]
   );
 
   const handleImportFiles = useCallback(
@@ -437,7 +353,6 @@ export function useRelinkAndRestore({
             coreStartPage: analyzed.coreStartPage,
             coreEndPage: analyzed.coreEndPage,
             topics: analyzed.topics,
-            structuralProfile: analyzed.structuralProfile,
             unsavedAnnotationCount: 0,
           };
 
@@ -543,7 +458,6 @@ export function useRelinkAndRestore({
         coreStartPage: analyzed.coreStartPage,
         coreEndPage: analyzed.coreEndPage,
         topics: analyzed.topics,
-        structuralProfile: analyzed.structuralProfile,
         unsavedAnnotationCount: 0,
         nativeSafUri: picked.uri,
         nativeSafWritable: picked.writable,
@@ -629,12 +543,10 @@ export function useRelinkAndRestore({
     if (loading) return;
 
     const applyLaunchTab = (rawTab: string | null | undefined) => {
-      if (
-        rawTab === 'today' ||
-        rawTab === 'library' ||
-        rawTab === 'notebook' ||
-        rawTab === 'review'
-      ) {
+      if (rawTab === 'explore' || rawTab === 'today') {
+        setReaderState(null);
+        setActiveTab('today');
+      } else if (rawTab === 'library' || rawTab === 'notebook' || rawTab === 'review') {
         setReaderState(null);
         setActiveTab(rawTab);
       }
@@ -1334,19 +1246,11 @@ export function useRelinkAndRestore({
       setAllAnnotations(merged.annotations);
       setCards(merged.cards);
       setLogs(merged.logs);
-      setPreferredBookId((prev) => {
-        const nextActive = resolveActiveBookId(merged.books, prev);
-        if (nextActive) saveActiveBookId(nextActive);
-        return nextActive;
-      });
-      setPinnedTopicOverride(null);
-      setSkippedTopicIds(new Set());
       if (readerState) {
         setReaderAnnotations(
           merged.annotations.filter((a) => a.bookId === readerState.bookId)
         );
       }
-      setDrawNonce((n) => n + 1);
 
       let accessibleSafUris: Set<string> | undefined;
       if (isNativeAndroid()) {
@@ -1445,12 +1349,8 @@ export function useRelinkAndRestore({
       setAllAnnotations,
       setBooks,
       setCards,
-      setDrawNonce,
       setLogs,
-      setPinnedTopicOverride,
-      setPreferredBookId,
       setReaderAnnotations,
-      setSkippedTopicIds,
     ]
   );
 
@@ -1604,7 +1504,6 @@ export function useRelinkAndRestore({
     batchRelinkResolveRef,
     handleImportFiles,
     handleNativeSafPick,
-    handleFetchBookInfo,
     handleDeepScanStructure,
     handleDeleteBook,
     handleConfirmDeleteBook,

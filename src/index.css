@@ -184,9 +184,66 @@
   will-change: transform, opacity;
 }
 
+@keyframes vadePageReveal {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes vadePopoverIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vadeSheetUp {
+  0% {
+    opacity: 0.6;
+    transform: translate3d(0, 20px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.vade-page-reveal {
+  animation: vadePageReveal 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.vade-popover-in {
+  animation: vadePopoverIn 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.vade-sheet-up {
+  animation: vadeSheetUp 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.vade-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.vade-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vade-page-flip-next,
-  .vade-page-flip-prev {
+  .vade-page-flip-prev,
+  .vade-page-reveal,
+  .vade-popover-in,
+  .vade-sheet-up {
     animation: none !important;
   }
 }

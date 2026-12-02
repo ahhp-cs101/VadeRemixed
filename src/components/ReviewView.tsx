@@ -6,10 +6,8 @@ import {
   Eye,
   Plus,
   Search,
-  Tag,
   Trash2,
   Undo2,
-  X,
 } from 'lucide-react';
 import type { ReviewRating, StudyCard } from '../types/vade';
 import {
@@ -36,8 +34,6 @@ interface ReviewViewProps {
   onJumpToSource: (bookId: string, pageNumber: number) => void;
   onAddManualCard: (front: string, back: string) => void;
   onOpenSmartCloze?: (initialText?: string) => void;
-  activeRotationTag?: string | null;
-  onClearRotationFilter?: () => void;
   shortcutsDisabled?: boolean;
   nowMs?: number;
   canUndoGrade?: boolean;
@@ -88,8 +84,6 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onJumpToSource,
   onAddManualCard,
   onOpenSmartCloze,
-  activeRotationTag,
-  onClearRotationFilter,
   shortcutsDisabled = false,
   nowMs,
   canUndoGrade = false,
@@ -326,30 +320,6 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           </button>
         </div>
       </div>
-
-      {activeRotationTag && (
-        <div
-          data-testid="review-rotation-banner"
-          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E4D45]/30 dark:border-[#4DA897]/35 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.06] dark:bg-[#4DA897]/10 eink:bg-white eink-dark:bg-black px-4 py-2.5 text-xs"
-        >
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
-            <Tag className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>
-              Filtered to rotation: <strong>{activeRotationTag}</strong>
-            </span>
-          </span>
-          {onClearRotationFilter && (
-            <button
-              type="button"
-              onClick={onClearRotationFilter}
-              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:underline"
-            >
-              <X className="w-3 h-3" aria-hidden="true" />
-              <span>Show All Rotations</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {showAddForm && (
         <form

@@ -1,46 +1,39 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type {
-  BookArchetype,
-  BookStructuralProfile,
   DetectionMethod,
   EmbeddedPdfMetadata,
-  FocusedPassage,
   HeadingCandidate,
   HighlightColor,
   PageTextSample,
   PdfAnnotation,
   PdfRect,
   RawOutlineNode,
-  TextbookMeta,
   TopicSection,
-  TopicSubSection,
 } from '../types/vade';
 import {
   buildScannedFallbackTopics,
   buildTopicsFromHeadings,
   buildTopicsFromOutline,
-  classifyBoilerplateTitle,
-} from './topicEngine';
-import {
-  classifyBookArchetype,
-  computeMedian,
-  computePageLayoutTelemetry,
-  getArchetypePolicy,
-  preserveTopicStudyProgress,
-  reoptimizeBookTopicsInMemory,
   sanitizeOutlineTitle,
-  type ReoptimizeTier,
-} from './bookArchetypeEngine';
-import {
-  extractFocusedPassagesFromPages,
-  extractIsbnFromText,
-  extractSubSectionsFromPages,
-  parsePrintedTocEntries,
-  type PositionedPageInput,
-  type PositionedSpan,
-} from './passageIntelligence';
+} from './topicEngine';
+import type { PositionedPageInput, PositionedSpan } from './pdfReflowEngine';
 import { readPdfRangeFromNativeSaf } from './nativeSafBridge';
+
+function extractIsbnFromText(text: string): string | undefined {
+  if (!text) return undefined;
+  const m13 = text.match(/\b97[89][-\s]?(?:\d[-\s]?){9}\d\b/);
+  if (m13) {
+    const digits = m13[0].replace(/\D/g, '');
+    if (digits.length === 13) return digits;
+  }
+  const m10 = text.match(/ISBN(?:-10)?[:\s]+((?:\d[-\s]?){9}[\dX])\b/i);
+  if (m10) {
+    const clean = m10[1].replace(/[-\s]/g, '').toUpperCase();
+    if (clean.length === 10) return clean;
+  }
+  return undefined;
+}
 import {
   formatPdfLinkLabel,
   normalizeNamedAction,
@@ -397,7 +390,6 @@ export async function analyzePdfStructure(
   metadataTitle?: string;
   embeddedMetadata: EmbeddedPdfMetadata;
   sampledIndexEntries: IndexedPageTextEntry[];
-  structuralProfile: BookStructuralProfile;
 }> {
   onProgress?.('Opening PDF structure...');
   const { pdfDoc, destroy } =
@@ -527,37 +519,13 @@ export async function analyzePdfStructure(
 
           const embeddedMetadata = buildEmbeddedSummary(pageSamples);
           const sampledIndexEntries = buildSampledIndexEntries(pageSamples);
-          const coreTelemetry = computePageLayoutTelemetry(
-            sampledIndexEntries
-              .filter((e) => e.pageNumber >= initialResult.coreStartPage && e.pageNumber <= initialResult.coreEndPage)
-              .map((e) => ({ text: e.text, isReferencePage: e.isReferencePage }))
-          );
-          const structuralProfile = classifyBookArchetype({
-            title: embeddedMetadata.cleanedFileName || metadataTitle || fileNameHint || 'Untitled Textbook',
-            fileName: fileNameHint,
-            totalPages,
-            topics: initialResult.topics,
-            telemetry: coreTelemetry.sampleCount > 0 ? coreTelemetry : undefined,
-          });
-
-          // Rebuild outline topics using the detected archetype's word-budget & atomic-unit policy
-          const result = buildTopicsFromOutline(bookId, outlineNodes, totalPages, pageSamples, {
-            archetype: structuralProfile.archetype,
-            medianWordsPerPage: structuralProfile.medianWordsPerPage,
-          });
-          const activeSpans = result.topics.filter((t) => !t.excluded).map((t) => Math.max(1, t.pageCount));
-          const finalProfile: BookStructuralProfile = {
-            ...structuralProfile,
-            ...(activeSpans.length > 0 ? { medianTopicPages: Math.round(computeMedian(activeSpans)) } : {}),
-          };
 
           return {
             totalPages,
-            ...result,
+            ...initialResult,
             metadataTitle,
             embeddedMetadata,
             sampledIndexEntries,
-            structuralProfile: finalProfile,
           };
         }
       }
@@ -571,7 +539,6 @@ export async function analyzePdfStructure(
     const allFontSizes: number[] = [];
     const scannedPages: { pageNumber: number; lines: { text: string; fontSize: number }[] }[] = [];
 
-    // Always sample pages 1..6 for ISBN & copyright year even when step > 1 on huge books
     for (let p = 1; p <= Math.min(totalPages, 6); p++) {
       const { sample, linesWithFontSize } = await extractPageSample(pdfDoc, p);
       pageSamples.set(p, sample);
@@ -599,26 +566,14 @@ export async function analyzePdfStructure(
     const embeddedMetadata = buildEmbeddedSummary(pageSamples);
     const sampledIndexEntries = buildSampledIndexEntries(pageSamples);
 
-    const telemetry = computePageLayoutTelemetry(
-      sampledIndexEntries.map((e) => ({ text: e.text, isReferencePage: e.isReferencePage }))
-    );
-
     if (allFontSizes.length < 10) {
       const scanned = buildScannedFallbackTopics(bookId, totalPages, pageSamples);
-      const structuralProfile = classifyBookArchetype({
-        title: embeddedMetadata.cleanedFileName || metadataTitle || fileNameHint || 'Untitled Textbook',
-        fileName: fileNameHint,
-        totalPages,
-        topics: scanned.topics,
-        telemetry: telemetry.sampleCount > 0 ? telemetry : undefined,
-      });
       return {
         totalPages,
         ...scanned,
         metadataTitle,
         embeddedMetadata,
         sampledIndexEntries,
-        structuralProfile,
       };
     }
 
@@ -642,219 +597,15 @@ export async function analyzePdfStructure(
     }
 
     const result = buildTopicsFromHeadings(bookId, candidates, totalPages, pageSamples);
-    const structuralProfile = classifyBookArchetype({
-      title: embeddedMetadata.cleanedFileName || metadataTitle || fileNameHint || 'Untitled Textbook',
-      fileName: fileNameHint,
-      totalPages,
-      topics: result.topics,
-      telemetry: telemetry.sampleCount > 0 ? telemetry : undefined,
-    });
     return {
       totalPages,
       ...result,
       metadataTitle,
       embeddedMetadata,
       sampledIndexEntries,
-      structuralProfile,
     };
   } finally {
     await destroy();
-  }
-}
-
-/**
- * Tier-2 PDF-Backed Outline Re-Optimizer.
- * When the local PDF (IndexedDB Blob or Android SAF URI) is accessible, re-reads the raw
- * PDF outline tree and re-chunks topics cleanly under the target archetype's word-budget
- * and atomic-entry policy, while preserving 100% of existing reading progress, confidence,
- * rotation tags, and manual user exclusions.
- * Falls back transparently to Tier-1 in-memory re-optimization if the PDF has no outline.
- */
-export async function reoptimizeBookTopicsFromPdfOutline(
-  book: TextbookMeta,
-  source: Blob | { safUri: string; fileSizeBytes: number },
-  targetArchetype: BookArchetype,
-  options?: { source?: 'auto' | 'manual'; nowMs?: number }
-): Promise<{
-  book: TextbookMeta;
-  tier: ReoptimizeTier;
-  activeTopicsCount: number;
-  quarantinedCount: number;
-  mergedCount: number;
-}> {
-  let handle: OpenedPdfHandle | null = null;
-  try {
-    handle =
-      source instanceof Blob
-        ? await openPdfDocumentFromBlob(source)
-        : await openPdfDocumentFromSafUri(source.safUri, source.fileSizeBytes);
-
-    const totalPages = handle.pdfDoc.numPages || book.totalPages;
-    const rawOutline = (await handle.pdfDoc.getOutline()) as PdfJsOutlineItem[] | null;
-    const outlineNodes =
-      rawOutline && rawOutline.length > 0
-        ? await convertOutlineTree(handle.pdfDoc, rawOutline)
-        : [];
-
-    // Load cached Clean v2 page text from IndexedDB so 1-page section splash dividers
-    // and mid-book per-chapter reference pages are detected cleanly without extra PDF rendering.
-    const pageSamplesMap = new Map<number, PageTextSample>();
-    try {
-      const indexedEntries = await getIndexedPagesForBook(book.id);
-      for (const entry of indexedEntries) {
-        const text = entry.text || '';
-        pageSamplesMap.set(entry.pageNumber, {
-          pageNumber: entry.pageNumber,
-          text,
-          wordCount: text.split(/\s+/).filter(Boolean).length,
-        });
-      }
-    } catch {
-      // Optional enrichment — proceed with outline alone if IndexedDB is unavailable
-    }
-
-    const policy = getArchetypePolicy(targetArchetype);
-    const nowMs = options?.nowMs ?? Date.now();
-    const profileSource = options?.source ?? book.structuralProfile?.source ?? 'manual';
-
-    if (outlineNodes.length >= 2) {
-      const rebuilt = buildTopicsFromOutline(book.id, outlineNodes, totalPages, pageSamplesMap, {
-        archetype: targetArchetype,
-        medianWordsPerPage: book.structuralProfile?.medianWordsPerPage,
-      });
-
-      const preservedTopics = preserveTopicStudyProgress(book.topics, rebuilt.topics);
-      const active = preservedTopics.filter((t) => !t.excluded);
-      const coreStartPage = active.length > 0 ? Math.min(...active.map((t) => t.startPage)) : 1;
-      const coreEndPage =
-        active.length > 0 ? Math.max(...active.map((t) => t.endPage)) : totalPages;
-      const medianTopicPages =
-        active.length > 0 ? Math.round(computeMedian(active.map((t) => t.pageCount))) : undefined;
-
-      const nextProfile: BookStructuralProfile = {
-        archetype: targetArchetype,
-        source: profileSource,
-        confidence:
-          profileSource === 'manual' ? 'high' : book.structuralProfile?.confidence ?? 'medium',
-        signals:
-          profileSource === 'manual'
-            ? [`Re-built from PDF outline as ${policy.label}`]
-            : book.structuralProfile?.signals ?? [policy.description],
-        medianWordsPerPage: book.structuralProfile?.medianWordsPerPage,
-        medianTopicPages,
-        detectedAt: nowMs,
-      };
-
-      return {
-        book: {
-          ...book,
-          coreStartPage,
-          coreEndPage,
-          topics: preservedTopics,
-          structuralProfile: nextProfile,
-        },
-        tier: 'pdf_outline',
-        activeTopicsCount: active.length,
-        quarantinedCount: preservedTopics.length - active.length,
-        mergedCount: Math.max(0, book.topics.length - preservedTopics.length),
-      };
-    }
-
-    // No embedded PDF outline: for deep_scan / bookmark-less PDFs, run the upgraded
-    // wrapped-line + validated-offset printed-TOC pass while the PDF is accessible.
-    if (handle) {
-      await handle.destroy().catch(() => {});
-      handle = null;
-    }
-
-    if (book.detectionMethod === 'deep_scan' || book.detectionMethod === 'typography') {
-      const deepScan = await deepScanPdfStructure(book.id, source, totalPages);
-      if (deepScan.usedPrintedToc && deepScan.sections.length >= 3) {
-        const freshTopics: TopicSection[] = deepScan.sections.map((sec, idx) => {
-          const cleanTitle = sanitizeOutlineTitle(sec.title) || sec.title;
-          const cleanChapter = sec.chapterTitle
-            ? sanitizeOutlineTitle(sec.chapterTitle)
-            : undefined;
-          const reason = classifyBoilerplateTitle(cleanTitle, targetArchetype);
-          const excluded = Boolean(sec.excluded || reason);
-          const startPage = Math.max(1, Math.min(totalPages, sec.startPage));
-          const endPage = Math.max(startPage, Math.min(totalPages, sec.endPage));
-          return {
-            id: `${book.id}_toc_${idx + 1}`,
-            bookId: book.id,
-            title: cleanTitle,
-            ...(cleanChapter ? { chapterTitle: cleanChapter, contextBreadcrumb: [cleanChapter] } : {}),
-            startPage,
-            endPage,
-            pageCount: Math.max(1, endPage - startPage + 1),
-            depth: 0,
-            excluded,
-            ...(reason ? { quarantineReason: reason } : {}),
-            status: 'unread',
-            readCount: 0,
-          };
-        });
-
-        const preservedTopics = preserveTopicStudyProgress(book.topics, freshTopics);
-        const active = preservedTopics.filter((t) => !t.excluded);
-        const coreStartPage = active.length > 0 ? Math.min(...active.map((t) => t.startPage)) : 1;
-        const coreEndPage =
-          active.length > 0 ? Math.max(...active.map((t) => t.endPage)) : totalPages;
-        const medianTopicPages =
-          active.length > 0 ? Math.round(computeMedian(active.map((t) => t.pageCount))) : undefined;
-
-        const nextProfile: BookStructuralProfile = {
-          archetype: targetArchetype,
-          source: profileSource,
-          confidence:
-            profileSource === 'manual' ? 'high' : book.structuralProfile?.confidence ?? 'medium',
-          signals:
-            profileSource === 'manual'
-              ? [`Re-built from printed TOC as ${policy.label}`]
-              : book.structuralProfile?.signals ?? [policy.description],
-          medianWordsPerPage: book.structuralProfile?.medianWordsPerPage,
-          medianTopicPages,
-          detectedAt: nowMs,
-        };
-
-        return {
-          book: {
-            ...book,
-            detectionMethod: 'deep_scan',
-            coreStartPage,
-            coreEndPage,
-            topics: preservedTopics,
-            structuralProfile: nextProfile,
-          },
-          tier: 'printed_toc',
-          activeTopicsCount: active.length,
-          quarantinedCount: preservedTopics.length - active.length,
-          mergedCount: Math.max(0, book.topics.length - preservedTopics.length),
-        };
-      }
-    }
-
-    const fallback = reoptimizeBookTopicsInMemory(book, targetArchetype, options);
-    return {
-      book: fallback.book,
-      tier: 'in_memory',
-      activeTopicsCount: fallback.activeTopicsCount,
-      quarantinedCount: fallback.quarantinedCount,
-      mergedCount: fallback.mergedCount,
-    };
-  } catch {
-    const fallback = reoptimizeBookTopicsInMemory(book, targetArchetype, options);
-    return {
-      book: fallback.book,
-      tier: 'in_memory',
-      activeTopicsCount: fallback.activeTopicsCount,
-      quarantinedCount: fallback.quarantinedCount,
-      mergedCount: fallback.mergedCount,
-    };
-  } finally {
-    if (handle) {
-      await handle.destroy().catch(() => {});
-    }
   }
 }
 
@@ -2071,91 +1822,8 @@ async function extractPositionedPageInput(
 }
 
 /**
- * 100% On-device byte-streamed passage & subsection analyzer.
- * Streams 1–4 pages of a topic, reconstructs multi-column paragraphs, detects
- * internal subheadings, and scores the top 3 high-yield clinical passages with exact
- * (pageNumber, yFraction) landing coordinates.
- */
-export async function analyzeTopicPassagesAndSubsections(
-  bookId: string,
-  source: Blob | { safUri: string; fileSizeBytes: number },
-  topic: Pick<TopicSection, 'id' | 'title' | 'startPage' | 'endPage'>,
-  archetype?: BookArchetype
-): Promise<{
-  passages: FocusedPassage[];
-  subSections: TopicSubSection[];
-  localExcerpt: string;
-  clinicalDensityScore: number;
-}> {
-  let handle: OpenedPdfHandle | null = null;
-  try {
-    handle =
-      source instanceof Blob
-        ? await openPdfDocumentFromBlob(source)
-        : await openPdfDocumentFromSafUri(source.safUri, source.fileSizeBytes);
-
-    const total = handle.pdfDoc.numPages;
-    const start = Math.max(1, Math.min(total, topic.startPage));
-    const end = Math.max(start, Math.min(total, topic.endPage));
-    const span = end - start + 1;
-
-    // Stream up to 8 representative pages for long coarse chapters (span >= 14), else up to 4
-    const targetPages = new Set<number>([start]);
-    if (end >= start + 1) targetPages.add(start + 1);
-    if (span >= 14) {
-      const sampleFractions = [0.15, 0.3, 0.45, 0.6, 0.75, 0.88];
-      for (const frac of sampleFractions) {
-        targetPages.add(Math.min(end, Math.max(start, start + Math.floor(span * frac))));
-      }
-    } else {
-      if (span >= 4) targetPages.add(Math.min(end, start + Math.floor(span * 0.45)));
-      if (span >= 6) targetPages.add(Math.min(end, start + Math.floor(span * 0.78)));
-    }
-
-    const ordered = Array.from(targetPages).sort((a, b) => a - b);
-    const positionedPages: PositionedPageInput[] = [];
-
-    for (const p of ordered) {
-      positionedPages.push(await extractPositionedPageInput(handle.pdfDoc, p));
-    }
-
-    const { passages, localExcerpt, clinicalDensityScore } = extractFocusedPassagesFromPages(
-      topic,
-      positionedPages,
-      3,
-      archetype
-    );
-    const subSections = extractSubSectionsFromPages(topic, positionedPages);
-
-    if (localExcerpt && !sharedPageTextLruCache.has(bookId, start)) {
-      sharedPageTextLruCache.set(bookId, start, localExcerpt);
-    }
-
-    return {
-      passages,
-      subSections,
-      localExcerpt,
-      clinicalDensityScore,
-    };
-  } catch {
-    return {
-      passages: [],
-      subSections: [],
-      localExcerpt: '',
-      clinicalDensityScore: 0,
-    };
-  } finally {
-    if (handle) {
-      await handle.destroy();
-    }
-  }
-}
-
-/**
- * 100% Offline Deep Structure Scan (replaces Gemini TOC detection).
- * 1. Scans front pages for a printed Table of Contents AND extracts any ISBN.
- * 2. Scans representative body pages for typography/bold chapter headings and
- *    auto-calibrates the printed-page-to-PDF-page offset.
+ * Offline Deep Structure Scan: scans front pages for ISBN and representative body pages
+ * for typography/numbered chapter headings when a PDF lacks embedded bookmarks.
  */
 export async function deepScanPdfStructure(
   bookId: string,
@@ -2175,39 +1843,35 @@ export async function deepScanPdfStructure(
 }> {
   let handle: OpenedPdfHandle | null = null;
   try {
-    onProgress?.('Streaming front pages for printed TOC & ISBN…');
+    onProgress?.('Scanning PDF structure for headings & ISBN…');
     handle =
       source instanceof Blob
         ? await openPdfDocumentFromBlob(source)
         : await openPdfDocumentFromSafUri(source.safUri, source.fileSizeBytes);
 
     const numPages = Math.max(1, handle.pdfDoc.numPages || totalPages);
-    const frontLimit = Math.min(numPages, 22);
-    const frontSamples: Array<{ pageNumber: number; text: string }> = [];
+    const frontLimit = Math.min(numPages, 10);
     let isbn: string | undefined;
 
     for (let p = 1; p <= frontLimit; p++) {
       const { sample } = await extractPageSample(handle.pdfDoc, p);
-      frontSamples.push({ pageNumber: p, text: sample.text });
-      if (!isbn && p <= 10) {
+      if (!isbn) {
         isbn = extractIsbnFromText(sample.text);
       }
     }
 
-    onProgress?.('Scanning typography headings & calibrating page offsets…');
+    onProgress?.('Scanning typography headings…');
     const maxBodyScan = Math.min(numPages, 160);
     const step = numPages > maxBodyScan ? Math.ceil(numPages / maxBodyScan) : 1;
-    const bodySamples: Array<{ pageNumber: number; text: string }> = [];
     const pageSamplesMap = new Map<number, PageTextSample>();
     const allFontSizes: number[] = [];
     const scannedPages: { pageNumber: number; lines: { text: string; fontSize: number }[] }[] = [];
 
     for (let p = 1; p <= numPages; p += step) {
       if (p % 25 === 1) {
-        onProgress?.(`Deep scanning headings (${Math.min(100, Math.round((p / numPages) * 100))}%)…`);
+        onProgress?.(`Scanning headings (${Math.min(100, Math.round((p / numPages) * 100))}%)…`);
       }
       const { sample, linesWithFontSize } = await extractPageSample(handle.pdfDoc, p);
-      bodySamples.push({ pageNumber: p, text: sample.text });
       pageSamplesMap.set(p, sample);
       scannedPages.push({ pageNumber: p, lines: linesWithFontSize });
       for (const l of linesWithFontSize) {
@@ -2215,17 +1879,6 @@ export async function deepScanPdfStructure(
       }
     }
 
-    // 1. Prefer printed TOC with calibrated offset when available
-    const printedToc = parsePrintedTocEntries(frontSamples, bodySamples, numPages);
-    if (printedToc.entries.length >= 3) {
-      return {
-        sections: printedToc.entries,
-        isbn,
-        usedPrintedToc: true,
-      };
-    }
-
-    // 2. Fallback to enhanced typography + numbered chapter scan
     allFontSizes.sort((a, b) => a - b);
     const medianBodyFont = allFontSizes[Math.floor(allFontSizes.length * 0.5)] || 10;
     const candidates: HeadingCandidate[] = [];

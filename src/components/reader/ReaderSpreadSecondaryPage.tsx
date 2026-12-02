@@ -40,7 +40,9 @@ interface ReaderSpreadSecondaryPageProps {
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onFocusPage: (pageNumber: number) => void;
   onEmbeddedAnnotsChange?: (annots: PdfAnnotation[]) => void;
-  onSelectionCommit?: (draft: { text: string; rects: PdfRect[]; pageNumber: number } | null) => void;
+  onSelectionCommit?: (
+    draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
+  ) => void;
   onSwipeAnnotationCommit?: (
     kind: 'highlight' | 'underline',
     draft: { text: string; rects: PdfRect[]; pageNumber: number }
@@ -278,7 +280,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     }, [isSwipeTool]);
 
     const handleSelectionCommit = useCallback(
-      (draft: { text: string; rects: PdfRect[] } | null) => {
+      (draft: { text: string; rects: PdfRect[]; anchorRect?: DOMRect } | null) => {
         onSelectionCommit?.(draft ? { ...draft, pageNumber } : null);
       },
       [onSelectionCommit, pageNumber]

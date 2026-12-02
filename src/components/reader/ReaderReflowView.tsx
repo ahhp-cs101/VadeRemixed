@@ -22,11 +22,11 @@ import type {
   PdfRect,
   ReaderPaperMode,
 } from '../../types/vade';
-import type { PositionedPageInput } from '../../lib/passageIntelligence';
 import {
   extractTextForPositionedRects,
   matchSelectedTextToPdfRects,
   segmentRunsWithAnnotations,
+  type PositionedPageInput,
   type ReflowBlock,
   type ReflowInlineSpan,
 } from '../../lib/pdfReflowEngine';

@@ -14,12 +14,6 @@ import {
   type BookIndexStorageStats,
   type StorageHealthSummary,
 } from './storageHygiene';
-import { computeMedian } from './bookArchetypeEngine';
-import {
-  MAX_MISSING_PAGE_SAMPLES,
-  selectStratifiedSamplePages,
-  type BookPageIndexScanSummary,
-} from './structuralFingerprint';
 
 export const VADE_DB_NAME = 'vade_offline_library_v1';
 export const VADE_DB_VERSION = 4;
@@ -649,126 +643,6 @@ export async function getBookIndexStatsByBook(): Promise<Record<string, BookInde
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error ?? new Error('Page text stats scan aborted'));
   });
-}
-
-/**
- * Streams across Vade's canonical Clean v2 `page_text_index` store for a single textbook
- * using an IDB cursor (O(1) RAM — never loads 13,485 pages into memory on mobile/Android).
- * Computes exact missing/failed page numbers, v2 vs legacy counts, low-text pages,
- * reference pages, median words/page, and 6 valid stratified sample page targets.
- */
-export async function scanBookPageIndexForFingerprint(
-  bookId: string,
-  totalPages: number,
-  coreStartPage: number,
-  coreEndPage: number
-): Promise<BookPageIndexScanSummary> {
-  const db = await openDb();
-  const safeTotal = Math.max(1, totalPages);
-
-  return new Promise((resolve, reject) => {
-    const presentPages = new Set<number>();
-    const wordCounts: number[] = [];
-    let indexedPages = 0;
-    let v2Pages = 0;
-    let legacyPages = 0;
-    let lowTextPagesCount = 0;
-    let referencePagesCount = 0;
-
-    const tx = db.transaction(STORE_PAGE_TEXT, 'readonly');
-    const idx = tx.objectStore(STORE_PAGE_TEXT).index('by_book');
-    const req = idx.openCursor(IDBKeyRange.only(bookId));
-
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        const entry = cursor.value as IndexedPageTextEntry;
-        if (entry && typeof entry.pageNumber === 'number') {
-          indexedPages += 1;
-          presentPages.add(entry.pageNumber);
-          if ((entry.indexVersion ?? 1) >= CURRENT_INDEX_VERSION) {
-            v2Pages += 1;
-          } else {
-            legacyPages += 1;
-          }
-          if (entry.isReferencePage) {
-            referencePagesCount += 1;
-          }
-          const text = entry.text || '';
-          const trimmed = text.trim();
-          if (trimmed.length < 40) {
-            lowTextPagesCount += 1;
-          } else {
-            // Keep bounded reservoir of word counts (every page up to 600, then strided) for fast median
-            if (wordCounts.length < 600 || indexedPages % 10 === 0) {
-              const wc = trimmed.split(/\s+/).filter(Boolean).length;
-              if (wc > 0) wordCounts.push(wc);
-            }
-          }
-        }
-        cursor.continue();
-      }
-    };
-
-    tx.oncomplete = () => {
-      const missingPageSamples: number[] = [];
-      let missingOrFailedPagesCount = 0;
-      for (let p = 1; p <= safeTotal; p++) {
-        if (!presentPages.has(p)) {
-          missingOrFailedPagesCount += 1;
-          if (missingPageSamples.length < MAX_MISSING_PAGE_SAMPLES) {
-            missingPageSamples.push(p);
-          }
-        }
-      }
-
-      const presentSorted = Array.from(presentPages).sort((a, b) => a - b);
-      const sampledTargetPages = selectStratifiedSamplePages(
-        safeTotal,
-        coreStartPage,
-        coreEndPage,
-        presentSorted
-      );
-      const medianWordsPerPage =
-        wordCounts.length > 0 ? Math.round(computeMedian(wordCounts)) : 0;
-
-      resolve({
-        indexedPages,
-        v2Pages,
-        legacyPages,
-        missingOrFailedPagesCount,
-        missingPageSamples,
-        lowTextPagesCount,
-        referencePagesCount,
-        medianWordsPerPage,
-        sampledTargetPages,
-      });
-    };
-
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error('Fingerprint index scan aborted'));
-  });
-}
-
-/**
- * Loads streaming scan summary + ONLY the 6 stratified Clean v2 page entries for one textbook.
- */
-export async function loadBookFingerprintData(book: TextbookMeta): Promise<{
-  scanSummary: BookPageIndexScanSummary;
-  sampledEntries: IndexedPageTextEntry[];
-}> {
-  const scanSummary = await scanBookPageIndexForFingerprint(
-    book.id,
-    book.totalPages,
-    book.coreStartPage,
-    book.coreEndPage
-  );
-  const ids = scanSummary.sampledTargetPages.map((p) => `${book.id}::${p}`);
-  const fetched = await getIndexedPagesByIds(ids);
-  const sampledEntries = ids
-    .map((id) => fetched[id])
-    .filter((entry): entry is IndexedPageTextEntry => Boolean(entry));
-  return { scanSummary, sampledEntries };
 }
 
 export async function getAllIndexedPageCountsByBook(): Promise<Record<string, number>> {

@@ -3,26 +3,18 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
-  ChevronDown,
-  ChevronUp,
-  Compass,
   Database,
-  ExternalLink,
   FilePlus2,
   FolderSearch,
   HardDrive,
-  Library,
   Link2,
   MoreHorizontal,
   Pencil,
-  Plus,
-  RefreshCw,
   ScanText,
   SearchCheck,
   ShieldCheck,
   SlidersHorizontal,
   Square,
-  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,36 +25,26 @@ import {
   formatFileSize,
   formatQuarantineReason,
 } from '../lib/topicEngine';
-import {
-  normalizeRotationTag,
-  ROTATION_TAG_GROUPS,
-  type RotationTagCategoryId,
-} from '../lib/rotationFocus';
 import { useBackHandler } from '../lib/backNavigation';
 
 interface LibraryViewProps {
   books: TextbookMeta[];
-  activeBookId: string | null;
-  onSelectActiveBook: (bookId: string) => void;
   importingStatus: string | null;
   storageInfo: { persisted: boolean; usageBytes?: number; quotaBytes?: number };
-  isOnline: boolean;
   scanBusyBookId: string | null;
   libraryStatusMessage: string | null;
   missingPdfBookIds: Set<string>;
   savedTextbookFolderName: string | null;
   indexedCountsByBook: Record<string, number>;
-  indexStatsByBook?: Record<string, { total: number; v2: number; legacy: number; bytes: number }>;
   indexingBookId: string | null;
   indexingProgressLabel: string | null;
-  onFetchBookInfo: (bookId: string) => void;
   onEditBookInfo: (bookId: string) => void;
   onDeepScanStructure: (bookId: string) => void;
   onRelinkPdf: (bookId: string) => void;
   onAutoRelinkMissingPdfs: (mode?: 'saved_or_pick' | 'pick_new') => void;
   onIndexBookOffline: (
     bookId: string,
-    options?: { forceReindex?: boolean; upgradeLegacyOnly?: boolean }
+    options?: { forceReindex?: boolean }
   ) => void;
   onCancelIndexing: () => void;
   onImportFiles: (files: FileList | File[]) => void;
@@ -75,20 +57,15 @@ interface LibraryViewProps {
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   books,
-  activeBookId,
-  onSelectActiveBook,
   importingStatus,
   storageInfo,
-  isOnline,
   scanBusyBookId,
   libraryStatusMessage,
   missingPdfBookIds,
   savedTextbookFolderName,
   indexedCountsByBook,
-  indexStatsByBook,
   indexingBookId,
   indexingProgressLabel,
-  onFetchBookInfo,
   onEditBookInfo,
   onDeepScanStructure,
   onRelinkPdf,
@@ -106,12 +83,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [inspectingBookId, setInspectingBookId] = useState<string | null>(null);
   const [actionSheetBookId, setActionSheetBookId] = useState<string | null>(null);
-  const [sheetTagEditorOpen, setSheetTagEditorOpen] = useState(false);
   const [rangeStart, setRangeStart] = useState(1);
   const [rangeEnd, setRangeEnd] = useState(1);
-  const [customTagDraft, setCustomTagDraft] = useState('');
-  const [tagEditorTopicId, setTagEditorTopicId] = useState<string | null>(null);
-  const [activeTagCategory, setActiveTagCategory] = useState<RotationTagCategoryId>('subspecialties');
 
   const inspectingBook = books.find((b) => b.id === inspectingBookId) ?? null;
   const actionSheetBook = books.find((b) => b.id === actionSheetBookId) ?? null;
@@ -120,7 +93,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     () => {
       if (actionSheetBookId) {
         setActionSheetBookId(null);
-        setSheetTagEditorOpen(false);
         return true;
       }
       if (inspectingBookId) {
@@ -137,39 +109,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setInspectingBookId(book.id);
     setRangeStart(book.coreStartPage);
     setRangeEnd(book.coreEndPage);
-    setTagEditorTopicId(null);
-  };
-
-  const handleToggleBookTag = (book: TextbookMeta, rawTag: string) => {
-    const clean = normalizeRotationTag(rawTag);
-    if (!clean) return;
-    const current = book.rotationTags ?? [];
-    const exists = current.some((t) => t.toLowerCase() === clean.toLowerCase());
-    const nextTags = exists
-      ? current.filter((t) => t.toLowerCase() !== clean.toLowerCase())
-      : [...current, clean];
-    onUpdateBook({
-      ...book,
-      rotationTags: nextTags.length > 0 ? nextTags : undefined,
-    });
-  };
-
-  const handleToggleTopicTag = (book: TextbookMeta, topicId: string, rawTag: string) => {
-    const clean = normalizeRotationTag(rawTag);
-    if (!clean) return;
-    const updatedTopics = book.topics.map((t) => {
-      if (t.id !== topicId) return t;
-      const current = t.rotationTags ?? [];
-      const exists = current.some((x) => x.toLowerCase() === clean.toLowerCase());
-      const nextTags = exists
-        ? current.filter((x) => x.toLowerCase() !== clean.toLowerCase())
-        : [...current, clean];
-      return {
-        ...t,
-        rotationTags: nextTags.length > 0 ? nextTags : undefined,
-      };
-    });
-    onUpdateBook({ ...book, topics: updatedTopics });
   };
 
   const handleToggleTopicExcluded = (book: TextbookMeta, topicId: string) => {
@@ -237,7 +176,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={onOpenBackup}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] transition-colors"
           >
             <Database className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
             <span>Backup</span>
@@ -246,7 +185,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             type="button"
             disabled={Boolean(importingStatus)}
             onClick={() => (onNativeImport ? onNativeImport() : fileInputRef.current?.click())}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black vade-fluid-btn font-semibold transition-colors disabled:opacity-50 eink:disabled:opacity-100 eink:disabled:bg-white eink:disabled:text-neutral-700 eink:disabled:border-[1.5px] eink:disabled:border-dashed eink:disabled:border-black eink-dark:disabled:opacity-100 eink-dark:disabled:bg-black eink-dark:disabled:text-neutral-300 eink-dark:disabled:border-[1.5px] eink-dark:disabled:border-dashed eink-dark:disabled:border-white"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black vade-fluid-btn font-semibold transition-colors disabled:opacity-50"
           >
             <FilePlus2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Import PDF</span>
@@ -282,7 +221,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-neutral-200 min-w-0">
-              Drop medical PDFs here (up to 500 MB streamed locally). TOC parsed automatically, or run Deep Scan Structure offline.
+              Drop medical PDFs here (streamed locally offline). Bookmarks and chapters are mapped automatically.
             </p>
             <button
               type="button"
@@ -311,7 +250,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {missingPdfBookIds.size === 1 ? 'textbook needs' : 'textbooks need'} a local PDF link
               </p>
               <p className="mt-0.5 text-[11px] sm:text-xs text-amber-900/90 dark:text-amber-200/90 eink:text-neutral-800 eink-dark:text-neutral-300 leading-relaxed break-words">
-                Select your PDFs folder once to automatically match &amp; relink all missing books by filename, size, and title—preserving all highlights and FSRS cards.
+                Select your PDFs folder once to automatically relink all missing books while preserving highlights and flashcards.
                 {savedTextbookFolderName ? ` Saved folder: ${savedTextbookFolderName}.` : ''}
               </p>
             </div>
@@ -353,14 +292,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div className="flex items-center gap-2 min-w-0 flex-1 text-xs text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
             <SearchCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="truncate font-mono-num">
-              {indexingProgressLabel || 'Indexing offline search text…'}
+              {indexingProgressLabel || 'Indexing full text…'}
             </span>
           </div>
           <button
             type="button"
             data-testid="library-cancel-indexing-btn"
             onClick={onCancelIndexing}
-            className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg border border-rose-300 dark:border-rose-700 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-rose-700 dark:text-rose-300 eink:text-black eink-dark:text-white hover:bg-rose-50 dark:hover:bg-rose-950/40 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg border border-rose-300 dark:border-rose-700 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-rose-700 dark:text-rose-300 eink:text-black eink-dark:text-white shrink-0 whitespace-nowrap"
           >
             <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>Stop</span>
@@ -379,7 +318,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* Calm 3-Tier Book Cards Grid — Progressive Disclosure via Manage Sheet */}
+      {/* Book Cards Grid */}
       <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
         {books.map((book) => {
           const activeTopics = book.topics.filter((t) => !t.excluded);
@@ -390,27 +329,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ? Math.round((completedCount / activeTopics.length) * 100)
               : 0;
 
-          const isSelectedOnToday = activeBookId === book.id;
           const isMissingPdf = missingPdfBookIds.has(book.id);
           const indexedPages = Math.min(book.totalPages, indexedCountsByBook[book.id] ?? 0);
-          const bookIdxStats = indexStatsByBook?.[book.id];
-          const legacyIndexedPages = bookIdxStats?.legacy ?? 0;
           const indexedPct =
             book.totalPages > 0 ? Math.round((indexedPages / book.totalPages) * 100) : 0;
           const isIndexingThis = indexingBookId === book.id;
-          const cachedInfo = book.bookInfo ?? book.aiProfile;
           const byline = formatTextbookByline(book);
 
           const detectionLabel =
             book.detectionMethod === 'outline'
               ? 'Publisher TOC'
               : book.detectionMethod === 'deep_scan'
-              ? 'Deep scan'
-              : book.detectionMethod === 'ai_detected'
-              ? 'Structured sections'
-              : book.detectionMethod === 'typography'
-              ? 'Typography'
-              : 'Range-based';
+                ? 'Deep scan'
+                : book.detectionMethod === 'typography'
+                  ? 'Typography'
+                  : 'Range-based';
 
           return (
             <article
@@ -419,15 +352,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               className="min-w-0 overflow-hidden rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-5 flex flex-col justify-between"
             >
               <div className="min-w-0">
-                {/* Tier 1: Calm Header with Single 44×44px Manage Trigger */}
                 <div className="flex items-start justify-between gap-2 min-w-0">
                   <div className="min-w-0 flex-1">
-                    {isSelectedOnToday && (
-                      <p className="mb-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white">
-                        <Compass className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span>Active on Today</span>
-                      </p>
-                    )}
                     <h2 className="font-display vade-fluid-card-title font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white break-words">
                       {book.title}
                     </h2>
@@ -449,24 +375,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     type="button"
                     data-testid={`book-actions-btn-${book.id}`}
-                    onClick={() => {
-                      setActionSheetBookId(book.id);
-                      setSheetTagEditorOpen(false);
-                      setCustomTagDraft('');
-                    }}
+                    onClick={() => setActionSheetBookId(book.id)}
                     aria-label={`Manage ${book.title}`}
-                    title="Manage textbook, tags, indexing & metadata"
+                    title="Manage textbook, indexing & metadata"
                     className={`min-h-[44px] min-w-[44px] -mr-1.5 -mt-1 flex items-center justify-center rounded-xl transition-colors shrink-0 ${
                       isMissingPdf
                         ? 'text-amber-700 dark:text-amber-300 eink:text-black eink-dark:text-white bg-amber-50 dark:bg-amber-950/35 eink:border eink:border-black eink-dark:border eink-dark:border-white'
-                        : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-[#1E4D45] dark:hover:text-[#66BFAF] hover:bg-slate-100 dark:hover:bg-[#1E252D] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900'
+                        : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-[#1E4D45] dark:hover:text-[#66BFAF] hover:bg-slate-100 dark:hover:bg-[#1E252D]'
                     }`}
                   >
                     <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
                   </button>
                 </div>
 
-                {/* Missing Local PDF Warning & 1-Tap Relink */}
                 {isMissingPdf && (
                   <div
                     data-testid={`missing-pdf-notice-${book.id}`}
@@ -490,15 +411,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                 )}
 
-                {/* Tier 2: Progress + Clean Unboxed Metadata */}
+                {/* Progress + Clean Unboxed Metadata */}
                 <div className="mt-4">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
                     <span className="min-w-0 truncate">
                       <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200 eink:text-black eink-dark:text-white">
                         {completedCount}/{activeTopics.length}
                       </span>{' '}
-                      sections ·{' '}
-                      <span className="font-mono-num">{quarantinedTopics.length}</span> excluded
+                      topics ·{' '}
+                      <span className="font-mono-num">{quarantinedTopics.length}</span> hidden
                     </span>
                     <span className="font-mono-num font-medium text-slate-700 dark:text-slate-300 eink:text-black eink-dark:text-white shrink-0">
                       {pct}%
@@ -512,7 +433,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                 </div>
 
-                {/* Unboxed Metadata Line (Zero static pill boxes) */}
+                {/* Unboxed Metadata Line */}
                 <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
                   <span className="inline-flex items-center gap-1 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -534,63 +455,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono-num text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white">
-                        {isIndexingThis
-                          ? 'Indexing…'
-                          : `${indexedPct}% indexed${
-                              legacyIndexedPages > 0 ? ' (legacy)' : indexedPct === 100 ? ' · v2' : ''
-                            }`}
+                        {isIndexingThis ? 'Indexing…' : `${indexedPct}% searchable`}
                       </span>
                     </>
                   )}
                 </div>
-
-                {/* Quiet Unboxed Rotation Tags (dot-separated text, no pill clutter) */}
-                {(book.rotationTags?.length ?? 0) > 0 && (
-                  <p className="mt-2 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-neutral-200 truncate">
-                    <Tag className="w-3 h-3 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                    <span className="truncate">{book.rotationTags!.join(' · ')}</span>
-                  </p>
-                )}
-
-                {/* Single-Elevation Hairline-Divided Cached Book Info (zero nested boxes) */}
-                {cachedInfo && (
-                  <div
-                    data-testid={`book-info-${book.id}`}
-                    className="mt-3 pt-3 border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-1"
-                  >
-                    <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white truncate max-w-full">
-                      <Library className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        {cachedInfo.editionContext || cachedInfo.clinicalScope}
-                      </span>
-                    </p>
-                    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-neutral-200 line-clamp-2">
-                      {cachedInfo.overview}
-                    </p>
-                    {cachedInfo.sources.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300">
-                        {cachedInfo.sources
-                          .filter((src) => /^https?:\/\//i.test(src.uri))
-                          .slice(0, 2)
-                          .map((src) => (
-                            <a
-                              key={src.uri}
-                              href={src.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-0.5 hover:underline truncate max-w-[160px]"
-                            >
-                              <span className="truncate">{src.title}</span>
-                              <ExternalLink className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            </a>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
-              {/* Tier 3: Clean 2-Button Footer (>= 44px touch targets) */}
+              {/* Footer Actions */}
               <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-[#1E252D] eink:border-neutral-300 eink-dark:border-neutral-700 grid grid-cols-[minmax(0,1.55fr)_minmax(0,0.95fr)] gap-2 min-w-0">
                 <button
                   type="button"
@@ -605,7 +477,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     );
                     onOpenBook(book.id, targetPage, matchedTopic?.id);
                   }}
-                  className="min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black vade-fluid-btn font-semibold transition-colors"
+                  className="min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black vade-fluid-btn font-semibold transition-colors"
                 >
                   {isMissingPdf ? (
                     <>
@@ -624,7 +496,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openInspector(book)}
-                  className="min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 transition-colors"
+                  className="min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] transition-colors"
                 >
                   <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">Outline</span>
@@ -635,29 +507,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         })}
       </div>
 
-      {/* Book Actions Progressive Disclosure Sheet */}
+      {/* Book Actions Sheet */}
       {actionSheetBook && (() => {
-        const isSelectedOnToday = activeBookId === actionSheetBook.id;
         const isScanBusy = scanBusyBookId === actionSheetBook.id;
         const isMissingPdf = missingPdfBookIds.has(actionSheetBook.id);
         const indexedPages = Math.min(
           actionSheetBook.totalPages,
           indexedCountsByBook[actionSheetBook.id] ?? 0
         );
-        const bookIdxStats = indexStatsByBook?.[actionSheetBook.id];
-        const legacyIndexedPages = bookIdxStats?.legacy ?? 0;
         const indexedPct =
           actionSheetBook.totalPages > 0
             ? Math.round((indexedPages / actionSheetBook.totalPages) * 100)
             : 0;
         const isIndexingThis = indexingBookId === actionSheetBook.id;
-        const cachedInfo = actionSheetBook.bookInfo ?? actionSheetBook.aiProfile;
 
-        const closeSheet = () => {
-          setActionSheetBookId(null);
-          setSheetTagEditorOpen(false);
-          setCustomTagDraft('');
-        };
+        const closeSheet = () => setActionSheetBookId(null);
 
         return (
           <div
@@ -672,7 +536,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="w-full sm:max-w-md max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe"
             >
-              {/* Mobile sheet handle */}
               <div className="sm:hidden flex justify-center pt-2.5 pb-1" aria-hidden="true">
                 <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
               </div>
@@ -687,14 +550,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 font-mono-num truncate">
                     {actionSheetBook.totalPages} pp. · {formatFileSize(actionSheetBook.fileSizeBytes)}
-                    {indexedPages > 0 ? ` · ${indexedPct}% indexed` : ''}
+                    {indexedPages > 0 ? ` · ${indexedPct}% searchable` : ''}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={closeSheet}
                   aria-label="Close book actions"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -703,173 +566,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <div className="p-3 overflow-y-auto space-y-1">
                 <button
                   type="button"
-                  data-testid={`sheet-set-active-${actionSheetBook.id}`}
-                  onClick={() => {
-                    onSelectActiveBook(actionSheetBook.id);
-                    closeSheet();
-                  }}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center justify-between gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-                >
-                  <span className="inline-flex items-center gap-3 min-w-0">
-                    <Compass className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {isSelectedOnToday ? "Active on Today's Desk" : "Set Active on Today's Desk"}
-                    </span>
-                  </span>
-                  {isSelectedOnToday && (
-                    <Check className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                  )}
-                </button>
-
-                {/* Inline Expandable Rotation Tags Editor */}
-                <div>
-                  <button
-                    type="button"
-                    data-testid={`sheet-manage-tags-${actionSheetBook.id}`}
-                    aria-expanded={sheetTagEditorOpen}
-                    onClick={() => setSheetTagEditorOpen((v) => !v)}
-                    className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center justify-between gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-                  >
-                    <span className="inline-flex items-center gap-3 min-w-0">
-                      <Tag className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        Manage Rotation Tags
-                        {(actionSheetBook.rotationTags?.length ?? 0) > 0
-                          ? ` (${actionSheetBook.rotationTags!.length})`
-                          : ''}
-                      </span>
-                    </span>
-                    {sheetTagEditorOpen ? (
-                      <ChevronUp className="w-4 h-4 text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                    )}
-                  </button>
-
-                  {sheetTagEditorOpen && (
-                    <div className="mx-2 my-1.5 p-3 rounded-xl bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200/80 dark:border-[#1E252D] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white space-y-2.5">
-                      <div
-                        role="tablist"
-                        aria-label="Anesthesia rotation categories"
-                        className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-200/60 dark:bg-[#161C23] eink:bg-white eink:border eink:border-black eink-dark:bg-black eink-dark:border eink-dark:border-white"
-                      >
-                        {ROTATION_TAG_GROUPS.map((group) => {
-                          const isSelectedTab = activeTagCategory === group.id;
-                          const activeInGroup = group.tags.filter((preset) =>
-                            (actionSheetBook.rotationTags ?? []).some(
-                              (t) => t.toLowerCase() === preset.toLowerCase()
-                            )
-                          ).length;
-                          return (
-                            <button
-                              key={group.id}
-                              type="button"
-                              role="tab"
-                              aria-selected={isSelectedTab}
-                              onClick={() => setActiveTagCategory(group.id)}
-                              className={`min-w-0 min-h-[36px] px-1.5 py-1 rounded-md text-xs font-medium transition-colors truncate ${
-                                isSelectedTab
-                                  ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
-                                  : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
-                              }`}
-                            >
-                              {group.shortLabel}
-                              {activeInGroup > 0 ? ` (${activeInGroup})` : ''}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(
-                          ROTATION_TAG_GROUPS.find((g) => g.id === activeTagCategory) ??
-                          ROTATION_TAG_GROUPS[0]
-                        ).tags.map((preset) => {
-                          const selected = (actionSheetBook.rotationTags ?? []).some(
-                            (t) => t.toLowerCase() === preset.toLowerCase()
-                          );
-                          return (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() => handleToggleBookTag(actionSheetBook, preset)}
-                              className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                                selected
-                                  ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black border-transparent'
-                                  : 'bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white'
-                              }`}
-                            >
-                              {preset}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (customTagDraft.trim()) {
-                            handleToggleBookTag(actionSheetBook, customTagDraft);
-                            setCustomTagDraft('');
-                          }
-                        }}
-                        className="flex items-center gap-1.5 min-w-0"
-                      >
-                        <input
-                          type="text"
-                          value={customTagDraft}
-                          onChange={(e) => setCustomTagDraft(e.target.value)}
-                          placeholder="Custom tag..."
-                          aria-label={`Custom rotation tag for ${actionSheetBook.title}`}
-                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white"
-                        />
-                        <button
-                          type="submit"
-                          className="inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg bg-slate-900 dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-white eink-dark:text-black text-xs font-medium shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Add</span>
-                        </button>
-                      </form>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
                   data-testid={`sheet-edit-book-info-${actionSheetBook.id}`}
                   onClick={() => {
                     const id = actionSheetBook.id;
                     closeSheet();
                     onEditBookInfo(id);
                   }}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
                 >
                   <Pencil className="w-4 h-4 text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
                   <span className="truncate">Edit Book Info &amp; Export Fixed PDF</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isScanBusy}
-                  data-testid={`sheet-book-info-${actionSheetBook.id}`}
-                  onClick={() => {
-                    const id = actionSheetBook.id;
-                    closeSheet();
-                    onFetchBookInfo(id);
-                  }}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 disabled:opacity-50"
-                >
-                  {cachedInfo ? (
-                    <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white shrink-0 ${isScanBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  ) : (
-                    <Library className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="truncate">
-                    {cachedInfo
-                      ? isOnline
-                        ? 'Refresh Book Info (Open Library)'
-                        : 'Refresh Local Summary'
-                      : 'Fetch Book Info'}
-                  </span>
                 </button>
 
                 {!isMissingPdf && (
@@ -885,25 +591,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           onCancelIndexing();
                         } else {
                           onIndexBookOffline(id, {
-                            upgradeLegacyOnly: indexedPct >= 100 && legacyIndexedPages > 0,
-                            forceReindex: indexedPct >= 100 && legacyIndexedPages === 0,
+                            forceReindex: indexedPct >= 100,
                           });
                         }
                       }}
-                      className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center justify-between gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 disabled:opacity-50"
+                      className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center justify-between gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-50"
                     >
                       <span className="inline-flex items-center gap-3 min-w-0">
                         <SearchCheck className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
                         <span className="truncate">
                           {isIndexingThis
                             ? 'Stop Indexing'
-                            : indexedPct >= 100 && legacyIndexedPages > 0
-                            ? 'Upgrade Offline Index to v2'
                             : indexedPct >= 100
-                            ? 'Rebuild Offline Index v2'
-                            : indexedPages > 0
-                            ? 'Resume Offline Indexing'
-                            : 'Index Full Text Offline'}
+                              ? 'Rebuild Search Index'
+                              : indexedPages > 0
+                                ? 'Resume Search Indexing'
+                                : 'Index Full Text Offline'}
                         </span>
                       </span>
                       <span className="font-mono-num text-xs text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300 shrink-0">
@@ -920,7 +623,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         closeSheet();
                         onDeepScanStructure(id);
                       }}
-                      className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 disabled:opacity-50"
+                      className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-50"
                     >
                       <ScanText className="w-4 h-4 text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
                       <span className="truncate">Deep Scan Structure (Offline TOC)</span>
@@ -936,7 +639,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     closeSheet();
                     onRelinkPdf(id);
                   }}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
                 >
                   <Link2 className="w-4 h-4 text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
                   <span className="truncate">Relink Local PDF File</span>
@@ -952,7 +655,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     closeSheet();
                     onDeleteBook(id);
                   }}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-rose-700 dark:text-rose-400 eink:text-black eink-dark:text-white hover:bg-rose-50 dark:hover:bg-rose-950/35 eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-left text-sm font-medium text-rose-700 dark:text-rose-400 eink:text-black eink-dark:text-white hover:bg-rose-50 dark:hover:bg-rose-950/35"
                 >
                   <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">Remove Textbook from Library</span>
@@ -963,7 +666,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         );
       })()}
 
-      {/* Structure & Quarantine Inspector Modal */}
+      {/* Outline & Core Reading Range Inspector Modal */}
       {inspectingBook && (
         <div
           role="dialog"
@@ -976,7 +679,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="w-full sm:max-w-2xl max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe"
           >
-            {/* Mobile sheet handle */}
             <div className="sm:hidden flex justify-center pt-2.5 pb-0.5" aria-hidden="true">
               <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
             </div>
@@ -990,28 +692,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {inspectingBook.title}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-                  Topics, offline structure scan &amp; page range
+                  Topics, offline structure scan &amp; core page range
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="Close topic inspector"
                 onClick={() => setInspectingBookId(null)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
-              {/* 100% Offline Deep Scan Structure Bar */}
+              {/* Deep Scan Bar */}
               <div className="rounded-xl bg-[#1E4D45]/[0.05] dark:bg-[#4DA897]/10 eink:bg-white eink-dark:bg-black border border-[#1E4D45]/25 dark:border-[#4DA897]/30 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-3.5 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
                     Offline Deep Scan Structure
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 eink:text-neutral-800 eink-dark:text-neutral-300">
-                    Parses printed Table of Contents with page-offset calibration and typography headings — 100% offline.
+                    Parses printed Table of Contents and chapter headings for PDFs without bookmarks.
                   </p>
                 </div>
                 <button
@@ -1019,7 +721,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   disabled={scanBusyBookId === inspectingBook.id}
                   data-testid="deep-scan-structure-btn"
                   onClick={() => onDeepScanStructure(inspectingBook.id)}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors disabled:opacity-50 eink:disabled:opacity-100 eink:disabled:bg-white eink:disabled:text-neutral-700 eink:disabled:border-[1.5px] eink:disabled:border-dashed eink:disabled:border-black eink-dark:disabled:opacity-100 eink-dark:disabled:bg-black eink-dark:disabled:text-neutral-300 eink-dark:disabled:border-[1.5px] eink-dark:disabled:border-dashed eink-dark:disabled:border-white shrink-0 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors disabled:opacity-50 shrink-0 whitespace-nowrap"
                 >
                   <ScanText
                     className={`w-3.5 h-3.5 ${scanBusyBookId === inspectingBook.id ? 'animate-pulse' : ''}`}
@@ -1076,117 +778,55 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="min-h-[40px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors"
+                    className="min-h-[40px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors"
                   >
                     Apply
                   </button>
                 </div>
               </form>
 
-              {/* Active Clinical Topics */}
+              {/* Active Topics */}
               <div>
                 <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
-                  Active Sections ({inspectingBook.topics.filter((t) => !t.excluded).length})
+                  Active Topics ({inspectingBook.topics.filter((t) => !t.excluded).length})
                 </h3>
                 <div className="mt-2 divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white border border-slate-200/80 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white rounded-xl overflow-hidden">
                   {inspectingBook.topics
                     .filter((t) => !t.excluded)
                     .map((topic) => (
-                      <div key={topic.id} className="px-3.5 py-2.5 space-y-2">
-                        <div className="flex items-center justify-between gap-2 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInspectingBookId(null);
-                              onOpenBook(inspectingBook.id, topic.startPage, topic.id);
-                            }}
-                            className="min-w-0 flex-1 text-left group"
-                          >
-                            <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white group-hover:text-[#1E4D45] dark:group-hover:text-[#66BFAF] eink:group-hover:underline eink-dark:group-hover:underline truncate">
-                              {topic.title}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 font-mono-num">
-                              pp. {topic.startPage}–{topic.endPage} ({topic.pageCount}p)
-                              {topic.status === 'completed' ? ` · ${topic.confidence}` : ''}
-                            </p>
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTagEditorTopicId((cur) => (cur === topic.id ? null : topic.id))
-                              }
-                              className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-                            >
-                              Tags{topic.rotationTags?.length ? ` (${topic.rotationTags.length})` : ''}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleTopicExcluded(inspectingBook, topic.id)}
-                              className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-                            >
-                              Hide
-                            </button>
-                          </div>
-                        </div>
-                        {tagEditorTopicId === topic.id && (
-                          <div className="pt-1.5 space-y-2">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {ROTATION_TAG_GROUPS.map((group) => {
-                                const isSelectedTab = activeTagCategory === group.id;
-                                return (
-                                  <button
-                                    key={group.id}
-                                    type="button"
-                                    onClick={() => setActiveTagCategory(group.id)}
-                                    className={`min-h-[30px] px-2.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide border ${
-                                      isSelectedTab
-                                        ? 'bg-slate-800 dark:bg-slate-200 eink:bg-black eink-dark:bg-white text-white dark:text-slate-900 eink:text-white eink-dark:text-black border-transparent'
-                                        : 'bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white'
-                                    }`}
-                                  >
-                                    {group.shortLabel}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {(
-                                ROTATION_TAG_GROUPS.find((g) => g.id === activeTagCategory) ??
-                                ROTATION_TAG_GROUPS[0]
-                              ).tags.map((preset) => {
-                                const selected = (topic.rotationTags ?? []).some(
-                                  (x) => x.toLowerCase() === preset.toLowerCase()
-                                );
-                                return (
-                                  <button
-                                    key={preset}
-                                    type="button"
-                                    onClick={() =>
-                                      handleToggleTopicTag(inspectingBook, topic.id, preset)
-                                    }
-                                    className={`min-h-[32px] px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
-                                      selected
-                                        ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black border-transparent'
-                                        : 'bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white'
-                                    }`}
-                                  >
-                                    {preset}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
+                      <div key={topic.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectingBookId(null);
+                            onOpenBook(inspectingBook.id, topic.startPage, topic.id);
+                          }}
+                          className="min-w-0 flex-1 text-left group"
+                        >
+                          <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white group-hover:text-[#1E4D45] dark:group-hover:text-[#66BFAF] truncate">
+                            {topic.title}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 font-mono-num">
+                            pp. {topic.startPage}–{topic.endPage} ({topic.pageCount}p)
+                            {topic.status === 'completed' ? ` · ${topic.confidence}` : ''}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleTopicExcluded(inspectingBook, topic.id)}
+                          className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] shrink-0"
+                        >
+                          Hide
+                        </button>
                       </div>
                     ))}
                 </div>
               </div>
 
-              {/* Quarantined Boilerplate */}
+              {/* Excluded Topics */}
               <div>
                 <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
-                  Excluded ({inspectingBook.topics.filter((t) => t.excluded).length})
+                  Hidden ({inspectingBook.topics.filter((t) => t.excluded).length})
                 </h3>
                 <div className="mt-2 divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white border border-slate-200/70 dark:border-[#1E252D] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white rounded-xl overflow-hidden">
                   {inspectingBook.topics
@@ -1210,7 +850,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleToggleTopicExcluded(inspectingBook, topic.id)}
-                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
+                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] shrink-0"
                         >
                           <Check className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Include</span>

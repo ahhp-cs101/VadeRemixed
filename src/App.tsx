@@ -16,20 +16,11 @@ import { getAppIconSrc } from './lib/displayTheme';
 import type { RelinkCandidateFile } from './lib/batchRelink';
 import { isNativeAndroid } from './lib/nativeSafBridge';
 import { useBackHandler } from './lib/backNavigation';
-import {
-  buildMergedDynamicConcepts,
-  loadUserConceptAliases,
-  saveUserConceptAliases,
-  type UserConceptAliasEntry,
-} from './lib/customConcepts';
-import { setDynamicClinicalConcepts } from './lib/clinicalOntology';
-import { resolveBookArchetype } from './lib/bookArchetypeEngine';
-import { intelligenceEngine } from './lib/intelligenceClient';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useStudyWorkspace } from './hooks/useStudyWorkspace';
 import { useIndexingController } from './hooks/useIndexingController';
 import { useRelinkAndRestore } from './hooks/useRelinkAndRestore';
-import { TodayView } from './components/TodayView';
+import { ExploreView } from './components/ExploreView';
 import { LibraryView } from './components/LibraryView';
 import { NotebookView } from './components/NotebookView';
 import { ReviewView } from './components/ReviewView';
@@ -40,8 +31,10 @@ import { BookMetadataModal } from './components/BookMetadataModal';
 import { DeleteBookModal } from './components/DeleteBookModal';
 import { JobAlertModal } from './components/JobAlertModal';
 import { WorkspacePreferencesDrawer } from './components/WorkspacePreferencesDrawer';
-import { ConceptDossierModal, type SmartCardSeed } from './components/ConceptDossierModal';
-import { SmartClozeComposerModal } from './components/SmartClozeComposerModal';
+import {
+  SmartClozeComposerModal,
+  type SmartCardSeed,
+} from './components/SmartClozeComposerModal';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
@@ -51,33 +44,14 @@ export default function App() {
   const [backupModalInitialTab, setBackupModalInitialTab] = useState<'sync' | 'health'>('sync');
   const [jobAlert, setJobAlert] = useState<JobAlertItem | null>(null);
   const [libraryStatusMessage, setLibraryStatusMessage] = useState<string | null>(null);
-  const [dossierQuery, setDossierQuery] = useState<string | null>(null);
   const [smartClozeSeed, setSmartClozeSeed] = useState<SmartCardSeed | null>(null);
-  const [userConceptAliases, setUserConceptAliases] = useState<UserConceptAliasEntry[]>(() =>
-    loadUserConceptAliases()
-  );
 
   const isOnline = useOnlineStatus();
   const workspace = useStudyWorkspace();
 
-  const mergedDynamicConcepts = useMemo(
-    () => buildMergedDynamicConcepts(workspace.books, userConceptAliases),
-    [workspace.books, userConceptAliases]
-  );
-
-  useEffect(() => {
-    setDynamicClinicalConcepts(mergedDynamicConcepts);
-    void intelligenceEngine.syncDynamicConcepts(mergedDynamicConcepts).catch(() => {});
-  }, [mergedDynamicConcepts]);
-
-  const handleChangeUserConceptAliases = useCallback((next: UserConceptAliasEntry[]) => {
-    setUserConceptAliases(next);
-    saveUserConceptAliases(next);
-  }, []);
-
   const resolvedSmartClozeSeed = useMemo<SmartCardSeed | null>(() => {
     if (!smartClozeSeed) return null;
-    if (smartClozeSeed.bookArchetype && smartClozeSeed.contextBreadcrumb) {
+    if (smartClozeSeed.contextBreadcrumb) {
       return smartClozeSeed;
     }
     const matchedBook = workspace.books.find((b) => b.id === smartClozeSeed.bookId);
@@ -92,7 +66,6 @@ export default function App() {
       );
     return {
       ...smartClozeSeed,
-      bookArchetype: smartClozeSeed.bookArchetype ?? resolveBookArchetype(matchedBook),
       contextBreadcrumb: smartClozeSeed.contextBreadcrumb ?? matchedTopic?.contextBreadcrumb,
     };
   }, [smartClozeSeed, workspace.books]);
@@ -110,7 +83,6 @@ export default function App() {
 
   const relink = useRelinkAndRestore({
     loading: workspace.loading,
-    isOnline,
     books: workspace.books,
     setBooks: workspace.setBooks,
     booksRef: workspace.booksRef,
@@ -124,12 +96,6 @@ export default function App() {
     setReaderState: workspace.setReaderState,
     setReaderAnnotations: workspace.setReaderAnnotations,
     setActiveTab,
-    setPreferredBookId: workspace.setPreferredBookId,
-    setPinnedTopicOverride: workspace.setPinnedTopicOverride,
-    setSkippedTopicIds: workspace.setSkippedTopicIds,
-    setActivePassageIndex: workspace.setActivePassageIndex,
-    setActiveSubSectionIndex: workspace.setActiveSubSectionIndex,
-    setDrawNonce: workspace.setDrawNonce,
     setStorageInfo: workspace.setStorageInfo,
     missingPdfBookIds: workspace.missingPdfBookIds,
     autoBackupSettings: workspace.autoBackupSettings,
@@ -143,7 +109,7 @@ export default function App() {
     setJobAlert,
   });
 
-  // Android back gesture on Library/Notebook/Review returns to Today before backgrounding
+  // Android back gesture on Library/Notebook/Review returns to Explore before backgrounding
   useBackHandler(
     () => {
       if (activeTab !== 'today') {
@@ -180,6 +146,14 @@ export default function App() {
     [workspace.completeTopicCore, relink.maybeRunSessionCompleteAutoBackup]
   );
 
+  const handleTriggerQuickImport = useCallback(() => {
+    if (isNativeAndroid()) {
+      void relink.handleNativeSafPick();
+    } else {
+      relink.quickFileInputRef.current?.click();
+    }
+  }, [relink]);
+
   return (
     <div
       data-display-theme={workspace.displayTheme}
@@ -193,12 +167,12 @@ export default function App() {
         Skip to main content
       </a>
 
-      {/* Polite Screen-Reader Status Region for Background Indexing & Library Tasks */}
+      {/* Polite Screen-Reader Status Region */}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {relink.importingStatus || indexing.indexingProgressLabel || libraryStatusMessage || ''}
       </div>
 
-      {/* Hidden quick-add input for header/library actions */}
+      {/* Hidden quick-add input */}
       <input
         ref={relink.quickFileInputRef}
         type="file"
@@ -214,7 +188,7 @@ export default function App() {
         }}
       />
 
-      {/* Hidden relink PDF input for single-book missing/moved local PDF recovery */}
+      {/* Hidden relink PDF input */}
       <input
         ref={relink.relinkFileInputRef}
         type="file"
@@ -230,7 +204,7 @@ export default function App() {
         }}
       />
 
-      {/* Hidden multi-file / folder input fallback for web Auto-Relink Folder */}
+      {/* Hidden batch-relink folder fallback */}
       <input
         ref={relink.batchRelinkFolderInputRef}
         type="file"
@@ -259,10 +233,10 @@ export default function App() {
         }}
       />
 
-      {/* Top Bar — strictly 3 calm zones + safe-area top inset */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 pt-safe bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white">
         <div className="mx-auto min-h-[56px] md:min-h-[60px] py-1.5 max-w-6xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-6">
-          {/* Zone 1: Clean Brand Mark & Single-Line Wordmark */}
+          {/* Brand */}
           <button
             type="button"
             onClick={() => setActiveTab('today')}
@@ -280,17 +254,17 @@ export default function App() {
             </span>
           </button>
 
-          {/* Zone 2: Clean single-line text nav links (Desktop) */}
+          {/* Desktop Navigation */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-6 text-sm font-medium"
           >
             {(
               [
-                { id: 'today', label: 'Today' },
+                { id: 'today', label: 'Explore' },
                 { id: 'library', label: 'Library' },
                 { id: 'notebook', label: 'Notebook' },
-                { id: 'review', label: `Review (${workspace.filteredDueCards.length})` },
+                { id: 'review', label: `Review (${workspace.dueCards.length})` },
               ] as const
             ).map((item) => {
               const active = activeTab === item.id;
@@ -303,7 +277,7 @@ export default function App() {
                   className={`min-h-[44px] px-2 py-1 rounded-t-lg border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white text-[#14191F] dark:text-white eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:text-slate-900 dark:hover:text-slate-100 eink:hover:text-black eink-dark:hover:text-white'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {item.label}
@@ -312,14 +286,14 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Global Search + Unified Workspace Preferences Drawer Trigger */}
+          {/* Search + Display/Settings Trigger */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShowGlobalSearch(true)}
               aria-label="Global search"
-              title="Search textbooks, highlights & cards (Ctrl+K)"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 text-xs font-medium transition-colors shrink-0"
+              title="Search textbooks, highlights & flashcards (Ctrl+K)"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
             >
               <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Search</span>
@@ -328,31 +302,15 @@ export default function App() {
               type="button"
               data-testid="preferences-drawer-trigger"
               onClick={() => setShowPreferencesDrawer(true)}
-              aria-label={
-                workspace.autoBackupSettings.lastAutoBackupError
-                  ? 'Workspace preferences and display settings (auto-backup needs attention)'
-                  : workspace.autoBackupDue
-                  ? 'Workspace preferences and display settings (backup due)'
-                  : 'Workspace preferences and display settings'
-              }
-              title="Display, comfort size, rotation focus & backups"
-              className="relative inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 text-xs font-medium transition-colors shrink-0"
+              aria-label="Display and settings"
+              title="Display themes, ergonomics & backups"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
             >
               <SlidersHorizontal
                 className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
                 aria-hidden="true"
               />
-              <span className="hidden sm:inline">Preferences</span>
-              {(workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)) && (
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full eink:bg-black eink-dark:bg-white shrink-0 ${
-                    workspace.autoBackupSettings.lastAutoBackupError
-                      ? 'bg-rose-500 dark:bg-rose-400'
-                      : 'bg-amber-500 dark:bg-amber-400'
-                  }`}
-                />
-              )}
+              <span className="hidden sm:inline">Display</span>
             </button>
           </div>
         </div>
@@ -376,73 +334,33 @@ export default function App() {
         {workspace.loading ? (
           <div className="mx-auto max-w-6xl px-6 py-20 flex items-center justify-center gap-3 text-sm text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
             <span className="h-4 w-4 rounded-full border-2 border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white border-t-transparent animate-spin" />
-            <span>Preparing your offline medical library...</span>
+            <span>Opening your medical library…</span>
           </div>
         ) : activeTab === 'today' ? (
-          <TodayView
-            books={
-              workspace.rotationFilteredBooks.length > 0
-                ? workspace.rotationFilteredBooks
-                : workspace.books
-            }
-            allBooks={workspace.books}
-            activeBookId={workspace.activeBookId}
-            onSelectActiveBook={workspace.handleSelectActiveBook}
-            pick={workspace.todaysPick}
-            granularity={workspace.granularity}
-            onChangeGranularity={workspace.handleChangeGranularity}
-            activePassageIndex={workspace.activePassageIndex}
-            onNextPassage={workspace.handleNextPassage}
-            activeSubSectionIndex={workspace.activeSubSectionIndex}
-            onNextSubSection={workspace.handleNextSubSection}
-            lengthPreference={workspace.lengthPref}
-            onChangeLengthPreference={workspace.setLengthPref}
-            onNextPick={workspace.handleNextPick}
-            passageAnalyzing={workspace.passageAnalyzing}
-            onBeginReading={(bookId, topicId, startPage, targetYFraction, targetPassageLabel) =>
-              workspace.handleOpenBook(
-                bookId,
-                startPage,
-                topicId,
-                targetYFraction,
-                targetPassageLabel
-              )
-            }
-            onOpenReview={() => setActiveTab('review')}
-            onOpenLibrary={() => setActiveTab('library')}
-            dueCards={workspace.filteredDueCards}
+          <ExploreView
+            books={workspace.books}
+            dueCards={workspace.dueCards}
             allCards={workspace.cards}
             allAnnotations={workspace.allAnnotations}
             indexedPagesByBook={indexing.indexedPagesByBook}
-            recentLogs={workspace.logs}
-            rotationFocus={workspace.rotationFocus}
-            onChangeRotationFocus={workspace.handleChangeRotationFocus}
-            onOpenTopicLocation={workspace.handleOpenBook}
-            onOpenIndexSettings={() => openBackupModal('health')}
-            onOpenPreferences={() => setShowPreferencesDrawer(true)}
-            onOpenConceptDossier={(q) => setDossierQuery(q)}
-            onBuildSmartCard={(seed) => setSmartClozeSeed(seed)}
+            onOpenBook={workspace.handleOpenBook}
+            onOpenReview={() => setActiveTab('review')}
+            onOpenLibrary={() => setActiveTab('library')}
+            onImportPdf={handleTriggerQuickImport}
+            onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
           />
         ) : activeTab === 'library' ? (
           <LibraryView
             books={workspace.books}
-            activeBookId={workspace.activeBookId}
-            onSelectActiveBook={(bookId) => {
-              workspace.handleSelectActiveBook(bookId);
-              setActiveTab('today');
-            }}
             importingStatus={relink.importingStatus}
             storageInfo={workspace.storageInfo}
-            isOnline={isOnline}
             scanBusyBookId={relink.scanBusyBookId}
             libraryStatusMessage={libraryStatusMessage}
             missingPdfBookIds={workspace.missingPdfBookIds}
             savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
             indexedCountsByBook={workspace.indexedCountsByBook}
-            indexStatsByBook={workspace.storageHealth?.indexStatsByBook}
             indexingBookId={indexing.indexingBookId}
             indexingProgressLabel={indexing.indexingProgressLabel}
-            onFetchBookInfo={(bookId) => void relink.handleFetchBookInfo(bookId)}
             onEditBookInfo={(bookId) => relink.setEditingBookInfoId(bookId)}
             onDeepScanStructure={(bookId) => void relink.handleDeepScanStructure(bookId)}
             onRelinkPdf={(bookId) => void relink.handleRelinkBookPdf(bookId)}
@@ -477,7 +395,7 @@ export default function App() {
           />
         ) : (
           <ReviewView
-            cards={workspace.rotationFilteredCards}
+            cards={workspace.cards}
             nowMs={workspace.reviewClockNow}
             canUndoGrade={workspace.canUndoGrade}
             lastGradedRating={workspace.lastGradedRating}
@@ -488,7 +406,6 @@ export default function App() {
               Boolean(workspace.activeReaderBook) ||
               showGlobalSearch ||
               showBackupModal ||
-              dossierQuery !== null ||
               Boolean(smartClozeSeed) ||
               Boolean(relink.deletingBookId) ||
               Boolean(relink.activeMetadataModalBook) ||
@@ -511,10 +428,6 @@ export default function App() {
                 pageNumber: 1,
               })
             }
-            activeRotationTag={workspace.rotationFocus.activeTag}
-            onClearRotationFilter={() =>
-              workspace.handleChangeRotationFocus({ ...workspace.rotationFocus, activeTag: null })
-            }
           />
         )}
       </main>
@@ -536,7 +449,7 @@ export default function App() {
               }`}
             >
               <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full px-1">Today</span>
+              <span className="truncate max-w-full px-1">Explore</span>
             </button>
             <button
               type="button"
@@ -573,20 +486,22 @@ export default function App() {
             >
               <Layers className="w-5 h-5 shrink-0" aria-hidden="true" />
               <span className="truncate max-w-full px-1">
-                Review ({workspace.filteredDueCards.length})
+                Review ({workspace.dueCards.length})
               </span>
             </button>
           </div>
         </nav>
       )}
 
-      {/* Full-Viewport Distraction-Free PDF Reader */}
+      {/* Full-Viewport PDF Reader */}
       {workspace.activeReaderBook && workspace.readerState && (
         <PdfReaderView
           key={`${workspace.activeReaderBook.id}-${relink.relinkNonce}`}
           book={workspace.activeReaderBook}
           initialPage={workspace.readerState.pageNumber}
           initialReflowMode={workspace.readerState.initialReflowMode}
+          initialScrollTop={workspace.readerState.initialScrollTop}
+          initialZoom={workspace.readerState.initialZoom}
           activeTopicId={workspace.readerState.topicId}
           targetYFraction={workspace.readerState.targetYFraction}
           targetPassageLabel={workspace.readerState.targetPassageLabel}
@@ -596,6 +511,7 @@ export default function App() {
           allAnnotations={workspace.allAnnotations}
           allCards={workspace.cards}
           indexedPagesByBook={indexing.indexedPagesByBook}
+          openTabs={workspace.openReaderTabs}
           crossBookReturnEntry={
             workspace.crossBookReturnStack.length > 0
               ? workspace.crossBookReturnStack[workspace.crossBookReturnStack.length - 1]
@@ -604,10 +520,10 @@ export default function App() {
           displayTheme={workspace.displayTheme}
           readerHandedness={workspace.readerHandedness}
           onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
-          onBack={() => {
-            workspace.setCrossBookReturnStack([]);
-            workspace.setReaderState(null);
-          }}
+          onBack={workspace.handleCloseReader}
+          onSwitchTab={workspace.handleSwitchReaderTab}
+          onAddTab={workspace.handleAddReaderTab}
+          onCloseTab={workspace.handleCloseReaderTab}
           onPageChange={workspace.handleReaderPageChange}
           onAddAnnotation={workspace.handleAddAnnotation}
           onUpdateAnnotation={workspace.handleUpdateAnnotation}
@@ -633,14 +549,13 @@ export default function App() {
         />
       )}
 
-      {/* Global Search across Textbooks, PDF Pages, Highlights & Flashcards */}
+      {/* Global Search */}
       <GlobalSearchModal
         open={showGlobalSearch}
         books={workspace.books}
         annotations={workspace.allAnnotations}
         cards={workspace.cards}
         indexedCountsByBook={workspace.indexedCountsByBook}
-        userConceptAliases={userConceptAliases}
         getBookPdfSource={workspace.getBookPdfSource}
         onClose={() => setShowGlobalSearch(false)}
         onOpenLocation={(bookId, pageNumber, topicId) =>
@@ -650,11 +565,9 @@ export default function App() {
           workspace.setReaderState(null);
           setActiveTab('review');
         }}
-        onOpenConceptDossier={(q) => setDossierQuery(q)}
-        onLivePagesIndexed={() => void workspace.refreshStorageDiagnostics()}
       />
 
-      {/* Offline Backup, Cross-Device Sync & Storage Health Modal */}
+      {/* Backup & Search Index Modal */}
       <BackupRestoreModal
         open={showBackupModal}
         initialTab={backupModalInitialTab}
@@ -664,13 +577,11 @@ export default function App() {
         logs={workspace.logs}
         onClose={() => setShowBackupModal(false)}
         onRestoreBackup={relink.handleRestoreBackup}
-        onRestoreIndexBackup={relink.handleRestoreIndexBackup}
         autoBackupSettings={workspace.autoBackupSettings}
         onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
         onPickAutoBackupFolder={relink.handlePickAutoBackupFolder}
         onRunAutoBackupNow={relink.handleRunAutoBackupNow}
         storageHealth={workspace.storageHealth}
-        intelligenceStatus={indexing.intelligenceStatus}
         savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
         indexingBusy={Boolean(indexing.indexingBookId)}
         indexingStatusLabel={indexing.indexingProgressLabel}
@@ -678,9 +589,6 @@ export default function App() {
         onPurgeOrphanedImages={workspace.handlePurgeOrphanedImages}
         onIndexAllBooksOffline={() => indexing.handleIndexAllBooksOffline()}
         onIndexSingleBook={(bookId, opts) => indexing.handleIndexBookOffline(bookId, opts)}
-        onUpgradeAllLegacyIndexes={() =>
-          indexing.handleIndexAllBooksOffline({ upgradeLegacyOnly: true })
-        }
         onCancelIndexing={indexing.handleCancelIndexing}
         onClearSearchIndex={indexing.handleClearSearchIndex}
         onAutoRelinkMissingPdfs={relink.handleAutoRelinkMissingPdfs}
@@ -688,32 +596,9 @@ export default function App() {
           workspace.setReaderState(null);
           setActiveTab('library');
         }}
-        onReoptimizeAllBooks={workspace.handleReoptimizeAllBooks}
       />
 
-      {/* Zero-Cloud Clinical Concept Dossier & Cross-Book Discrepancy Comparator */}
-      <ConceptDossierModal
-        open={dossierQuery !== null}
-        initialQuery={dossierQuery ?? ''}
-        books={workspace.books}
-        annotations={workspace.allAnnotations}
-        cards={workspace.cards}
-        indexedCountsByBook={workspace.indexedCountsByBook}
-        userConceptAliases={userConceptAliases}
-        getBookPdfSource={workspace.getBookPdfSource}
-        indexingBusy={Boolean(indexing.indexingBookId)}
-        indexingProgressLabel={indexing.indexingProgressLabel}
-        onIndexRemainingBooks={() => void indexing.handleIndexRemainingBooksOffline()}
-        onLivePagesIndexed={() => void workspace.refreshStorageDiagnostics()}
-        onClose={() => setDossierQuery(null)}
-        onOpenLocation={(bookId, pageNumber, topicId) =>
-          workspace.handleOpenBook(bookId, pageNumber, topicId)
-        }
-        onOpenSmartCloze={(seed) => setSmartClozeSeed(seed)}
-        onOpenIndexSettings={() => openBackupModal('health')}
-      />
-
-      {/* 1-Tap Zero-AI Smart Cloze & Q&A Flashcard Composer */}
+      {/* Smart Cloze & Q&A Flashcard Composer */}
       <SmartClozeComposerModal
         open={Boolean(resolvedSmartClozeSeed)}
         seed={resolvedSmartClozeSeed}
@@ -732,14 +617,14 @@ export default function App() {
         }}
       />
 
-      {/* Smart Textbook Removal Modal */}
+      {/* Textbook Removal Modal */}
       <DeleteBookModal
         impact={relink.deletingBookImpact}
         onClose={() => relink.setDeletingBookId(null)}
         onConfirm={relink.handleConfirmDeleteBook}
       />
 
-      {/* Textbook Metadata Review (on Import) & Book Info Editor + Fixed-Metadata PDF Export */}
+      {/* Book Info Editor + Fixed-Metadata PDF Export */}
       <BookMetadataModal
         open={Boolean(relink.activeMetadataModalBook)}
         mode={relink.activeMetadataModalMode}
@@ -750,17 +635,15 @@ export default function App() {
             ? { current: relink.activeReviewItem.queueIndex, total: relink.activeReviewItem.queueTotal }
             : undefined
         }
-        isOnline={isOnline}
         onClose={relink.handleCloseMetadataModal}
         onSkipRemaining={
           relink.activeReviewItem ? () => relink.setMetadataReviewQueue([]) : undefined
         }
         onSave={relink.handleSaveBookMetadata}
         onExportFixedPdf={relink.handleExportFixedMetadataPdf}
-        onReoptimizeTopics={workspace.handleReoptimizeBookTopics}
       />
 
-      {/* Unified Workspace Preferences Drawer */}
+      {/* Display & Settings Drawer */}
       <WorkspacePreferencesDrawer
         open={showPreferencesDrawer}
         onClose={() => setShowPreferencesDrawer(false)}
@@ -770,11 +653,6 @@ export default function App() {
         onChangeUiTextScale={workspace.handleChangeUiTextScale}
         readerHandedness={workspace.readerHandedness}
         onChangeReaderHandedness={workspace.handleChangeReaderHandedness}
-        books={workspace.books}
-        rotationFocus={workspace.rotationFocus}
-        onChangeRotationFocus={workspace.handleChangeRotationFocus}
-        userConceptAliases={userConceptAliases}
-        onChangeUserConceptAliases={handleChangeUserConceptAliases}
         autoBackupDue={workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)}
         onOpenBackup={() => openBackupModal('sync')}
         onOpenStorageHealth={() => openBackupModal('health')}
@@ -797,8 +675,8 @@ export default function App() {
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
                   {indexing.autoIndexPaused
-                    ? `Auto-indexing paused (${indexing.autoIndexQueue.length} queued)`
-                    : 'Quietly indexing for instant search'}
+                    ? `Indexing paused (${indexing.autoIndexQueue.length} queued)`
+                    : 'Indexing textbooks for search'}
                 </p>
                 {indexing.autoIndexProgressLabel && !indexing.autoIndexPaused && (
                   <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
@@ -833,7 +711,7 @@ export default function App() {
           </div>
         )}
 
-      {/* Task / Background Job Error & Warning Pop-Up Modal */}
+      {/* Task / Background Job Error & Warning Modal */}
       <JobAlertModal
         alert={jobAlert}
         onDismiss={() => setJobAlert(null)}

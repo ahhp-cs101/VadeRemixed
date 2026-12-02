@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyCorePageRange,
+  buildExploreTopicFeed,
   buildTopicsFromHeadings,
   buildTopicsFromOutline,
   classifyBoilerplateTitle,
@@ -345,4 +346,87 @@ test('findTopicForPage and detectTopicTransition scale accurately across 3,000+ 
   assert.equal(transition.fromTopic?.id, 't_1500');
   assert.equal(transition.toTopic.id, 't_1501');
 });
+
+test('buildExploreTopicFeed interleaves topics fairly across books, filters cleanly, and supports deterministic shuffle', () => {
+  const books: TextbookMeta[] = [
+    {
+      id: 'miller',
+      title: "Miller's Anesthesia",
+      fileName: 'miller.pdf',
+      fileSizeBytes: 50_000_000,
+      totalPages: 400,
+      addedAt: 1000,
+      detectionMethod: 'outline',
+      coreStartPage: 10,
+      coreEndPage: 390,
+      unsavedAnnotationCount: 0,
+      visitedPages: [20, 21],
+      topics: [
+        { id: 'm_ex', bookId: 'miller', title: 'Preface', startPage: 1, endPage: 5, pageCount: 5, depth: 0, excluded: true, status: 'unread', readCount: 0 },
+        { id: 'm1', bookId: 'miller', title: 'Airway Management', startPage: 10, endPage: 18, pageCount: 9, depth: 0, excluded: false, status: 'completed', readCount: 1 },
+        { id: 'm2', bookId: 'miller', title: 'Neuromuscular Blockade', startPage: 20, endPage: 25, pageCount: 6, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+        { id: 'm3', bookId: 'miller', title: 'Volatile Anesthetics', startPage: 30, endPage: 38, pageCount: 9, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+      ],
+    },
+    {
+      id: 'stoelting',
+      title: 'Stoelting Pharmacology',
+      fileName: 'stoelting.pdf',
+      fileSizeBytes: 30_000_000,
+      totalPages: 300,
+      addedAt: 2000,
+      detectionMethod: 'outline',
+      coreStartPage: 5,
+      coreEndPage: 290,
+      unsavedAnnotationCount: 0,
+      visitedPages: [],
+      topics: [
+        { id: 's1', bookId: 'stoelting', title: 'Local Anesthetics', startPage: 5, endPage: 14, pageCount: 10, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+        { id: 's2', bookId: 'stoelting', title: 'Opioid Pharmacology', startPage: 15, endPage: 24, pageCount: 10, depth: 0, excluded: false, status: 'unread', readCount: 0 },
+      ],
+    },
+  ];
+
+  // Surfaces in-progress topics first, then round-robin interleaves across textbooks, excluding quarantined topics
+  const all = buildExploreTopicFeed(books);
+  assert.equal(all.totalActiveTopics, 5);
+  assert.equal(all.items.length, 5);
+  assert.deepEqual(all.countsByStatus, { all: 5, unread: 3, in_progress: 1, completed: 1 });
+  assert.ok(!all.items.some((i) => i.topic.id === 'm_ex'));
+  assert.equal(all.items[0].topic.id, 'm2'); // in_progress surfaced first
+  assert.deepEqual(
+    all.items.slice(1, 5).map((i) => i.book.id),
+    ['stoelting', 'miller', 'stoelting', 'miller']
+  );
+
+  // Status filters accurately separate completed, in_progress (from visitedPages), and unread
+  const completed = buildExploreTopicFeed(books, { status: 'completed' });
+  assert.deepEqual(completed.items.map((i) => i.topic.id), ['m1']);
+
+  const inProgress = buildExploreTopicFeed(books, { status: 'in_progress' });
+  assert.deepEqual(inProgress.items.map((i) => i.topic.id), ['m2']);
+  assert.equal(inProgress.items[0].visitedInTopic, 2);
+  assert.equal(inProgress.items[0].resumePage, 21);
+
+  const unread = buildExploreTopicFeed(books, { status: 'unread' });
+  assert.deepEqual(new Set(unread.items.map((i) => i.topic.id)), new Set(['m3', 's1', 's2']));
+
+  // Search query matches topic title or book title
+  const search = buildExploreTopicFeed(books, { query: 'local' });
+  assert.deepEqual(search.items.map((i) => i.topic.id), ['s1']);
+
+  // Book filter restricts to a single book
+  const singleBook = buildExploreTopicFeed(books, { bookId: 'stoelting' });
+  assert.deepEqual(singleBook.items.map((i) => i.topic.id), ['s1', 's2']);
+
+  // Seeded shuffle is deterministic and preserves all items
+  const shufA = buildExploreTopicFeed(books, { shuffleSeed: 12345 });
+  const shufB = buildExploreTopicFeed(books, { shuffleSeed: 12345 });
+  assert.deepEqual(
+    shufA.items.map((i) => i.topic.id),
+    shufB.items.map((i) => i.topic.id)
+  );
+  assert.equal(shufA.items.length, 5);
+});
+
 
