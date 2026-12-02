@@ -7,6 +7,7 @@ import {
   type BookMetadataDraft,
 } from '../lib/bookMetadata';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 
 interface BookMetadataModalProps {
   open: boolean;
@@ -63,6 +64,8 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
     setExportFeedback(null);
     setFormError(null);
   }, [open, book?.id, embeddedMetadata]);
+
+  useScrollLock(open && Boolean(book));
 
   useBackHandler(
     () => {
@@ -151,7 +154,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving && !exportStatus) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none"
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -200,7 +203,10 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
         </div>
 
         {/* Scrollable Form Body */}
-        <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-4"
+        >
           {showSourceComparison && (
             <div
               data-testid="embedded-metadata-notice"
@@ -221,7 +227,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setDraft((prev) => ({ ...prev, title: cleanedFilename }))}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
                     draft.title.trim() === cleanedFilename
                       ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:border-black eink:bg-black eink:text-white eink-dark:border-white eink-dark:bg-white eink-dark:text-black'
                       : 'border-slate-200 dark:border-[#2B3542] bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:border-black eink:text-black eink-dark:border-white eink-dark:text-white'
@@ -233,7 +239,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setDraft((prev) => ({ ...prev, title: rawEmbeddedTitle }))}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
                       draft.title.trim() === rawEmbeddedTitle
                         ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:border-black eink:bg-black eink:text-white eink-dark:border-white eink-dark:bg-white eink-dark:text-black'
                         : 'border-slate-200 dark:border-[#2B3542] bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:border-black eink:text-black eink-dark:border-white eink-dark:text-white'

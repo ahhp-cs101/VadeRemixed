@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DisplayTheme } from '../types/vade';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 import {
   UI_TEXT_SCALE_OPTIONS,
   type ReaderHandedness,
@@ -46,6 +47,8 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   onOpenBackup,
   onOpenStorageHealth,
 }) => {
+  useScrollLock(open);
+
   useBackHandler(
     () => {
       if (open) {
@@ -66,12 +69,12 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
       aria-modal="true"
       aria-labelledby="workspace-preferences-title"
       data-testid="preferences-drawer"
-      className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end bg-black/50 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end bg-black/50 backdrop-blur-xs overscroll-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe">
+      <div className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-tr-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe">
         {/* Mobile Sheet Grab Handle */}
         <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 eink:bg-black eink-dark:bg-white" />
@@ -109,7 +112,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-6"
+        >
           {/* 1. Display Mode */}
           <section aria-labelledby="pref-display-heading" className="space-y-2.5">
             <h3
@@ -200,7 +206,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                       aria-checked={active}
                       data-testid={`ui-scale-${opt.id}`}
                       onClick={() => onChangeUiTextScale(opt.id)}
-                      className={`min-h-[40px] px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`min-h-[40px] px-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'
@@ -248,7 +254,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                       aria-checked={active}
                       data-testid={`reader-handedness-${opt.id}`}
                       onClick={() => onChangeReaderHandedness(opt.id)}
-                      className={`min-h-[40px] px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'

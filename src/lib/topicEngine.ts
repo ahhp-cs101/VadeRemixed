@@ -981,6 +981,91 @@ export function scheduleTopicResurface(
 }
 
 /**
+ * Resets a completed or partially read/in-progress topic cleanly back to unread.
+ */
+export function markTopicUnread(topic: TopicSection): TopicSection {
+  return {
+    ...topic,
+    status: 'unread',
+    confidence: undefined,
+    lastReadAt: undefined,
+    nextDueAt: undefined,
+    readCount: 0,
+  };
+}
+
+/**
+ * Returns true when a topic is completed, in progress, or has tracked reading/page activity
+ * that can be reset back to unread.
+ */
+export function hasTopicReadingActivity(
+  topic: TopicSection,
+  visitedPages?: number[]
+): boolean {
+  const rawStatus = topic.status as string;
+  if (rawStatus === 'completed' || rawStatus === 'in_progress') return true;
+  if (topic.readCount > 0 || topic.lastReadAt !== undefined || topic.nextDueAt !== undefined || topic.confidence !== undefined) {
+    return true;
+  }
+  if (!visitedPages || visitedPages.length === 0) return false;
+  for (let i = 0; i < visitedPages.length; i++) {
+    const p = visitedPages[i];
+    if (p >= topic.startPage && p <= topic.endPage) return true;
+    if (p > topic.endPage) break;
+  }
+  return false;
+}
+
+/**
+ * Marks a single topic unread inside a textbook and clears visited page marks inside its span
+ * (unless covered by another still-completed topic).
+ */
+export function markTopicUnreadInBook(book: TextbookMeta, topicId: string): TextbookMeta {
+  const target = book.topics.find((t) => t.id === topicId);
+  if (!target) return book;
+
+  const updatedTopics = book.topics.map((t) => (t.id === topicId ? markTopicUnread(t) : t));
+  const otherCompleted = updatedTopics.filter(
+    (t) => t.id !== topicId && !t.excluded && (t.status as string) === 'completed'
+  );
+  const nextVisited = (book.visitedPages ?? []).filter((p) => {
+    if (p < target.startPage || p > target.endPage) return true;
+    return otherCompleted.some((other) => p >= other.startPage && p <= other.endPage);
+  });
+
+  return {
+    ...book,
+    topics: updatedTopics,
+    visitedPages: nextVisited,
+  };
+}
+
+/**
+ * Marks every topic in a textbook unread and clears visited page markers cleanly.
+ */
+export function markAllTopicsUnreadInBook(book: TextbookMeta): TextbookMeta {
+  return {
+    ...book,
+    topics: book.topics.map((t) => markTopicUnread(t)),
+    visitedPages: [],
+  };
+}
+
+/**
+ * Explicitly marks a topic completed or resets it back to unread when toggled by the user.
+ */
+export function toggleTopicCompleted(
+  topic: TopicSection,
+  confidence: ConfidenceLevel = 'solid',
+  nowMs: number = Date.now()
+): TopicSection {
+  if ((topic.status as string) === 'completed') {
+    return markTopicUnread(topic);
+  }
+  return scheduleTopicResurface(topic, confidence, nowMs);
+}
+
+/**
  * FSRS-inspired lightweight spaced repetition scheduling for built-in study cards.
  */
 export function scheduleFsrsCard(
@@ -1145,36 +1230,13 @@ export function recordVisitedPagesBatch(
   return { next, changed: true };
 }
 
-function lowerBoundNumber(sorted: number[], target: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid] < target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function upperBoundNumber(sorted: number[], target: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid] <= target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
 /**
- * Computes deterministic reading coverage for a single textbook topic based on
- * visited PDF pages and topic completion status.
- * Uses O(log V) binary search on sorted `visitedPages` so 2,600+ topic books stay instant.
+ * Computes reading status for a single textbook topic strictly from explicit user completion.
+ * Scrolling through PDF pages (`visitedPages`) does not mark a topic as read or completed.
  */
 export function computeTopicProgress(
   topic: TopicSection,
-  visitedPages?: number[]
+  _visitedPages?: number[]
 ): TopicProgress {
   const totalPages = Math.max(1, topic.endPage - topic.startPage + 1);
   if (topic.status === 'completed') {
@@ -1186,35 +1248,11 @@ export function computeTopicProgress(
     };
   }
 
-  if (!visitedPages || visitedPages.length === 0) {
-    return {
-      pagesRead: 0,
-      totalPages,
-      percent: 0,
-      state: 'unread',
-    };
-  }
-
-  // Fast O(log V) range count on sorted visitedPages (fallback scan only if caller passes unsorted array)
-  let pagesRead: number;
-  if (visitedPages.length <= 8) {
-    pagesRead = 0;
-    for (const p of visitedPages) {
-      if (p >= topic.startPage && p <= topic.endPage) pagesRead += 1;
-    }
-  } else {
-    const lo = lowerBoundNumber(visitedPages, topic.startPage);
-    const hi = upperBoundNumber(visitedPages, topic.endPage);
-    pagesRead = Math.max(0, hi - lo);
-  }
-  pagesRead = Math.min(totalPages, pagesRead);
-  const percent = Math.round((pagesRead / totalPages) * 100);
-
   return {
-    pagesRead,
+    pagesRead: 0,
     totalPages,
-    percent,
-    state: pagesRead > 0 ? 'in_progress' : 'unread',
+    percent: 0,
+    state: 'unread',
   };
 }
 
@@ -1435,6 +1473,7 @@ export function resolveReviewQueueState(
 }
 
 export type ExploreTopicStatusFilter = 'all' | 'unread' | 'in_progress' | 'completed';
+export type ExploreScopeMode = 'all' | 'multi' | 'single';
 
 export interface ExploreTopicFeedItem {
   book: TextbookMeta;
@@ -1442,39 +1481,8 @@ export interface ExploreTopicFeedItem {
   visitedInTopic: number;
   progressPct: number;
   derivedStatus: 'unread' | 'in_progress' | 'completed';
+  hasReadingActivity: boolean;
   resumePage: number;
-}
-
-function countVisitedInRange(sortedVisited: number[], startPage: number, endPage: number): {
-  count: number;
-  lastVisitedInRange: number | null;
-} {
-  if (sortedVisited.length === 0) return { count: 0, lastVisitedInRange: null };
-  // Lower bound for startPage
-  let lo = 0;
-  let hi = sortedVisited.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sortedVisited[mid] < startPage) lo = mid + 1;
-    else hi = mid;
-  }
-  const firstIdx = lo;
-  if (firstIdx >= sortedVisited.length || sortedVisited[firstIdx] > endPage) {
-    return { count: 0, lastVisitedInRange: null };
-  }
-  // Upper bound for endPage
-  lo = firstIdx;
-  hi = sortedVisited.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sortedVisited[mid] <= endPage) lo = mid + 1;
-    else hi = mid;
-  }
-  const lastIdx = lo - 1;
-  return {
-    count: Math.max(0, lastIdx - firstIdx + 1),
-    lastVisitedInRange: sortedVisited[lastIdx] ?? null,
-  };
 }
 
 function seededShuffle<T>(items: T[], seed: number): T[] {
@@ -1490,15 +1498,71 @@ function seededShuffle<T>(items: T[], seed: number): T[] {
   return out;
 }
 
+function resolveScopedBooks(
+  books: TextbookMeta[],
+  options?: {
+    scopeMode?: ExploreScopeMode;
+    bookId?: string | null;
+    bookIds?: string[] | null;
+  }
+): TextbookMeta[] {
+  const sortRecency = (list: TextbookMeta[]) =>
+    list.slice().sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
+
+  if (options?.bookId) {
+    return books.filter((b) => b.id === options.bookId);
+  }
+
+  const scopeMode = options?.scopeMode;
+  const bookIds = options?.bookIds ?? null;
+
+  if (scopeMode === 'single') {
+    const firstId = bookIds?.[0];
+    return firstId ? books.filter((b) => b.id === firstId) : [];
+  }
+
+  if (scopeMode === 'multi') {
+    if (!bookIds || bookIds.length === 0) return [];
+    const allowed = new Set(bookIds);
+    return sortRecency(books.filter((b) => allowed.has(b.id)));
+  }
+
+  if (bookIds && bookIds.length > 0 && scopeMode !== 'all') {
+    const allowed = new Set(bookIds);
+    return sortRecency(books.filter((b) => allowed.has(b.id)));
+  }
+
+  return sortRecency(books);
+}
+
+function matchesTopicQuery(
+  bookTitleLower: string,
+  topic: TopicSection,
+  queryTokens: string[]
+): boolean {
+  if (queryTokens.length === 0) return true;
+  const haystack = [
+    topic.title,
+    topic.chapterTitle ?? '',
+    topic.contextBreadcrumb?.join(' ') ?? '',
+    bookTitleLower,
+  ]
+    .join(' ')
+    .toLowerCase();
+  return queryTokens.every((tok) => haystack.includes(tok));
+}
+
 /**
  * Builds the browseable cross-textbook topic feed for the Explore home screen.
  * Interleaves topics across textbooks round-robin so large 2,000+ topic books never
- * drown out concise handbooks, and uses O(log V) binary search over sorted visitedPages.
+ * drown out concise handbooks. Topic completion reflects explicit user marking only.
  */
 export function buildExploreTopicFeed(
   books: TextbookMeta[],
   options?: {
+    scopeMode?: ExploreScopeMode;
     bookId?: string | null;
+    bookIds?: string[] | null;
     status?: ExploreTopicStatusFilter;
     query?: string;
     shuffleSeed?: number;
@@ -1508,25 +1572,18 @@ export function buildExploreTopicFeed(
   totalActiveTopics: number;
   countsByStatus: { all: number; unread: number; in_progress: number; completed: number };
 } {
-  const filterBookId = options?.bookId || null;
   const statusFilter: ExploreTopicStatusFilter = options?.status ?? 'all';
   const rawQuery = (options?.query ?? '').trim().toLowerCase();
   const queryTokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
   const shuffleSeed = options?.shuffleSeed ?? 0;
 
-  const targetBooks = filterBookId
-    ? books.filter((b) => b.id === filterBookId)
-    : books.slice().sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
+  const targetBooks = resolveScopedBooks(books, options);
 
   const countsByStatus = { all: 0, unread: 0, in_progress: 0, completed: 0 };
   const bucketsByBook: ExploreTopicFeedItem[][] = [];
   let totalActiveTopics = 0;
 
   for (const book of targetBooks) {
-    const sortedVisited =
-      book.visitedPages && book.visitedPages.length > 0
-        ? book.visitedPages.slice().sort((a, b) => a - b)
-        : [];
     const bookBucket: ExploreTopicFeedItem[] = [];
     const bookTitleLower = book.title.toLowerCase();
 
@@ -1534,37 +1591,17 @@ export function buildExploreTopicFeed(
       if (topic.excluded) continue;
       totalActiveTopics += 1;
 
-      if (queryTokens.length > 0) {
-        const haystack = [
-          topic.title,
-          topic.chapterTitle ?? '',
-          topic.contextBreadcrumb?.join(' ') ?? '',
-          bookTitleLower,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!queryTokens.every((tok) => haystack.includes(tok))) {
-          continue;
-        }
+      if (!matchesTopicQuery(bookTitleLower, topic, queryTokens)) {
+        continue;
       }
 
       const span = Math.max(1, topic.pageCount || topic.endPage - topic.startPage + 1);
-      const { count: visitedInTopic, lastVisitedInRange } = countVisitedInRange(
-        sortedVisited,
-        topic.startPage,
-        topic.endPage
-      );
-      const progressPct =
-        topic.status === 'completed'
-          ? 100
-          : Math.min(100, Math.round((visitedInTopic / span) * 100));
-
-      const derivedStatus: 'unread' | 'in_progress' | 'completed' =
-        topic.status === 'completed' || progressPct >= 90
-          ? 'completed'
-          : visitedInTopic > 0
-            ? 'in_progress'
-            : 'unread';
+      const isCompleted = (topic.status as string) === 'completed';
+      const progressPct = isCompleted ? 100 : 0;
+      const derivedStatus: 'unread' | 'in_progress' | 'completed' = isCompleted
+        ? 'completed'
+        : 'unread';
+      const hasActivity = hasTopicReadingActivity(topic, book.visitedPages);
 
       countsByStatus.all += 1;
       countsByStatus[derivedStatus] += 1;
@@ -1573,20 +1610,14 @@ export function buildExploreTopicFeed(
         continue;
       }
 
-      const resumePage =
-        lastVisitedInRange !== null &&
-        lastVisitedInRange >= topic.startPage &&
-        lastVisitedInRange <= topic.endPage
-          ? lastVisitedInRange
-          : topic.startPage;
-
       bookBucket.push({
         book,
         topic,
-        visitedInTopic,
+        visitedInTopic: isCompleted ? span : 0,
         progressPct,
         derivedStatus,
-        resumePage,
+        hasReadingActivity: hasActivity,
+        resumePage: topic.startPage,
       });
     }
 
@@ -1595,7 +1626,7 @@ export function buildExploreTopicFeed(
     }
   }
 
-  let items: ExploreTopicFeedItem[] = [];
+  const items: ExploreTopicFeedItem[] = [];
 
   if (shuffleSeed > 0) {
     const shuffledBuckets = bucketsByBook.map((bucket, idx) =>
@@ -1603,31 +1634,18 @@ export function buildExploreTopicFeed(
     );
     const maxLen = shuffledBuckets.reduce((m, b) => Math.max(m, b.length), 0);
     for (let i = 0; i < maxLen; i++) {
-      for (const bucket of shuffledBuckets) {
-        if (i < bucket.length) items.push(bucket[i]);
+      const roundBuckets = seededShuffle(
+        shuffledBuckets.filter((b) => i < b.length),
+        shuffleSeed + i * 997 + 13
+      );
+      for (const bucket of roundBuckets) {
+        items.push(bucket[i]);
       }
     }
   } else {
-    // Surface in-progress topics first (most recently read books first), then round-robin across books
-    const inProgressFirst: ExploreTopicFeedItem[] = [];
-    const remainingBuckets: ExploreTopicFeedItem[][] = [];
-
-    for (const bucket of bucketsByBook) {
-      const rest: ExploreTopicFeedItem[] = [];
-      for (const item of bucket) {
-        if (item.derivedStatus === 'in_progress') {
-          inProgressFirst.push(item);
-        } else {
-          rest.push(item);
-        }
-      }
-      if (rest.length > 0) remainingBuckets.push(rest);
-    }
-
-    items = inProgressFirst;
-    const maxLen = remainingBuckets.reduce((m, b) => Math.max(m, b.length), 0);
+    const maxLen = bucketsByBook.reduce((m, b) => Math.max(m, b.length), 0);
     for (let i = 0; i < maxLen; i++) {
-      for (const bucket of remainingBuckets) {
+      for (const bucket of bucketsByBook) {
         if (i < bucket.length) items.push(bucket[i]);
       }
     }
@@ -1639,4 +1657,138 @@ export function buildExploreTopicFeed(
     countsByStatus,
   };
 }
+
+export interface BalancedRandomTopicsOptions {
+  scopeMode: ExploreScopeMode;
+  bookIds?: string[] | null;
+  status?: ExploreTopicStatusFilter;
+  query?: string;
+  count?: number;
+  seed?: number;
+  excludeTopicKeys?: Set<string>;
+}
+
+/**
+ * Picks a balanced set of random topics to read across:
+ * 1. A single chosen textbook (`scopeMode: 'single'`)
+ * 2. A multi-book subset (`scopeMode: 'multi'`)
+ * 3. The entire library (`scopeMode: 'all'`)
+ *
+ * Uses Two-Stage Stratified Book-Fair Round-Robin so a 2,000-topic reference textbook
+ * gets the exact same per-book suggestion quota as a 10-topic pocket manual and never
+ * hijacks the random recommendations.
+ */
+export function pickBalancedRandomTopics(
+  books: TextbookMeta[],
+  options: BalancedRandomTopicsOptions
+): {
+  picks: ExploreTopicFeedItem[];
+  contributingBookCount: number;
+  totalMatchingPool: number;
+} {
+  const count = Math.max(1, options.count ?? 6);
+  const seed = options.seed && options.seed > 0 ? options.seed : 1;
+  const statusFilter: ExploreTopicStatusFilter = options.status ?? 'all';
+  const rawQuery = (options.query ?? '').trim().toLowerCase();
+  const queryTokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
+  const excludeKeys = options.excludeTopicKeys ?? new Set<string>();
+
+  const targetBooks = resolveScopedBooks(books, {
+    scopeMode: options.scopeMode,
+    bookIds: options.bookIds,
+  });
+
+  const bookQueues: ExploreTopicFeedItem[][] = [];
+  let totalMatchingPool = 0;
+
+  targetBooks.forEach((book, bookIdx) => {
+    const bookTitleLower = book.title.toLowerCase();
+    const freshUnread: ExploreTopicFeedItem[] = [];
+    const freshOther: ExploreTopicFeedItem[] = [];
+    const fallbackItems: ExploreTopicFeedItem[] = [];
+
+    for (const topic of book.topics) {
+      if (topic.excluded) continue;
+      if (!matchesTopicQuery(bookTitleLower, topic, queryTokens)) continue;
+
+      const isCompleted = (topic.status as string) === 'completed';
+      const derivedStatus: 'unread' | 'in_progress' | 'completed' = isCompleted
+        ? 'completed'
+        : 'unread';
+
+      if (statusFilter !== 'all' && derivedStatus !== statusFilter) {
+        continue;
+      }
+
+      const span = Math.max(1, topic.pageCount || topic.endPage - topic.startPage + 1);
+      const item: ExploreTopicFeedItem = {
+        book,
+        topic,
+        visitedInTopic: isCompleted ? span : 0,
+        progressPct: isCompleted ? 100 : 0,
+        derivedStatus,
+        hasReadingActivity: hasTopicReadingActivity(topic, book.visitedPages),
+        resumePage: topic.startPage,
+      };
+
+      totalMatchingPool += 1;
+      const key = `${book.id}:${topic.id}`;
+      if (excludeKeys.has(key)) {
+        fallbackItems.push(item);
+      } else if (!isCompleted) {
+        freshUnread.push(item);
+      } else {
+        freshOther.push(item);
+      }
+    }
+
+    const orderedQueue = [
+      ...seededShuffle(freshUnread, seed + (bookIdx + 1) * 7919),
+      ...seededShuffle(freshOther, seed + (bookIdx + 1) * 4219),
+      ...seededShuffle(fallbackItems, seed + (bookIdx + 1) * 1993),
+    ];
+
+    if (orderedQueue.length > 0) {
+      bookQueues.push(orderedQueue);
+    }
+  });
+
+  if (bookQueues.length === 0) {
+    return {
+      picks: [],
+      contributingBookCount: 0,
+      totalMatchingPool: 0,
+    };
+  }
+
+  const picks: ExploreTopicFeedItem[] = [];
+  const cursors = new Array<number>(bookQueues.length).fill(0);
+  let round = 0;
+
+  while (picks.length < count) {
+    const activeIndices: number[] = [];
+    for (let i = 0; i < bookQueues.length; i++) {
+      if (cursors[i] < bookQueues[i].length) {
+        activeIndices.push(i);
+      }
+    }
+    if (activeIndices.length === 0) break;
+
+    const roundOrder = seededShuffle(activeIndices, seed + round * 3571 + 101);
+    for (const qIdx of roundOrder) {
+      if (picks.length >= count) break;
+      const item = bookQueues[qIdx][cursors[qIdx]];
+      cursors[qIdx] += 1;
+      picks.push(item);
+    }
+    round += 1;
+  }
+
+  return {
+    picks,
+    contributingBookCount: bookQueues.length,
+    totalMatchingPool,
+  };
+}
+
 

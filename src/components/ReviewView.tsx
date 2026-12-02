@@ -260,11 +260,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 max-w-full">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/70 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white max-w-full">
+          <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/70 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white max-w-full">
             <button
               type="button"
               onClick={() => setSubMode('queue')}
-              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-lg transition-colors ${
+              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-xl transition-colors ${
                 subMode === 'queue'
                   ? 'bg-white dark:bg-[#1F2833] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200'
@@ -275,7 +275,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             <button
               type="button"
               onClick={() => setSubMode('archive')}
-              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-lg transition-colors ${
+              className={`min-h-[40px] px-3 py-1.5 vade-fluid-btn font-medium rounded-xl transition-colors ${
                 subMode === 'archive'
                   ? 'bg-white dark:bg-[#1F2833] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200'
@@ -338,7 +338,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     setShowAddForm(false);
                     onOpenSmartCloze(manualFront.trim() || manualBack.trim() || undefined);
                   }}
-                  className="min-h-[36px] px-2.5 rounded-lg border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border eink:border-black eink-dark:border eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
+                  className="min-h-[36px] px-3 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border eink:border-black eink-dark:border eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
                 >
                   Auto-Cloze Builder
                 </button>
@@ -419,7 +419,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onJumpToSource(activeCard.bookId, activeCard.pageNumber)}
-                      className="inline-flex items-center gap-1.5 min-h-[36px] px-2 -mr-2 rounded-lg text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:underline eink-dark:underline font-medium hover:underline shrink-0"
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 -mr-2 rounded-xl text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:underline eink-dark:underline font-medium hover:underline shrink-0"
                     >
                       <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                       <span className="font-mono-num">Open p. {activeCard.pageNumber}</span>
@@ -461,7 +461,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                             <span
                               key={idx}
                               data-testid={revealed ? 'cloze-revealed-blank' : 'cloze-hidden-blank'}
-                              className={`inline-block mx-0.5 px-2 py-0.5 rounded-md font-mono-num text-[0.88em] font-semibold ${
+                              className={`inline-block mx-0.5 px-2 py-0.5 rounded-lg font-mono-num text-[0.88em] font-semibold ${
                                 revealed
                                   ? 'bg-[#1E4D45]/15 dark:bg-[#4DA897]/25 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
                                   : 'bg-slate-200/80 dark:bg-[#232C37] eink:bg-neutral-200 eink-dark:bg-neutral-800 text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white'

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { CheckCircle2, Circle, RotateCcw, Search, X } from 'lucide-react';
 import type { TopicSection } from '../types/vade';
-import { computeTopicProgress } from '../lib/topicEngine';
+import { computeTopicProgress, hasTopicReadingActivity } from '../lib/topicEngine';
 import { computeVirtualWindow } from '../lib/virtualList';
 
 interface VirtualizedTocListProps {
@@ -9,9 +9,11 @@ interface VirtualizedTocListProps {
   visitedPages?: number[];
   activeTopicId?: string;
   onSelectTopic: (topic: TopicSection) => void;
+  onToggleTopicComplete?: (topic: TopicSection) => void;
+  onMarkTopicUnread?: (topic: TopicSection) => void;
 }
 
-const ITEM_HEIGHT = 84;
+const ITEM_HEIGHT = 72;
 const OVERSCAN = 4;
 
 export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
@@ -19,6 +21,8 @@ export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
   visitedPages,
   activeTopicId,
   onSelectTopic,
+  onToggleTopicComplete,
+  onMarkTopicUnread,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [filterQuery, setFilterQuery] = useState('');
@@ -156,24 +160,25 @@ export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
             >
               {visibleTopics.map((t) => {
                 const progress = computeTopicProgress(t, visitedPages);
+                const isCompleted = progress.state === 'completed';
+                const hasActivity = hasTopicReadingActivity(t, visitedPages);
+                const isInProgress = !isCompleted && hasActivity;
                 const isActive = activeTopicId === t.id;
+                const pageRangeLabel =
+                  t.endPage > t.startPage ? `pp. ${t.startPage}–${t.endPage}` : `p. ${t.startPage}`;
                 const statusLabel = t.excluded
                   ? 'Quarantined boilerplate'
-                  : progress.state === 'completed'
-                  ? `Studied${t.confidence ? ` · ${t.confidence}` : ''}`
-                  : progress.state === 'in_progress'
-                  ? progress.pagesRead >= progress.totalPages
-                    ? 'All pages viewed · ready to complete'
-                    : `${progress.pagesRead} / ${progress.totalPages} pages viewed`
-                  : `Unread · ${progress.totalPages} ${progress.totalPages === 1 ? 'page' : 'pages'}`;
+                  : isCompleted
+                  ? `Completed${t.confidence ? ` · ${t.confidence}` : ''}`
+                  : isInProgress
+                  ? `In progress · ${progress.totalPages} ${progress.totalPages === 1 ? 'page' : 'pages'}`
+                  : `${progress.totalPages} ${progress.totalPages === 1 ? 'page' : 'pages'}`;
 
                 return (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
-                    onClick={() => onSelectTopic(t)}
                     style={{ height: `${ITEM_HEIGHT}px` }}
-                    className={`w-full px-5 py-3 text-left flex flex-col justify-center border-b border-slate-100 dark:border-[#1E252D] eink:border-black/40 eink-dark:border-white/30 transition-colors hover:bg-slate-50 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 ${
+                    className={`w-full px-3 sm:px-4 flex items-center gap-2 border-b border-slate-100 dark:border-[#1E252D] eink:border-black/40 eink-dark:border-white/30 transition-colors hover:bg-slate-50 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 ${
                       t.excluded ? 'opacity-50' : ''
                     } ${
                       isActive
@@ -181,67 +186,79 @@ export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
                         : ''
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectTopic(t)}
+                      className="min-w-0 flex-1 h-full py-2.5 pl-1.5 text-left flex flex-col justify-center"
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
                         <p className="text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white truncate leading-snug">
                           {isActive ? '▸ ' : ''}{t.title}
                         </p>
-                        <p
-                          className={`mt-0.5 text-xs truncate ${
-                            t.excluded
-                              ? 'text-slate-400 dark:text-slate-500 eink:text-neutral-600 eink-dark:text-neutral-400'
-                              : progress.state === 'completed'
-                              ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white'
-                              : progress.state === 'in_progress'
-                              ? 'text-amber-700 dark:text-amber-400 eink:text-black eink-dark:text-white'
-                              : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300'
-                          }`}
-                        >
-                          {statusLabel}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <span className="block font-mono-num text-xs text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
-                          {t.endPage > t.startPage
-                            ? `pp. ${t.startPage}–${t.endPage}`
-                            : `p. ${t.startPage}`}
+                        <span className="shrink-0 font-mono-num text-[11px] text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
+                          {pageRangeLabel}
                         </span>
-                        {!t.excluded && (
-                          <span
-                            className={`block font-mono-num text-[11px] font-medium mt-0.5 ${
-                              progress.state === 'completed'
-                                ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white'
-                                : progress.state === 'in_progress'
-                                ? 'text-amber-700 dark:text-amber-400 eink:text-black eink-dark:text-white'
-                                : 'text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-300'
-                            }`}
-                          >
-                            {progress.percent}%
-                          </span>
-                        )}
                       </div>
-                    </div>
-
-                    {!t.excluded && (
-                      <div
-                        role="progressbar"
-                        aria-label={`${t.title} reading progress`}
-                        aria-valuenow={progress.percent}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        className="mt-2 h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-[#1E252D] eink:bg-white eink:border eink:border-black eink-dark:bg-black eink-dark:border eink-dark:border-white overflow-hidden"
+                      <p
+                        className={`mt-0.5 text-xs truncate ${
+                          t.excluded
+                            ? 'text-slate-400 dark:text-slate-500 eink:text-neutral-600 eink-dark:text-neutral-400'
+                            : isCompleted
+                            ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white font-medium'
+                            : isInProgress
+                            ? 'text-amber-700 dark:text-amber-400 eink:text-black eink-dark:text-white font-medium'
+                            : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300'
+                        }`}
                       >
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            progress.state === 'completed'
-                              ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white'
-                              : 'bg-amber-600/85 dark:bg-amber-400/85 eink:bg-black eink-dark:bg-white'
-                          }`}
-                          style={{ width: `${progress.percent}%` }}
-                        />
-                      </div>
+                        {statusLabel}
+                      </p>
+                    </button>
+
+                    {!t.excluded && (isInProgress || isCompleted) && onMarkTopicUnread && (
+                      <button
+                        type="button"
+                        data-testid={`toc-unread-btn-${t.id}`}
+                        aria-label={`Mark ${t.title} unread`}
+                        title="Mark unread"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMarkTopicUnread(t);
+                        }}
+                        className="min-h-[40px] px-2 shrink-0 flex items-center gap-1 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630]"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Unread</span>
+                      </button>
                     )}
-                  </button>
+
+                    {!t.excluded && onToggleTopicComplete && (
+                      <button
+                        type="button"
+                        data-testid={`toc-complete-toggle-${t.id}`}
+                        aria-label={
+                          isCompleted
+                            ? `Mark ${t.title} unread`
+                            : `Mark ${t.title} complete`
+                        }
+                        aria-pressed={isCompleted}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTopicComplete(t);
+                        }}
+                        className={`min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl transition-colors ${
+                          isCompleted
+                            ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white bg-[#1E4D45]/10 dark:bg-[#4DA897]/15'
+                            : 'text-slate-300 dark:text-slate-600 eink:text-neutral-500 eink-dark:text-neutral-500 hover:text-[#1E4D45] dark:hover:text-[#66BFAF] hover:bg-slate-100 dark:hover:bg-[#1E2630]'
+                        }`}
+                      >
+                        {isCompleted ? (
+                          <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+                        ) : (
+                          <Circle className="w-5 h-5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

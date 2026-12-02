@@ -11,11 +11,17 @@ import {
   computeTopicProgress,
   detectTopicTransition,
   findTopicForPage,
+  hasTopicReadingActivity,
+  markAllTopicsUnreadInBook,
+  markTopicUnread,
+  markTopicUnreadInBook,
+  pickBalancedRandomTopics,
   pickTodaysRead,
   recordVisitedPage,
   recordVisitedPagesBatch,
   scheduleFsrsCard,
   scheduleTopicResurface,
+  toggleTopicCompleted,
 } from './topicEngine';
 import type { PageTextSample, RawOutlineNode, StudyCard, TextbookMeta } from '../types/vade';
 
@@ -199,7 +205,7 @@ test('FSRS card scheduling and topic resurfacing order intervals accurately', ()
   assert.ok((shaky.nextDueAt ?? 0) < (mastered.nextDueAt ?? 0));
 });
 
-test('recordVisitedPage and computeTopicProgress track partial, full, and completed topic coverage', () => {
+test('recordVisitedPage tracks visited history without auto-completing or inflating topic progress', () => {
   const r1 = recordVisitedPage(undefined, 12);
   assert.deepEqual(r1.next, [12]);
   assert.equal(r1.changed, true);
@@ -230,19 +236,25 @@ test('recordVisitedPage and computeTopicProgress track partial, full, and comple
     state: 'unread',
   });
 
-  assert.deepEqual(computeTopicProgress(topic, [10, 12]), {
-    pagesRead: 2,
+  // Scrolling through all pages of a topic leaves it unread until the user marks it complete
+  assert.deepEqual(computeTopicProgress(topic, [10, 11, 12, 13]), {
+    pagesRead: 0,
     totalPages: 4,
-    percent: 50,
-    state: 'in_progress',
+    percent: 0,
+    state: 'unread',
   });
 
-  assert.deepEqual(computeTopicProgress({ ...topic, status: 'completed' }, []), {
+  const markedDone = toggleTopicCompleted(topic, 'solid', 1_700_000_000_000);
+  assert.deepEqual(computeTopicProgress(markedDone, []), {
     pagesRead: 4,
     totalPages: 4,
     percent: 100,
     state: 'completed',
   });
+
+  const unmarked = toggleTopicCompleted(markedDone, 'solid', 1_700_000_001_000);
+  assert.equal(unmarked.status, 'unread');
+  assert.equal(computeTopicProgress(unmarked, [10, 11, 12, 13]).state, 'unread');
 
   const bookProgress = computeBookProgress({
     id: 'b1',
@@ -255,7 +267,7 @@ test('recordVisitedPage and computeTopicProgress track partial, full, and comple
     coreStartPage: 1,
     coreEndPage: 20,
     unsavedAnnotationCount: 0,
-    visitedPages: [10, 11],
+    visitedPages: [10, 11, 12, 13],
     topics: [
       topic,
       { ...topic, id: 't2', startPage: 14, endPage: 15, pageCount: 2, status: 'completed' },
@@ -264,7 +276,7 @@ test('recordVisitedPage and computeTopicProgress track partial, full, and comple
   });
   assert.equal(bookProgress.totalTopics, 2);
   assert.equal(bookProgress.completedCount, 1);
-  assert.equal(bookProgress.overallPercent, 75);
+  assert.equal(bookProgress.overallPercent, 50);
 });
 
 test('findTopicForPage and detectTopicTransition detect topic boundary crossings accurately', () => {
@@ -387,29 +399,26 @@ test('buildExploreTopicFeed interleaves topics fairly across books, filters clea
     },
   ];
 
-  // Surfaces in-progress topics first, then round-robin interleaves across textbooks, excluding quarantined topics
+  // Round-robin interleaves across textbooks, excludes quarantined topics, and keeps scrolled topics unread
   const all = buildExploreTopicFeed(books);
   assert.equal(all.totalActiveTopics, 5);
   assert.equal(all.items.length, 5);
-  assert.deepEqual(all.countsByStatus, { all: 5, unread: 3, in_progress: 1, completed: 1 });
+  assert.deepEqual(all.countsByStatus, { all: 5, unread: 4, in_progress: 0, completed: 1 });
   assert.ok(!all.items.some((i) => i.topic.id === 'm_ex'));
-  assert.equal(all.items[0].topic.id, 'm2'); // in_progress surfaced first
   assert.deepEqual(
-    all.items.slice(1, 5).map((i) => i.book.id),
-    ['stoelting', 'miller', 'stoelting', 'miller']
+    all.items.map((i) => i.book.id),
+    ['stoelting', 'miller', 'stoelting', 'miller', 'miller']
   );
 
-  // Status filters accurately separate completed, in_progress (from visitedPages), and unread
+  // Status filters strictly follow explicit user completion (never visitedPages scrolling)
   const completed = buildExploreTopicFeed(books, { status: 'completed' });
   assert.deepEqual(completed.items.map((i) => i.topic.id), ['m1']);
 
-  const inProgress = buildExploreTopicFeed(books, { status: 'in_progress' });
-  assert.deepEqual(inProgress.items.map((i) => i.topic.id), ['m2']);
-  assert.equal(inProgress.items[0].visitedInTopic, 2);
-  assert.equal(inProgress.items[0].resumePage, 21);
-
   const unread = buildExploreTopicFeed(books, { status: 'unread' });
-  assert.deepEqual(new Set(unread.items.map((i) => i.topic.id)), new Set(['m3', 's1', 's2']));
+  assert.deepEqual(
+    new Set(unread.items.map((i) => i.topic.id)),
+    new Set(['m2', 'm3', 's1', 's2'])
+  );
 
   // Search query matches topic title or book title
   const search = buildExploreTopicFeed(books, { query: 'local' });
@@ -428,5 +437,230 @@ test('buildExploreTopicFeed interleaves topics fairly across books, filters clea
   );
   assert.equal(shufA.items.length, 5);
 });
+
+test('markTopicUnreadInBook and markAllTopicsUnreadInBook reset done and visited/in-progress topics', () => {
+  const book: TextbookMeta = {
+    id: 'b_unread',
+    title: 'Anesthesia Essentials',
+    fileName: 'essentials.pdf',
+    fileSizeBytes: 5_000_000,
+    totalPages: 40,
+    addedAt: 1000,
+    detectionMethod: 'outline',
+    coreStartPage: 1,
+    coreEndPage: 40,
+    unsavedAnnotationCount: 0,
+    visitedPages: [3, 4, 5, 11, 12],
+    topics: [
+      {
+        id: 't_done',
+        bookId: 'b_unread',
+        title: 'Airway',
+        startPage: 1,
+        endPage: 5,
+        pageCount: 5,
+        depth: 0,
+        excluded: false,
+        status: 'completed',
+        confidence: 'mastered',
+        lastReadAt: 5000,
+        nextDueAt: 999999,
+        readCount: 2,
+      },
+      {
+        id: 't_in_prog',
+        bookId: 'b_unread',
+        title: 'Ventilation',
+        startPage: 10,
+        endPage: 15,
+        pageCount: 6,
+        depth: 0,
+        excluded: false,
+        status: 'unread',
+        readCount: 0,
+      },
+      {
+        id: 't_fresh',
+        bookId: 'b_unread',
+        title: 'Monitoring',
+        startPage: 20,
+        endPage: 25,
+        pageCount: 6,
+        depth: 0,
+        excluded: false,
+        status: 'unread',
+        readCount: 0,
+      },
+    ],
+  };
+
+  assert.equal(hasTopicReadingActivity(book.topics[0], book.visitedPages), true);
+  assert.equal(hasTopicReadingActivity(book.topics[1], book.visitedPages), true);
+  assert.equal(hasTopicReadingActivity(book.topics[2], book.visitedPages), false);
+
+  const resetInProg = markTopicUnreadInBook(book, 't_in_prog');
+  assert.equal(hasTopicReadingActivity(resetInProg.topics[1], resetInProg.visitedPages), false);
+  // Done topic visitedPages remain untouched while in-progress pages are stripped
+  assert.deepEqual(resetInProg.visitedPages, [3, 4, 5]);
+
+  const resetDone = markTopicUnreadInBook(resetInProg, 't_done');
+  assert.equal(resetDone.topics[0].status, 'unread');
+  assert.equal(resetDone.topics[0].confidence, undefined);
+  assert.equal(resetDone.topics[0].readCount, 0);
+  assert.deepEqual(resetDone.visitedPages, []);
+
+  const clearedDone = markTopicUnread(book.topics[0]);
+  assert.equal(clearedDone.status, 'unread');
+  assert.equal(clearedDone.lastReadAt, undefined);
+
+  const allCleared = markAllTopicsUnreadInBook(book);
+  assert.ok(allCleared.topics.every((t) => t.status === 'unread' && t.readCount === 0));
+  assert.deepEqual(allCleared.visitedPages, []);
+});
+
+test('pickBalancedRandomTopics supports single, multi, and all-library scopes without mega-book hijacking', () => {
+  const megaTopics = Array.from({ length: 1000 }, (_, i) => ({
+    id: `mega_${i}`,
+    bookId: 'mega',
+    title: `Mega Chapter ${i}`,
+    startPage: i * 4 + 1,
+    endPage: i * 4 + 4,
+    pageCount: 4,
+    depth: 0,
+    excluded: false,
+    status: 'unread' as const,
+    readCount: 0,
+  }));
+
+  const smallATopics = Array.from({ length: 6 }, (_, i) => ({
+    id: `smallA_${i}`,
+    bookId: 'smallA',
+    title: `Crisis Card ${i}`,
+    startPage: i * 2 + 1,
+    endPage: i * 2 + 2,
+    pageCount: 2,
+    depth: 0,
+    excluded: false,
+    status: 'unread' as const,
+    readCount: 0,
+  }));
+
+  const smallBTopics = Array.from({ length: 6 }, (_, i) => ({
+    id: `smallB_${i}`,
+    bookId: 'smallB',
+    title: `Regional Block ${i}`,
+    startPage: i * 3 + 1,
+    endPage: i * 3 + 3,
+    pageCount: 3,
+    depth: 0,
+    excluded: false,
+    status: 'unread' as const,
+    readCount: 0,
+  }));
+
+  const library: TextbookMeta[] = [
+    {
+      id: 'mega',
+      title: 'Massive Encyclopedia',
+      fileName: 'mega.pdf',
+      fileSizeBytes: 400_000_000,
+      totalPages: 4000,
+      addedAt: 1000,
+      detectionMethod: 'outline',
+      coreStartPage: 1,
+      coreEndPage: 4000,
+      unsavedAnnotationCount: 0,
+      topics: megaTopics,
+    },
+    {
+      id: 'smallA',
+      title: 'Pocket Crisis Manual',
+      fileName: 'crisis.pdf',
+      fileSizeBytes: 2_000_000,
+      totalPages: 24,
+      addedAt: 2000,
+      detectionMethod: 'outline',
+      coreStartPage: 1,
+      coreEndPage: 24,
+      unsavedAnnotationCount: 0,
+      topics: smallATopics,
+    },
+    {
+      id: 'smallB',
+      title: 'Regional Atlas',
+      fileName: 'regional.pdf',
+      fileSizeBytes: 4_000_000,
+      totalPages: 30,
+      addedAt: 3000,
+      detectionMethod: 'outline',
+      coreStartPage: 1,
+      coreEndPage: 30,
+      unsavedAnnotationCount: 0,
+      topics: smallBTopics,
+    },
+  ];
+
+  // 1. Single-book mode returns topics strictly from that single book
+  const singleRes = pickBalancedRandomTopics(library, {
+    scopeMode: 'single',
+    bookIds: ['smallA'],
+    count: 4,
+    seed: 42,
+  });
+  assert.equal(singleRes.picks.length, 4);
+  assert.ok(singleRes.picks.every((p) => p.book.id === 'smallA'));
+
+  // 2. Multi-book mode selects exclusively from the chosen subset & balances evenly
+  const multiRes = pickBalancedRandomTopics(library, {
+    scopeMode: 'multi',
+    bookIds: ['mega', 'smallB'],
+    count: 6,
+    seed: 42,
+  });
+  assert.equal(multiRes.picks.length, 6);
+  assert.equal(multiRes.picks.filter((p) => p.book.id === 'mega').length, 3);
+  assert.equal(multiRes.picks.filter((p) => p.book.id === 'smallB').length, 3);
+  assert.equal(multiRes.picks.filter((p) => p.book.id === 'smallA').length, 0);
+
+  // 3. All-library mode balances evenly across 1000-topic mega book and 6-topic manuals
+  const allRes = pickBalancedRandomTopics(library, {
+    scopeMode: 'all',
+    count: 6,
+    seed: 77,
+  });
+  assert.equal(allRes.picks.length, 6);
+  assert.equal(allRes.picks.filter((p) => p.book.id === 'mega').length, 2);
+  assert.equal(allRes.picks.filter((p) => p.book.id === 'smallA').length, 2);
+  assert.equal(allRes.picks.filter((p) => p.book.id === 'smallB').length, 2);
+
+  // Feed multi-book filtering matches multi-book scope
+  const multiFeed = buildExploreTopicFeed(library, {
+    scopeMode: 'multi',
+    bookIds: ['smallA', 'smallB'],
+  });
+  assert.equal(multiFeed.items.length, 12);
+  assert.ok(multiFeed.items.every((i) => i.book.id !== 'mega'));
+
+  // Search query & status filter inside balanced random picks
+  library[1].topics[0] = { ...library[1].topics[0], status: 'completed' };
+  const doneOnly = pickBalancedRandomTopics(library, {
+    scopeMode: 'all',
+    status: 'completed',
+    count: 6,
+    seed: 1,
+  });
+  assert.equal(doneOnly.picks.length, 1);
+  assert.equal(doneOnly.picks[0].book.id, 'smallA');
+
+  const queryRes = pickBalancedRandomTopics(library, {
+    scopeMode: 'all',
+    query: 'Manual',
+    count: 6,
+    seed: 1,
+  });
+  assert.equal(queryRes.picks.length, 6);
+  assert.ok(queryRes.picks.every((p) => p.book.id === 'smallA'));
+});
+
 
 

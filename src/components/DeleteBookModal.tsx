@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import type { BookDeleteImpact } from '../lib/storageHygiene';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 
 interface DeleteBookModalProps {
   impact: BookDeleteImpact | null;
@@ -18,6 +19,8 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
   const [busy, setBusy] = useState(false);
 
   const open = Boolean(impact);
+  useScrollLock(open);
+
   useBackHandler(
     () => {
       if (open && !busy) {
@@ -52,10 +55,10 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none"
     >
-      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-start justify-between gap-3">
+      <div className="w-full sm:max-w-md max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start gap-2.5 min-w-0">
             <span className="mt-0.5 w-8 h-8 rounded-xl bg-rose-500/12 text-rose-700 dark:text-rose-400 eink:bg-white eink:border eink:border-black eink:text-black eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white flex items-center justify-center shrink-0">
               <AlertTriangle className="w-4 h-4" aria-hidden="true" />
@@ -77,13 +80,16 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
             disabled={busy}
             aria-label="Cancel textbook removal"
             onClick={onClose}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] shrink-0"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4"
+        >
           {/* Impact Summary */}
           <div className="rounded-xl bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200/80 dark:border-[#1E252D] eink:border eink:border-black eink-dark:border eink-dark:border-white p-3.5 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white space-y-1 break-words">
             <p className="font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">

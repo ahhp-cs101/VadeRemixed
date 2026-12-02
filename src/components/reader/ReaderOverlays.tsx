@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import type {
   ConfidenceLevel,
@@ -8,8 +8,22 @@ import type {
 } from '../../types/vade';
 import type { OcclusionCardMode } from '../../lib/imageOcclusion';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
+import { useScrollLock } from '../../lib/scrollLock';
 import { VirtualizedTocList } from '../VirtualizedTocList';
 import { ImageOcclusionEditor } from '../ImageOcclusionEditor';
+
+function useIsCompactViewport(): boolean {
+  const [compact, setCompact] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : true
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setCompact(window.innerWidth < 1024);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return compact;
+}
 
 export interface ReaderSnipDraft {
   blob: Blob;
@@ -29,6 +43,8 @@ export interface ReaderTocPanelProps {
   };
   onClose: () => void;
   onSelectTopic: (topic: TopicSection) => void;
+  onToggleTopicComplete?: (topic: TopicSection) => void;
+  onMarkTopicUnread?: (topic: TopicSection) => void;
   onExcludeTopic: (bookId: string, topicId: string) => void;
   onNotice: (msg: string) => void;
 }
@@ -40,9 +56,14 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
   bookProgress,
   onClose,
   onSelectTopic,
+  onToggleTopicComplete,
+  onMarkTopicUnread,
   onExcludeTopic,
   onNotice,
 }) => {
+  const isCompactViewport = useIsCompactViewport();
+  useScrollLock(open && isCompactViewport);
+
   if (!open) return null;
 
   return (
@@ -53,9 +74,9 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs lg:static lg:inset-auto lg:z-20 lg:w-80 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:block"
+      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs overscroll-none lg:static lg:inset-auto lg:z-20 lg:w-80 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:block"
     >
-      <div className="w-full max-w-sm lg:max-w-none h-full bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l lg:border-l-0 lg:border-r border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex flex-col">
+      <div className="w-full max-w-sm lg:max-w-none h-full rounded-l-2xl lg:rounded-l-none lg:rounded-r-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l lg:border-l-0 lg:border-r border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex flex-col overflow-hidden">
         <div className="pt-safe border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white">
           <div className="px-5 py-4 flex items-center justify-between">
             <h2 className="font-display text-base font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate pr-2">
@@ -74,15 +95,15 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
             <div className="px-5 pb-3.5 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
                 <span className="font-mono-num">
-                  {bookProgress.completedCount} / {bookProgress.totalTopics} topics studied
+                  {bookProgress.completedCount} / {bookProgress.totalTopics} topics completed
                 </span>
                 <span className="font-mono-num font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white">
-                  {bookProgress.overallPercent}% covered
+                  {bookProgress.overallPercent}% complete
                 </span>
               </div>
               <div
                 role="progressbar"
-                aria-label="Overall textbook coverage"
+                aria-label="Overall textbook completion"
                 aria-valuenow={bookProgress.overallPercent}
                 aria-valuemin={0}
                 aria-valuemax={100}
@@ -100,6 +121,8 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
           topics={book.topics}
           visitedPages={book.visitedPages}
           activeTopicId={currentTopic?.id}
+          onToggleTopicComplete={onToggleTopicComplete}
+          onMarkTopicUnread={onMarkTopicUnread}
           onSelectTopic={(t) => {
             onSelectTopic(t);
             if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -170,6 +193,9 @@ export const ReaderCardComposerModal: React.FC<ReaderCardComposerModalProps> = (
   onClose,
   onSubmit,
 }) => {
+  const isCompactViewport = useIsCompactViewport();
+  useScrollLock(open && isCompactViewport);
+
   if (!open) return null;
 
   return (
@@ -177,11 +203,11 @@ export const ReaderCardComposerModal: React.FC<ReaderCardComposerModalProps> = (
       role="dialog"
       aria-labelledby="create-card-title"
       data-testid="reader-card-composer"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4 lg:static lg:inset-auto lg:z-20 lg:w-96 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:p-0 lg:block lg:h-full"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4 lg:static lg:inset-auto lg:z-20 lg:w-96 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:p-0 lg:block lg:h-full"
     >
       <form
         onSubmit={onSubmit}
-        className="w-full sm:max-w-lg lg:max-w-none lg:h-full lg:max-h-none rounded-t-3xl sm:rounded-2xl lg:rounded-none bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white lg:border-0 lg:border-l p-6 pb-safe-sheet lg:pb-6 space-y-4 shadow-2xl lg:shadow-none max-h-[90vh] overflow-y-auto"
+        className="w-full sm:max-w-lg lg:max-w-none lg:h-full lg:max-h-none rounded-t-3xl sm:rounded-2xl lg:rounded-r-none lg:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white lg:border-0 lg:border-l p-6 pb-safe-sheet lg:pb-6 space-y-4 shadow-2xl lg:shadow-none max-h-[90vh] overflow-y-auto overscroll-contain"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
@@ -346,6 +372,8 @@ export const ReaderCompleteSectionModal: React.FC<ReaderCompleteSectionModalProp
   onClose,
   onConfirm,
 }) => {
+  useScrollLock(Boolean(open && currentTopic));
+
   if (!open || !currentTopic) return null;
 
   return (
@@ -354,11 +382,11 @@ export const ReaderCompleteSectionModal: React.FC<ReaderCompleteSectionModalProp
       aria-modal="true"
       aria-labelledby="complete-topic-title"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto overscroll-contain"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
@@ -394,7 +422,7 @@ export const ReaderCompleteSectionModal: React.FC<ReaderCompleteSectionModalProp
         ) : (
           <div className="space-y-3 rounded-xl bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-4">
             <p className="text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
-              Capture at least 1 takeaway before marking this section read:
+              Optional takeaway flashcard (leave blank to mark complete directly):
             </p>
             <div>
               <label
@@ -503,6 +531,8 @@ export const ReaderSavePdfModal: React.FC<ReaderSavePdfModalProps> = ({
   onEmbedAndExportPdf,
   onExportXfdf,
 }) => {
+  useScrollLock(open);
+
   if (!open) return null;
 
   return (
@@ -511,11 +541,11 @@ export const ReaderSavePdfModal: React.FC<ReaderSavePdfModalProps> = ({
       aria-modal="true"
       aria-labelledby="save-pdf-title"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-4 shadow-2xl"
+        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto overscroll-contain"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />

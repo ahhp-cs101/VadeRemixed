@@ -194,6 +194,8 @@ interface PdfReaderViewProps {
   onAddCard: (card: Omit<StudyCard, 'id' | 'createdAt' | 'stabilityDays' | 'difficulty' | 'reps' | 'lapses' | 'dueAt'>) => void;
   onAddCards: (cards: Omit<StudyCard, 'id' | 'createdAt' | 'stabilityDays' | 'difficulty' | 'reps' | 'lapses' | 'dueAt'>[]) => void;
   onCompleteTopic: (bookId: string, topicId: string, confidence: ConfidenceLevel, cardsCount: number) => void;
+  onToggleTopicComplete?: (bookId: string, topicId: string) => 'completed' | 'unread' | null;
+  onMarkTopicUnread?: (bookId: string, topicId: string) => void;
   onExcludeTopic: (bookId: string, topicId: string) => void;
   onOpenGlobalSearch: () => void;
   onCrossBookJump?: (
@@ -243,6 +245,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   onAddCard,
   onAddCards,
   onCompleteTopic,
+  onToggleTopicComplete,
+  onMarkTopicUnread,
   onExcludeTopic,
   onOpenGlobalSearch,
   onCrossBookJump,
@@ -2763,28 +2767,31 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     flashNotice('Exported Xodo/Adobe .xfdf annotation sidecar');
   };
 
-  // Gentle active-recall completion gate
+  // Explicit topic completion (with optional quick active-recall pearl)
   const handleConfirmComplete = () => {
     if (!currentTopic) return;
     let totalCardsForTopic = topicCards.length;
+    const front = quickPearlFront.trim();
+    const back = quickPearlBack.trim();
 
-    if (totalCardsForTopic === 0) {
-      if (quickPearlFront.trim().length < 4 || quickPearlBack.trim().length < 4) {
-        setCompleteError(
-          'Capture at least 1 clinical pearl or card (prompt + takeaway) to lock in active recall.'
-        );
-        return;
-      }
+    if ((front.length > 0 || back.length > 0) && (front.length < 4 || back.length < 4)) {
+      setCompleteError(
+        'Fill in both prompt and takeaway (or leave both blank to mark complete directly).'
+      );
+      return;
+    }
+
+    if (front.length >= 4 && back.length >= 4) {
       onAddCard({
         bookId: book.id,
         bookTitle: book.title,
         topicId: currentTopic.id,
         topicTitle: currentTopic.title,
         pageNumber,
-        front: quickPearlFront.trim(),
-        back: quickPearlBack.trim(),
+        front,
+        back,
       });
-      totalCardsForTopic = 1;
+      totalCardsForTopic += 1;
     }
 
     onCompleteTopic(book.id, currentTopic.id, selectedConfidence, totalCardsForTopic);
@@ -2794,6 +2801,25 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     setShowCompleteSheet(false);
     flashNotice(`Marked "${currentTopic.title}" complete (${selectedConfidence})`);
   };
+
+  const handleQuickToggleTopicComplete = useCallback(
+    (topicToToggle: TopicSection) => {
+      if (onToggleTopicComplete) {
+        const nextStatus = onToggleTopicComplete(book.id, topicToToggle.id);
+        if (nextStatus === 'completed') {
+          flashNotice(`Marked "${topicToToggle.title}" complete`);
+        } else if (nextStatus === 'unread') {
+          flashNotice(`Marked "${topicToToggle.title}" unread`);
+        }
+        return;
+      }
+      if (topicToToggle.status !== 'completed') {
+        onCompleteTopic(book.id, topicToToggle.id, 'solid', 0);
+        flashNotice(`Marked "${topicToToggle.title}" complete`);
+      }
+    },
+    [book.id, onToggleTopicComplete, onCompleteTopic, flashNotice]
+  );
 
   const handleScrollViewport = (e: React.UIEvent<HTMLDivElement>) => {
     const top = e.currentTarget.scrollTop;
@@ -2975,6 +3001,15 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         bookProgress={bookProgress}
         onClose={() => setShowToc(false)}
         onSelectTopic={(t) => setPageNumber(t.startPage)}
+        onToggleTopicComplete={handleQuickToggleTopicComplete}
+        onMarkTopicUnread={
+          onMarkTopicUnread
+            ? (t) => {
+                onMarkTopicUnread(book.id, t.id);
+                flashNotice(`Marked "${t.title}" unread`);
+              }
+            : undefined
+        }
         onExcludeTopic={onExcludeTopic}
         onNotice={flashNotice}
       />
@@ -3196,11 +3231,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           <div
             className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
               effectiveChromeVisible
-                ? 'pb-[calc(58px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
-                : 'pb-[max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
+                ? 'pb-[calc(58px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'pb-[max(2px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
             } ${
               !effectiveChromeVisible
-                ? 'pt-[max(0.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+                ? 'pt-[max(2px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
                 : showDocSearch && tool !== 'read'
                 ? 'pt-[calc(148px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : showDocSearch
@@ -3282,13 +3317,23 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           </div>
         ) : !loadError && scrollMode === 'vertical' && pdfDoc ? (
           <div
-            className={`flex-1 flex flex-col min-h-0 pb-[calc(60px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
-              showDocSearch
+            className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
+              effectiveChromeVisible
+                ? 'pb-[calc(56px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'pb-[max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
+            } ${
+              !effectiveChromeVisible
+                ? 'pt-[max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+                : showDocSearch
                 ? hasVolumeTabStrip
                   ? 'pt-[calc(142px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                   : 'pt-[calc(108px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : hasVolumeTabStrip
-                ? 'pt-[calc(90px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? tool !== 'read'
+                  ? 'pt-[calc(132px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(90px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : tool !== 'read'
+                ? 'pt-[calc(96px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : 'pt-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
             }`}
           >
@@ -3299,7 +3344,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               totalPages={totalPages}
               currentPage={pageNumber}
               initialScrollTop={initialScrollTop}
-              targetWidth={Math.max(260, Math.min(containerWidth - 24, 960))}
+              targetWidth={Math.max(260, Math.min(containerWidth - 12, 1020))}
               zoom={zoom}
               paperMode={paperMode}
               annotations={annotations}
@@ -3335,13 +3380,23 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           ref={scrollContainerRef}
           onScroll={handleScrollViewport}
           onClick={handleViewportTap}
-          className={`h-full w-full overflow-auto px-3 pb-[calc(84px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] ${
-            showDocSearch
+          className={`h-full w-full overflow-auto px-1.5 sm:px-3 transition-[padding] duration-150 ${
+            effectiveChromeVisible
+              ? 'pb-[calc(64px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+              : 'pb-[max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
+          } ${
+            !effectiveChromeVisible
+              ? 'pt-[max(2px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+              : showDocSearch
               ? hasVolumeTabStrip
                 ? 'pt-[calc(146px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : 'pt-[calc(112px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
               : hasVolumeTabStrip
-              ? 'pt-[calc(94px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              ? tool !== 'read'
+                ? 'pt-[calc(136px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(94px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              : tool !== 'read'
+              ? 'pt-[calc(100px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
               : 'pt-[calc(60px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
           }`}
         >
@@ -3635,8 +3690,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             reflowMode={reflowMode}
             zoom={zoom}
             reflowMetrics={reflowTypography}
-            topInset={effectiveChromeVisible ? (hasVolumeTabStrip ? 94 : 58) : 14}
-            bottomInset={effectiveChromeVisible ? 64 : 14}
+            topInset={effectiveChromeVisible ? (hasVolumeTabStrip ? 94 : 58) : 4}
+            bottomInset={effectiveChromeVisible ? 64 : 4}
             onChangeConfig={updateReadingRuler}
           />
         )}
@@ -3915,41 +3970,56 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }}
       />
 
-      {/* Slim Auto-Hiding Bottom Footer with Interactive Page Scrubber & 4 Thumb Actions */}
+      {/* Slim Auto-Hiding Bottom Action Bar */}
       <ReaderBottomDock
         visible={effectiveChromeVisible}
         tool={tool}
         readerHandedness={readerHandedness}
         bookmarkCount={bookBookmarks.length}
         isCurrentPageBookmarked={isCurrentPageBookmarked}
+        readingRulerEnabled={readingRuler.enabled}
+        hasCurrentTopic={Boolean(currentTopic && !currentTopic.excluded)}
+        isCurrentTopicCompleted={currentTopic?.status === 'completed'}
         showToolsSheet={showOverflowMenu}
         toolsTriggerRef={overflowTriggerRef}
         isEinkReader={isEinkReader}
         isDarkEink={isEinkDark}
-        pageNumber={pageNumber}
         totalPages={totalPages}
         spreadPair={spreadPair}
-        topics={book.topics}
-        onJumpToPage={(pg) => {
-          setPageNumber(pg);
-          keepChromeAwake();
-        }}
-        onPrevPage={() => {
-          keepChromeAwake();
-          handleStepPage(-1);
-        }}
-        onNextPage={() => {
-          keepChromeAwake();
-          handleStepPage(1);
-        }}
         onQuickToggleAnnotate={() => {
           setShowOverflowMenu(false);
-          if (tool !== 'read') {
+          if (tool === 'highlight' || tool === 'underline' || tool === 'snip') {
             setTool('read');
           } else {
             if (twoPageSpread) setTwoPageSpread(false);
             setTool('highlight');
           }
+          keepChromeAwake();
+        }}
+        onQuickTogglePen={() => {
+          setShowOverflowMenu(false);
+          if (tool === 'pen') {
+            setTool('read');
+          } else {
+            if (twoPageSpread) setTwoPageSpread(false);
+            if (reflowMode) setReflowMode(false);
+            if (scrollMode === 'vertical') setScrollMode('horizontal');
+            setTool('pen');
+          }
+          keepChromeAwake();
+        }}
+        onToggleReadingRuler={() => {
+          setShowOverflowMenu(false);
+          updateReadingRuler((prev) => ({ ...prev, enabled: !prev.enabled }));
+          keepChromeAwake();
+        }}
+        onToggleCompleteCurrentTopic={() => {
+          setShowOverflowMenu(false);
+          if (!currentTopic || currentTopic.excluded) {
+            flashNotice('No study topic mapped to this page');
+            return;
+          }
+          handleQuickToggleTopicComplete(currentTopic);
           keepChromeAwake();
         }}
         onOpenCrossLookup={() => openCrossLookup('')}

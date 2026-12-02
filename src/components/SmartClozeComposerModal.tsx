@@ -10,6 +10,7 @@ import {
   selectDefaultClozeIds,
 } from '../lib/smartClozeEngine';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 
 export interface SmartCardSeed {
   sourceText: string;
@@ -51,6 +52,8 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
   const [customFront, setCustomFront] = useState<string | null>(null);
   const [customBack, setCustomBack] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  useScrollLock(open && Boolean(seed));
 
   useBackHandler(
     () => {
@@ -158,7 +161,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-none"
     >
       <div className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden">
         {/* Grab handle on mobile */}
@@ -188,12 +191,15 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4"
+        >
           {/* Format Mode Switch */}
           <div
             role="tablist"
             aria-label="Card format"
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
+            className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
           >
             <button
               type="button"
@@ -205,7 +211,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
                 setCustomFront(null);
                 setCustomBack(null);
               }}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
                 mode === 'cloze'
                   ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -223,7 +229,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
                 setCustomFront(null);
                 setCustomBack(null);
               }}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
                 mode === 'qa'
                   ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -254,7 +260,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
                       type="button"
                       aria-pressed={active}
                       onClick={() => toggleCandidate(cand.id)}
-                      className={`min-h-[38px] px-3 py-1 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                      className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
                         active
                           ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
                           : 'border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129]'

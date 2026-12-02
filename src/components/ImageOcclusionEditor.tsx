@@ -160,7 +160,7 @@ export const ImageOcclusionEditor: React.FC<ImageOcclusionEditorProps> = ({
                 width: `${mask.width * 100}%`,
                 height: `${mask.height * 100}%`,
               }}
-              className="absolute rounded-[4px] bg-[#D97706]/92 border border-amber-200/90 eink:bg-black eink:border-white eink-dark:bg-white eink-dark:border-black shadow-xs flex items-center justify-center group"
+              className="absolute rounded-lg bg-[#D97706]/92 border border-amber-200/90 eink:bg-black eink:border-white eink-dark:bg-white eink-dark:border-black shadow-xs flex items-center justify-center group"
             >
               <span className="font-mono-num text-[11px] font-bold text-white eink:text-white eink-dark:text-black drop-shadow-xs select-none">
                 {idx + 1}
@@ -188,7 +188,7 @@ export const ImageOcclusionEditor: React.FC<ImageOcclusionEditorProps> = ({
                 width: `${Math.abs(draftRect.x2 - draftRect.x1)}px`,
                 height: `${Math.abs(draftRect.y2 - draftRect.y1)}px`,
               }}
-              className="absolute rounded-[4px] border-2 border-dashed border-amber-400 bg-amber-500/35 eink:border-black eink:bg-black/20 eink-dark:border-white eink-dark:bg-white/25 pointer-events-none"
+              className="absolute rounded-lg border-2 border-dashed border-amber-400 bg-amber-500/35 eink:border-black eink:bg-black/20 eink-dark:border-white eink-dark:bg-white/25 pointer-events-none"
             />
           )}
         </div>

@@ -34,6 +34,7 @@ import { formatFileSize } from '../lib/topicEngine';
 import { getAllCardImageBlobs, getIndexedPagesForBook } from '../lib/vadeStorage';
 import { blobToDataUrl } from '../lib/cardImageCodec';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 import {
   isNativeAndroid,
   isUserCancelledSafError,
@@ -149,6 +150,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   const [exportProgressLabel, setExportProgressLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useScrollLock(open);
 
   useBackHandler(
     () => {
@@ -409,7 +412,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none"
     >
       <div className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe">
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5" aria-hidden="true">
@@ -451,14 +454,14 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         <div className="px-5 pt-3 pb-2 border-b border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white">
           <div
             role="tablist"
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
+            className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
           >
             <button
               type="button"
               role="tab"
               aria-selected={modalTab === 'sync'}
               onClick={() => setModalTab('sync')}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
                 modalTab === 'sync'
                   ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -471,7 +474,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
               role="tab"
               aria-selected={modalTab === 'health'}
               onClick={() => setModalTab('health')}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
                 modalTab === 'health'
                   ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -502,7 +505,10 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         />
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-5"
+        >
           {errorMsg && (
             <div
               role="alert"
@@ -599,7 +605,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => setRestoreMode(opt.id)}
-                          className={`min-h-[38px] px-3 rounded-lg text-xs font-medium border transition-colors ${
+                          className={`min-h-[38px] px-3 rounded-xl text-xs font-medium border transition-colors ${
                             restoreMode === opt.id
                               ? 'border-[#1E4D45] bg-[#1E4D45] text-white dark:border-[#4DA897] dark:bg-[#4DA897] dark:text-[#0B0E11] eink:border-black eink:bg-black eink:text-white eink-dark:border-white eink-dark:bg-white eink-dark:text-black'
                               : 'border-slate-200 dark:border-[#2A333E] bg-white dark:bg-[#14191F] text-slate-700 dark:text-slate-200'
@@ -680,7 +686,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                             frequency: opt.id,
                           })
                         }
-                        className={`min-h-[38px] px-2 rounded-lg text-[11px] font-medium transition-colors ${
+                        className={`min-h-[38px] px-2 rounded-xl text-[11px] font-medium transition-colors ${
                           active
                             ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -849,7 +855,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                               onClick={() =>
                                 void onIndexSingleBook(book.id, { forceReindex: pct >= 100 })
                               }
-                              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
+                              className="min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
                             >
                               {pct >= 100 ? 'Rebuild' : indexed > 0 ? 'Resume' : 'Index'}
                             </button>
@@ -892,7 +898,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => void handlePurgeOrphans()}
-                      className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-[#2A333E] text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF]"
+                      className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF]"
                     >
                       Clean Up
                     </button>

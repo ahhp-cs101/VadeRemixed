@@ -18,10 +18,13 @@ import {
 } from '../lib/displayTheme';
 import {
   findTopicForPage,
+  markAllTopicsUnreadInBook,
+  markTopicUnreadInBook,
   recordVisitedPage,
   recordVisitedPagesBatch,
   scheduleFsrsCard,
   scheduleTopicResurface,
+  toggleTopicCompleted,
 } from '../lib/topicEngine';
 import { buildStarterAnesthesiaPdf } from '../lib/pdfAnnotationWriter';
 import { applyBookDraftToMeta, type BookMetadataDraft } from '../lib/bookMetadata';
@@ -1053,6 +1056,65 @@ export function useStudyWorkspace() {
     []
   );
 
+  const toggleTopicCompleteCore = useCallback(
+    (
+      bookId: string,
+      topicId: string
+    ): { nextStatus: 'completed' | 'unread'; completedAt?: number } | null => {
+      const targetBook = booksRef.current.find((b) => b.id === bookId);
+      const targetTopic = targetBook?.topics.find((t) => t.id === topicId);
+      if (!targetBook || !targetTopic) return null;
+
+      const now = Date.now();
+      const updatedTopic = toggleTopicCompleted(targetTopic, 'solid', now);
+      const updatedBook: TextbookMeta =
+        updatedTopic.status === 'unread'
+          ? markTopicUnreadInBook(targetBook, topicId)
+          : {
+              ...targetBook,
+              topics: targetBook.topics.map((t) => (t.id === topicId ? updatedTopic : t)),
+            };
+      setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
+      void saveBookMeta(updatedBook);
+
+      if (updatedTopic.status === 'completed') {
+        const log: ReadingSessionLog = {
+          id: `log_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          bookId,
+          bookTitle: targetBook.title,
+          topicId,
+          topicTitle: targetTopic.title,
+          pageRange: `pp. ${targetTopic.startPage}–${targetTopic.endPage}`,
+          completedAt: now,
+          confidence: updatedTopic.confidence ?? 'solid',
+          cardsCaptured: 0,
+        };
+        setLogs((prev) => [log, ...prev]);
+        void saveLog(log);
+        return { nextStatus: 'completed', completedAt: now };
+      }
+
+      return { nextStatus: 'unread' };
+    },
+    []
+  );
+
+  const markTopicUnreadCore = useCallback((bookId: string, topicId: string) => {
+    const targetBook = booksRef.current.find((b) => b.id === bookId);
+    if (!targetBook) return;
+    const updatedBook = markTopicUnreadInBook(targetBook, topicId);
+    setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
+    void saveBookMeta(updatedBook);
+  }, []);
+
+  const markAllTopicsUnreadInBookCore = useCallback((bookId: string) => {
+    const targetBook = booksRef.current.find((b) => b.id === bookId);
+    if (!targetBook) return;
+    const updatedBook = markAllTopicsUnreadInBook(targetBook);
+    setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
+    void saveBookMeta(updatedBook);
+  }, []);
+
   const handleExcludeTopic = useCallback((bookId: string, topicId: string) => {
     setBooks((prev) =>
       prev.map((b) => {
@@ -1210,6 +1272,9 @@ export function useStudyWorkspace() {
     handleGradeCard,
     handleDeleteCard,
     completeTopicCore,
+    toggleTopicCompleteCore,
+    markTopicUnreadCore,
+    markAllTopicsUnreadInBookCore,
     handleExcludeTopic,
     handleUpdateBook,
     persistBookMetadataDraft,

@@ -27,6 +27,7 @@ import {
   type HighlightedSnippetSegment,
 } from '../../lib/crossTextbookLookup';
 import { useBackHandler } from '../../lib/backNavigation';
+import { useScrollLock } from '../../lib/scrollLock';
 
 interface ReaderCrossLookupDrawerProps {
   open: boolean;
@@ -111,6 +112,8 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
     allBooks.length > 1 ? 'other_books' : 'all'
   );
   const [expandedBookIds, setExpandedBookIds] = useState<Set<string>>(() => new Set());
+
+  useScrollLock(open);
 
   useBackHandler(
     () => {
@@ -218,9 +221,9 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/45 flex justify-end"
+      className="fixed inset-0 z-50 bg-black/45 flex justify-end overscroll-none"
     >
-      <div className="w-full max-w-md h-full bg-white dark:bg-[#11161C] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-md h-full rounded-l-2xl bg-white dark:bg-[#11161C] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-[#1E252D] eink:border-black eink-dark:border-white flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -245,7 +248,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
             aria-label="Close cross-book lookup"
             data-testid="reader-cross-lookup-close"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white eink:text-black eink-dark:text-white"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white eink:text-black eink-dark:text-white"
           >
             <X className="w-4 h-4" />
           </button>
@@ -283,7 +286,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
           <div
             role="tablist"
             aria-label="Reader lookup scope"
-            className="grid grid-cols-3 gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
+            className="grid grid-cols-3 gap-0.5 p-0.5 rounded-2xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black eink:border eink:border-black eink-dark:border eink-dark:border-white"
           >
             {SCOPE_TABS.map((tab) => {
               const active = scope === tab.id;
@@ -295,7 +298,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
                   aria-selected={active}
                   data-testid={`reader-lookup-scope-${tab.id}`}
                   onClick={() => setScope(tab.id)}
-                  className={`min-h-[32px] px-2 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[32px] px-2 rounded-xl text-[11px] font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -316,7 +319,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
                     key={kw}
                     type="button"
                     onClick={() => setQuery(active ? '' : kw)}
-                    className={`min-h-[26px] max-w-[180px] px-2 py-0.5 rounded-lg text-[11px] font-medium truncate transition-colors ${
+                    className={`min-h-[26px] max-w-[180px] px-2.5 py-0.5 rounded-xl text-[11px] font-medium truncate transition-colors ${
                       active
                         ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
                         : 'border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -337,7 +340,10 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
         </div>
 
         {/* Grouped Results */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 pb-safe">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5 pb-safe"
+        >
           {lookup.bookGroups.length > 0 ? (
             lookup.bookGroups.map((group) => {
               const isExpanded = expandedBookIds.has(group.bookId);
@@ -429,7 +435,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
                 <button
                   type="button"
                   onClick={() => setScope('all')}
-                  className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
+                  className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
                 >
                   Search All Library Instead
                 </button>
@@ -441,7 +447,7 @@ export const ReaderCrossLookupDrawer: React.FC<ReaderCrossLookupDrawerProps> = (
                     onClose();
                     onOpenIndexSettings();
                   }}
-                  className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border-black eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
+                  className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border-black eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
                 >
                   <SearchCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Index Library Offline</span>

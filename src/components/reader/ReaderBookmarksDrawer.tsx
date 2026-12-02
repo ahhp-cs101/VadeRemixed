@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { BookBookmark, BookBookmarkCategory } from '../../types/vade';
 import { BOOKMARK_CATEGORY_META, findBookmarkForPage } from '../../lib/readerBookmarks';
+import { useScrollLock } from '../../lib/scrollLock';
 
 interface ReaderBookmarksDrawerProps {
   open: boolean;
@@ -45,6 +46,8 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
     const [labelDraft, setLabelDraft] = useState('');
     const [categoryDraft, setCategoryDraft] = useState<BookBookmarkCategory>('dosing');
     const [filterCategory, setFilterCategory] = useState<'all' | BookBookmarkCategory>('all');
+
+    useScrollLock(open);
 
     useEffect(() => {
       if (!open) return;
@@ -95,9 +98,9 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
-        className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs"
+        className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs overscroll-none"
       >
-        <div className="w-full max-w-sm h-full bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white flex flex-col">
+        <div className="w-full max-w-sm h-full rounded-l-2xl overflow-hidden bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white flex flex-col">
           {/* Header */}
           <div className="pt-safe px-5 py-4 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -144,7 +147,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setCategoryDraft(cat)}
-                    className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-medium border flex items-center justify-center gap-1 transition-colors ${
+                    className={`min-h-[36px] px-1.5 rounded-xl text-[11px] font-medium border flex items-center justify-center gap-1 transition-colors ${
                       selected
                         ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black border-transparent'
                         : 'bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white'
@@ -184,7 +187,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
               <button
                 type="button"
                 onClick={() => setFilterCategory('all')}
-                className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+                className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
                   filterCategory === 'all'
                     ? 'bg-slate-900 dark:bg-slate-100 eink:bg-black eink-dark:bg-white text-white dark:text-slate-900 eink:text-white eink-dark:text-black'
                     : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900'
@@ -200,7 +203,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                     key={cat}
                     type="button"
                     onClick={() => setFilterCategory(cat)}
-                    className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
                       filterCategory === cat
                         ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
                         : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900'
@@ -214,7 +217,10 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
           )}
 
           {/* Pinned Bookmarks List */}
-          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white pb-safe">
+          <div
+            data-vade-scroll-container="true"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white pb-safe"
+          >
             {filtered.length === 0 ? (
               <div className="px-6 py-10 text-center space-y-1.5">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
@@ -246,7 +252,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                       className="min-w-0 flex-1 text-left flex items-start gap-2.5 group"
                     >
                       <span
-                        className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                        className={`mt-0.5 w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
                           bm.category === 'crisis'
                             ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 eink:bg-white eink:border eink:border-black eink:text-black eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white'
                             : 'bg-[#1E4D45]/10 dark:bg-[#4DA897]/15 text-[#1E4D45] dark:text-[#7CD0BF] eink:bg-white eink:border eink:border-black eink:text-black eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white'
@@ -267,7 +273,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                       type="button"
                       aria-label={`Remove bookmark ${bm.label}`}
                       onClick={() => onDeleteBookmark(bm.id)}
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

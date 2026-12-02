@@ -146,6 +146,17 @@ export default function App() {
     [workspace.completeTopicCore, relink.maybeRunSessionCompleteAutoBackup]
   );
 
+  const handleToggleTopicComplete = useCallback(
+    (bookId: string, topicId: string): 'completed' | 'unread' | null => {
+      const result = workspace.toggleTopicCompleteCore(bookId, topicId);
+      if (result?.nextStatus === 'completed' && result.completedAt) {
+        relink.maybeRunSessionCompleteAutoBackup(result.completedAt);
+      }
+      return result?.nextStatus ?? null;
+    },
+    [workspace.toggleTopicCompleteCore, relink.maybeRunSessionCompleteAutoBackup]
+  );
+
   const handleTriggerQuickImport = useCallback(() => {
     if (isNativeAndroid()) {
       void relink.handleNativeSafPick();
@@ -234,13 +245,13 @@ export default function App() {
       />
 
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 pt-safe bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white">
+      <header className="sticky top-0 z-30 pt-safe bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md rounded-b-2xl border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white overflow-hidden">
         <div className="mx-auto min-h-[56px] md:min-h-[60px] py-1.5 max-w-6xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-6">
           {/* Brand */}
           <button
             type="button"
             onClick={() => setActiveTab('today')}
-            className="flex items-center gap-2.5 min-h-[44px] text-left min-w-0 group"
+            className="flex items-center gap-2.5 min-h-[44px] text-left min-w-0 group rounded-xl px-1 -ml-1"
           >
             <img
               src={getAppIconSrc(workspace.displayTheme)}
@@ -257,7 +268,7 @@ export default function App() {
           {/* Desktop Navigation */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium"
+            className="hidden md:flex items-center gap-2 text-sm font-medium"
           >
             {(
               [
@@ -274,10 +285,10 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`min-h-[44px] px-2 py-1 rounded-t-lg border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white text-[#14191F] dark:text-white eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'border-[#1E4D45]/35 dark:border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-white eink:text-white eink-dark:text-black font-semibold'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:bg-slate-100/80 dark:hover:bg-[#192029] hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {item.label}
@@ -318,7 +329,7 @@ export default function App() {
 
       {/* Non-intrusive offline indicator */}
       {!isOnline && (
-        <div className="bg-slate-800 dark:bg-[#1B232C] eink:bg-white eink:text-black eink:border-b eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-b eink-dark:border-white text-slate-100 px-4 py-1.5 text-center text-xs flex items-center justify-center gap-2">
+        <div className="mx-3 sm:mx-6 mt-2 rounded-2xl border border-slate-700/60 dark:border-[#252E38] bg-slate-800 dark:bg-[#1B232C] eink:bg-white eink:text-black eink:border-[1.5px] eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-[1.5px] eink-dark:border-white text-slate-100 px-4 py-1.5 text-center text-xs flex items-center justify-center gap-2">
           <WifiOff
             className="w-3.5 h-3.5 text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
             aria-hidden="true"
@@ -348,6 +359,8 @@ export default function App() {
             onOpenLibrary={() => setActiveTab('library')}
             onImportPdf={handleTriggerQuickImport}
             onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
+            onToggleTopicComplete={handleToggleTopicComplete}
+            onMarkTopicUnread={workspace.markTopicUnreadCore}
           />
         ) : activeTab === 'library' ? (
           <LibraryView
@@ -436,15 +449,15 @@ export default function App() {
       {!workspace.activeReaderBook && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-slate-200 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-white pb-safe"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 rounded-t-2xl bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-x border-slate-200 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-x-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-x-[1.5px] eink-dark:border-white pb-safe overflow-hidden"
         >
-          <div className="grid grid-cols-4 h-[58px]">
+          <div className="grid grid-cols-4 gap-1 px-1.5 py-1 h-[60px]">
             <button
               type="button"
               onClick={() => setActiveTab('today')}
-              className={`min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                 activeTab === 'today'
-                  ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-bold eink-dark:font-bold eink:underline eink-dark:underline eink:underline-offset-4 eink-dark:underline-offset-4'
+                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
                   : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
               }`}
             >
@@ -454,9 +467,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                 activeTab === 'library'
-                  ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-bold eink-dark:font-bold eink:underline eink-dark:underline eink:underline-offset-4 eink-dark:underline-offset-4'
+                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
                   : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
               }`}
             >
@@ -466,9 +479,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('notebook')}
-              className={`min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                 activeTab === 'notebook'
-                  ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-bold eink-dark:font-bold eink:underline eink-dark:underline eink:underline-offset-4 eink-dark:underline-offset-4'
+                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
                   : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
               }`}
             >
@@ -478,9 +491,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('review')}
-              className={`min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                 activeTab === 'review'
-                  ? 'text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-bold eink-dark:font-bold eink:underline eink-dark:underline eink:underline-offset-4 eink-dark:underline-offset-4'
+                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
                   : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
               }`}
             >
@@ -534,6 +547,8 @@ export default function App() {
           onAddCard={workspace.handleAddCard}
           onAddCards={workspace.handleAddCards}
           onCompleteTopic={handleCompleteTopic}
+          onToggleTopicComplete={handleToggleTopicComplete}
+          onMarkTopicUnread={workspace.markTopicUnreadCore}
           onExcludeTopic={workspace.handleExcludeTopic}
           onOpenGlobalSearch={() => setShowGlobalSearch(true)}
           onCrossBookJump={workspace.handleCrossBookJump}
@@ -666,7 +681,7 @@ export default function App() {
             data-testid="quiet-auto-index-bar"
             role="status"
             aria-live="polite"
-            className="fixed bottom-[70px] md:bottom-4 right-3 left-3 md:left-auto md:max-w-sm z-40 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg flex items-center justify-between gap-2.5"
+            className="fixed bottom-[70px] md:bottom-4 right-3 left-3 md:left-auto md:max-w-sm z-40 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg flex items-center justify-between gap-2.5"
           >
             <div className="min-w-0 flex items-center gap-2">
               {!indexing.autoIndexPaused && (
@@ -691,7 +706,7 @@ export default function App() {
                 type="button"
                 aria-label={indexing.autoIndexPaused ? 'Resume auto-indexing' : 'Pause auto-indexing'}
                 onClick={indexing.togglePauseAutoIndexing}
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
               >
                 {indexing.autoIndexPaused ? (
                   <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -703,7 +718,7 @@ export default function App() {
                 type="button"
                 aria-label="Dismiss background indexing indicator"
                 onClick={indexing.dismissAutoIndexBanner}
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

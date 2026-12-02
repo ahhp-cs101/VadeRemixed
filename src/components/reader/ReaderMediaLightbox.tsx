@@ -13,6 +13,7 @@ import type { ReaderPaperMode } from '../../types/vade';
 import type { ReflowMediaKind, ReflowPdfRect } from '../../lib/pdfReflowEngine';
 import { renderPdfPageRegionDataUrl } from '../../lib/pdfReaderEngine';
 import { useBackHandler } from '../../lib/backNavigation';
+import { useScrollLock } from '../../lib/scrollLock';
 
 export interface ActiveReflowLightboxMedia {
   mode: 'crop' | 'full-page';
@@ -139,6 +140,8 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
     onCacheFullPageUrl,
     retryNonce,
   ]);
+
+  useScrollLock(true);
 
   // Android hardware back & Escape close the lightbox without exiting the PDF reader
   useBackHandler(
@@ -298,11 +301,11 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
         e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
-      className={`fixed inset-0 z-50 flex flex-col ${backdropClass} transition-opacity duration-150`}
+      className={`fixed inset-0 z-50 flex flex-col overscroll-none ${backdropClass} transition-opacity duration-150`}
     >
       {/* Top Bar */}
       <div
-        className={`shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 pt-safe border-b ${chromeBarClass}`}
+        className={`shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 pt-safe rounded-b-2xl border-b ${chromeBarClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0 flex-1">
@@ -329,6 +332,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
       <div
         ref={viewportRef}
         data-testid="lightbox-viewport"
+        data-vade-scroll-container="true"
         onClick={(e) => {
           e.stopPropagation();
           if (e.target === e.currentTarget) onClose();
@@ -341,7 +345,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className={`flex-1 min-h-0 overflow-auto p-4 sm:p-6 flex items-center justify-center ${
+        className={`flex-1 min-h-0 overflow-auto overscroll-contain p-4 sm:p-6 flex items-center justify-center ${
           zoom > 1.01 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
         }`}
       >
@@ -444,7 +448,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
 
       {/* Thumb-Zone Control Bar */}
       <div
-        className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 pb-safe border-t ${chromeBarClass}`}
+        className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 pb-safe rounded-t-2xl border-t ${chromeBarClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-1.5">

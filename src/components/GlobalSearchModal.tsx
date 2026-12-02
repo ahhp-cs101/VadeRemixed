@@ -18,6 +18,7 @@ import { searchPdfBookTextPages } from '../lib/pdfReaderEngine';
 import { getPdfBlob } from '../lib/vadeStorage';
 import { isNativeAndroid } from '../lib/nativeSafBridge';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 import { intelligenceEngine } from '../lib/intelligenceClient';
 import type {
   AutocompleteSuggestion,
@@ -67,6 +68,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const [scanningPages, setScanningPages] = useState(false);
   const [scanProgressLabel, setScanProgressLabel] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useScrollLock(open);
 
   useBackHandler(
     () => {
@@ -332,7 +335,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs pt-safe px-3 sm:px-4 pt-3 sm:pt-12 pb-6"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs pt-safe px-3 sm:px-4 pt-3 sm:pt-12 pb-6 overscroll-none"
     >
       <div className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden">
         {/* Search Input Header */}
@@ -360,7 +363,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-700 dark:hover:text-slate-200"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-700 dark:hover:text-slate-200"
             >
               <X className="w-4 h-4" />
             </button>
@@ -369,7 +372,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="button"
             aria-label="Close search"
             onClick={onClose}
-            className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
+            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
           >
             Done
           </button>
@@ -385,7 +388,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#1E4D45] text-white dark:bg-[#4DA897] dark:text-[#0B0E11] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                       : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#1D252F]'
@@ -403,7 +406,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 type="button"
                 aria-pressed={includeReferences}
                 onClick={() => setIncludeReferences((v) => !v)}
-                className="min-h-[32px] px-2 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-200/60 dark:hover:bg-[#1D252F] whitespace-nowrap"
+                className="min-h-[32px] px-2.5 rounded-xl text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-200/60 dark:hover:bg-[#1D252F] whitespace-nowrap"
               >
                 {includeReferences ? 'Refs: Shown' : 'Refs: Hidden'}
               </button>
@@ -426,7 +429,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 key={`${sug.kind}_${sug.label}`}
                 type="button"
                 onClick={() => setQuery(sug.label)}
-                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B232C] whitespace-nowrap shrink-0"
+                className="min-h-[32px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B232C] whitespace-nowrap shrink-0"
               >
                 {sug.label}
               </button>
@@ -448,7 +451,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         )}
 
         {/* Results List */}
-        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white/35">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white/35"
+        >
           {query.trim().length < 2 ? (
             <div className="px-5 py-8 text-center space-y-2">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">

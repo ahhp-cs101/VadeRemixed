@@ -25,6 +25,12 @@
     overflow-x: clip;
   }
 
+  html.vade-scroll-locked,
+  body.vade-scroll-locked {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+  }
+
   h1, h2, .font-display {
     font-family: var(--font-display);
     text-wrap: balance;

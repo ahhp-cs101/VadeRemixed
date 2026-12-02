@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Check, Copy, Info, RefreshCw, X, XCircle } from 'lucide-react';
 import type { JobAlertItem } from '../types/vade';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 import { copyTextWithFallback } from '../lib/clipboard';
 
 interface JobAlertModalProps {
@@ -21,6 +22,8 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
   onRetry,
 }) => {
   const [copied, setCopied] = useState(false);
+
+  useScrollLock(Boolean(alert));
 
   useBackHandler(
     () => {
@@ -62,7 +65,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
       aria-describedby="vade-job-alert-summary"
       data-testid="job-alert-modal"
       data-severity={alert.severity}
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] eink:bg-black/35 eink-dark:bg-black/80"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] eink:bg-black/35 eink-dark:bg-black/80 overscroll-none"
       onClick={onDismiss}
     >
       <div
@@ -105,13 +108,16 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
             type="button"
             onClick={onDismiss}
             aria-label="Close alert"
-            className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-[#98A6B5] dark:hover:bg-[#1E252D] eink:text-black eink:hover:bg-black/10 eink-dark:text-white eink-dark:hover:bg-white/15"
+            className="shrink-0 rounded-xl p-1.5 text-slate-500 hover:bg-slate-100 dark:text-[#98A6B5] dark:hover:bg-[#1E252D] eink:text-black eink:hover:bg-black/10 eink-dark:text-white eink-dark:hover:bg-white/15"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 min-w-0">
+        <div
+          data-vade-scroll-container="true"
+          className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3 min-w-0"
+        >
           <p
             id="vade-job-alert-summary"
             className="text-sm leading-relaxed text-slate-700 dark:text-[#C5D0DC] eink:text-black eink-dark:text-white break-words"
@@ -128,13 +134,16 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyDetails}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-[#98A6B5] hover:bg-slate-200/70 dark:hover:bg-[#1E252D] eink:text-black eink:border eink:border-black eink-dark:text-white eink-dark:border eink-dark:border-white"
+                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-[#98A6B5] hover:bg-slate-200/70 dark:hover:bg-[#1E252D] eink:text-black eink:border eink:border-black eink-dark:text-white eink-dark:border eink-dark:border-white"
                 >
                   {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                   {copied ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <ul className="space-y-1.5 text-xs font-mono text-slate-700 dark:text-[#B9C5D3] eink:text-black eink-dark:text-white max-h-48 overflow-y-auto pr-1">
+              <ul
+                data-vade-scroll-container="true"
+                className="space-y-1.5 text-xs font-mono text-slate-700 dark:text-[#B9C5D3] eink:text-black eink-dark:text-white max-h-48 overflow-y-auto overscroll-contain pr-1"
+              >
                 {alert.details.map((line, idx) => (
                   <li key={idx} className="leading-relaxed break-words">
                     • {line}

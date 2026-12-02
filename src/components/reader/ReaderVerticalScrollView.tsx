@@ -1466,7 +1466,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       data-testid="pdf-vertical-scroll-view"
       onScroll={handleScroll}
       onClick={handleContainerClick}
-      className="relative flex-1 overflow-auto px-2 sm:px-6 py-4 min-h-0"
+      className="relative flex-1 overflow-auto px-1.5 sm:px-4 py-1 min-h-0"
     >
       <div
         ref={pinchBadgeRef}
@@ -1483,7 +1483,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
             <div
               key={p}
               data-vertical-page-wrapper={p}
-              className="flex flex-col items-center gap-1.5 mb-4"
+              className="flex flex-col items-center gap-1 mb-2"
             >
               <VerticalPageTile
                 pdfDoc={pdfDoc}

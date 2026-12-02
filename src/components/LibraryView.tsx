@@ -10,6 +10,7 @@ import {
   Link2,
   MoreHorizontal,
   Pencil,
+  RotateCcw,
   ScanText,
   SearchCheck,
   ShieldCheck,
@@ -24,8 +25,12 @@ import {
   applyCorePageRange,
   formatFileSize,
   formatQuarantineReason,
+  hasTopicReadingActivity,
+  markAllTopicsUnreadInBook,
+  markTopicUnreadInBook,
 } from '../lib/topicEngine';
 import { useBackHandler } from '../lib/backNavigation';
+import { useScrollLock } from '../lib/scrollLock';
 
 interface LibraryViewProps {
   books: TextbookMeta[];
@@ -88,6 +93,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const inspectingBook = books.find((b) => b.id === inspectingBookId) ?? null;
   const actionSheetBook = books.find((b) => b.id === actionSheetBookId) ?? null;
+
+  useScrollLock(Boolean(inspectingBook || actionSheetBook));
 
   useBackHandler(
     () => {
@@ -530,7 +537,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             aria-labelledby="book-actions-sheet-title"
             data-testid="book-actions-sheet"
             onClick={closeSheet}
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs overscroll-none p-0 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -563,7 +570,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </button>
               </div>
 
-              <div className="p-3 overflow-y-auto space-y-1">
+              <div className="p-3 overflow-y-auto overscroll-contain space-y-1">
                 <button
                   type="button"
                   data-testid={`sheet-edit-book-info-${actionSheetBook.id}`}
@@ -673,7 +680,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           aria-modal="true"
           aria-labelledby="inspector-title"
           onClick={() => setInspectingBookId(null)}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -705,7 +712,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
 
-            <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
+            <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-5">
               {/* Deep Scan Bar */}
               <div className="rounded-xl bg-[#1E4D45]/[0.05] dark:bg-[#4DA897]/10 eink:bg-white eink-dark:bg-black border border-[#1E4D45]/25 dark:border-[#4DA897]/30 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-3.5 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0 flex-1">
@@ -787,39 +794,75 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
               {/* Active Topics */}
               <div>
-                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
-                  Active Topics ({inspectingBook.topics.filter((t) => !t.excluded).length})
-                </h3>
-                <div className="mt-2 divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white border border-slate-200/80 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white rounded-xl overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white">
+                    Active Topics ({inspectingBook.topics.filter((t) => !t.excluded).length})
+                  </h3>
+                  {inspectingBook.topics.some(
+                    (t) => !t.excluded && hasTopicReadingActivity(t, inspectingBook.visitedPages)
+                  ) && (
+                    <button
+                      type="button"
+                      data-testid="inspector-mark-all-unread-btn"
+                      onClick={() => onUpdateBook(markAllTopicsUnreadInBook(inspectingBook))}
+                      className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D]"
+                    >
+                      <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Mark all unread</span>
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2 divide-y divide-slate-100 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white border border-slate-200/80 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white rounded-2xl overflow-hidden">
                   {inspectingBook.topics
                     .filter((t) => !t.excluded)
-                    .map((topic) => (
-                      <div key={topic.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectingBookId(null);
-                            onOpenBook(inspectingBook.id, topic.startPage, topic.id);
-                          }}
-                          className="min-w-0 flex-1 text-left group"
-                        >
-                          <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white group-hover:text-[#1E4D45] dark:group-hover:text-[#66BFAF] truncate">
-                            {topic.title}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 font-mono-num">
-                            pp. {topic.startPage}–{topic.endPage} ({topic.pageCount}p)
-                            {topic.status === 'completed' ? ` · ${topic.confidence}` : ''}
-                          </p>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleTopicExcluded(inspectingBook, topic.id)}
-                          className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D] shrink-0"
-                        >
-                          Hide
-                        </button>
-                      </div>
-                    ))}
+                    .map((topic) => {
+                      const hasActivity = hasTopicReadingActivity(topic, inspectingBook.visitedPages);
+                      const isDone = (topic.status as string) === 'completed';
+                      return (
+                        <div key={topic.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectingBookId(null);
+                              onOpenBook(inspectingBook.id, topic.startPage, topic.id);
+                            }}
+                            className="min-w-0 flex-1 text-left group"
+                          >
+                            <p className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white group-hover:text-[#1E4D45] dark:group-hover:text-[#66BFAF] truncate">
+                              {topic.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 font-mono-num">
+                              pp. {topic.startPage}–{topic.endPage} ({topic.pageCount}p)
+                              {isDone
+                                ? ` · Done${topic.confidence ? ` (${topic.confidence})` : ''}`
+                                : hasActivity
+                                ? ' · In progress'
+                                : ''}
+                            </p>
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {hasActivity && (
+                              <button
+                                type="button"
+                                data-testid={`inspector-unread-${topic.id}`}
+                                onClick={() => onUpdateBook(markTopicUnreadInBook(inspectingBook, topic.id))}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D]"
+                              >
+                                <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Unread</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTopicExcluded(inspectingBook, topic.id)}
+                              className="min-h-[36px] px-2.5 rounded-xl text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E252D]"
+                            >
+                              Hide
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                 </div>
               </div>
 
