@@ -21,7 +21,9 @@ import type {
   PdfAnnotation,
   PdfRect,
   ReaderPaperMode,
+  TopicSection,
 } from '../../types/vade';
+import { buildTopicBreakIndex } from '../../lib/topicBreaks';
 import {
   extractTextForPositionedRects,
   matchSelectedTextToPdfRects,
@@ -49,6 +51,9 @@ import {
   ReaderMediaLightbox,
   type ActiveReflowLightboxMedia,
 } from './ReaderMediaLightbox';
+import { ReaderTopicDivider } from './ReaderTopicDivider';
+
+const EMPTY_REFLOW_TOPICS: TopicSection[] = [];
 
 export interface ReflowCreateAnnotationInput {
   pageNumber: number;
@@ -65,6 +70,7 @@ interface ReaderReflowViewProps {
   totalPages: number;
   currentPage: number;
   paperMode: ReaderPaperMode;
+  topics?: TopicSection[];
   annotations: PdfAnnotation[];
   tool: ReaderTool;
   highlightColor: HighlightColor;
@@ -292,6 +298,7 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   totalPages,
   currentPage,
   paperMode,
+  topics = EMPTY_REFLOW_TOPICS,
   annotations,
   tool,
   highlightColor,
@@ -546,6 +553,11 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
       }
     }
   }, [currentPage, totalPages, windowRange.start, windowRange.end]);
+
+  const topicBreaks = useMemo(
+    () => buildTopicBreakIndex(topics, totalPages),
+    [topics, totalPages]
+  );
 
   const renderedPages = useMemo(() => {
     const list: number[] = [];
@@ -1646,9 +1658,18 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                 touchSelectionTimerRef.current = window.setTimeout(handleSelectionCheck, 140);
               }
         }
-        onClick={() => {
+        onClick={(e) => {
+          if (e.detail > 1) return;
           if (Date.now() < suppressNextClickUntilRef.current) return;
-          if (customSelectionRef.current) {
+          const target = e.target as HTMLElement | null;
+          if (
+            target?.closest(
+              'button, a, input, textarea, [data-reflow-selection-handle], [data-reflow-annot-id]'
+            )
+          ) {
+            return;
+          }
+          if (customSelectionRef.current || selectionPrompt) {
             clearCustomSelection();
             return;
           }
@@ -1843,6 +1864,7 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
               ...hydratedVadeAnnots,
             ];
 
+            const openingTopic = topicBreaks.topicByStartPage.get(p);
             return (
               <section
                 key={p}
@@ -1854,6 +1876,14 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                 data-testid={`reflow-page-${p}`}
                 className="space-y-4 min-w-0"
               >
+                {openingTopic && (
+                  <ReaderTopicDivider
+                    topic={openingTopic}
+                    paperMode={paperMode}
+                    variant="reflow"
+                    pageNumber={p}
+                  />
+                )}
                 {/* Subtle EPUB page folio divider + per-page Peek Original Page trigger */}
                 <div
                   data-reflow-folio="true"

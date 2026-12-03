@@ -5,6 +5,7 @@ import type {
   PdfAnnotation,
   PdfRect,
   ReaderPaperMode,
+  TopicSection,
 } from '../../types/vade';
 import type { InDocPageMatch } from '../../lib/inDocSearch';
 import type { PdfInternalLink } from '../../lib/pdfInternalLinks';
@@ -12,9 +13,16 @@ import {
   clampPdfZoom,
   computePinchZoom,
   computeSafeCanvasDpr,
-  computeVerticalZoomScrollTarget,
   formatZoomPercent,
 } from '../../lib/pdfZoom';
+import {
+  buildTopicBreakIndex,
+  computeVerticalZoomScrollTargetWithBreaks,
+  countTopicBreaksAtOrBefore,
+  getVerticalPageAtContentY,
+  getVerticalPageTopOffset,
+  VERTICAL_TOPIC_DIVIDER_HEIGHT_PX,
+} from '../../lib/topicBreaks';
 import {
   readEmbeddedPdfAnnotations,
   readPageInternalLinks,
@@ -40,6 +48,9 @@ import {
   type ReaderSelectionOverlayHandle,
 } from './ReaderSelectionOverlay';
 import type { ReaderTool } from './highlightPalette';
+import { ReaderTopicDivider } from './ReaderTopicDivider';
+
+const EMPTY_TOPICS: TopicSection[] = [];
 
 interface ReaderVerticalScrollViewProps {
   pdfDoc: PDFDocumentProxy;
@@ -51,6 +62,7 @@ interface ReaderVerticalScrollViewProps {
   targetWidth: number;
   zoom: number;
   paperMode: ReaderPaperMode;
+  topics?: TopicSection[];
   annotations: PdfAnnotation[];
   searchMatchesByPage: Map<number, InDocPageMatch[]>;
   activeSearchMatchId?: string | null;
@@ -915,6 +927,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   targetWidth,
   zoom,
   paperMode,
+  topics = EMPTY_TOPICS,
   annotations,
   searchMatchesByPage,
   activeSearchMatchId,
@@ -955,6 +968,13 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   targetWidthRef.current = targetWidth;
   const onPinchZoomCommitRef = useRef(onPinchZoomCommit);
   onPinchZoomCommitRef.current = onPinchZoomCommit;
+
+  const topicBreaks = useMemo(
+    () => buildTopicBreakIndex(topics, totalPages),
+    [topics, totalPages]
+  );
+  const topicBreaksRef = useRef(topicBreaks);
+  topicBreaksRef.current = topicBreaks;
 
   const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(
     () => sharedPdfDocumentPool.getBookAspectRatio(bookId) ?? 1.32
@@ -1044,7 +1064,8 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         ? Math.max(paddingLeft, (container.clientWidth - prev.estWidth) / 2)
         : paddingLeft - container.scrollLeft;
 
-    const target = computeVerticalZoomScrollTarget({
+    const breaks = topicBreaksRef.current;
+    const target = computeVerticalZoomScrollTargetWithBreaks({
       scrollTop: container.scrollTop,
       focalX,
       focalY,
@@ -1057,6 +1078,9 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       newTileWidth: estWidth,
       tileLeftInViewport: pendingFocal?.tileLeftInViewport ?? fallbackTileLeft,
       totalPages,
+      breakPages: breaks.breakPages,
+      topicByStartPage: breaks.topicByStartPage,
+      dividerHeight: VERTICAL_TOPIC_DIVIDER_HEIGHT_PX,
     });
 
     ignoreChromeScrollUntilRef.current = Date.now() + 500;
@@ -1343,7 +1367,12 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       const container = containerRef.current;
       if (container) {
         ignoreChromeScrollUntilRef.current = Date.now() + 450;
-        const targetTop = Math.max(0, (currentPage - 1) * slotHeightRef.current);
+        const targetTop = getVerticalPageTopOffset(
+          currentPage,
+          slotHeightRef.current,
+          topicBreaksRef.current.breakPages,
+          VERTICAL_TOPIC_DIVIDER_HEIGHT_PX
+        );
         container.scrollTop = targetTop;
         lastScrollTopRef.current = targetTop;
         onScrollTopChange?.(targetTop);
@@ -1360,7 +1389,12 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         typeof initialScrollTop === 'number' && initialScrollTop >= 0
           ? initialScrollTop
           : currentPage > 1
-          ? Math.max(0, (currentPage - 1) * slotHeightRef.current)
+          ? getVerticalPageTopOffset(
+              currentPage,
+              slotHeightRef.current,
+              topicBreaksRef.current.breakPages,
+              VERTICAL_TOPIC_DIVIDER_HEIGHT_PX
+            )
           : 0;
       if (targetTop > 0) {
         container.scrollTop = targetTop;
@@ -1399,31 +1433,30 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       const curTop = container.scrollTop;
       onScrollTopChange?.(curTop);
 
-      // Scroll-direction chrome auto-hide / reveal
+      // Scroll-down chrome auto-hide (never auto-reveal on scroll-up so reading/selecting stays distraction-free)
       const delta = curTop - lastScrollTopRef.current;
       lastScrollTopRef.current = curTop;
       if (Date.now() >= ignoreChromeScrollUntilRef.current) {
-        if (curTop < 28) {
-          scrollDeltaAccumRef.current = 0;
-          onScrollChromeIntent?.('show');
-        } else if (delta > 0) {
+        if (delta > 0) {
           scrollDeltaAccumRef.current = Math.max(0, scrollDeltaAccumRef.current) + delta;
           if (scrollDeltaAccumRef.current > 36 && curTop > 52) {
             scrollDeltaAccumRef.current = 0;
             onScrollChromeIntent?.('hide');
           }
         } else if (delta < 0) {
-          scrollDeltaAccumRef.current = Math.min(0, scrollDeltaAccumRef.current) + delta;
-          if (scrollDeltaAccumRef.current < -28) {
-            scrollDeltaAccumRef.current = 0;
-            onScrollChromeIntent?.('show');
-          }
+          scrollDeltaAccumRef.current = 0;
         }
       }
 
       const sh = Math.max(1, slotHeightRef.current);
-      const focusY = curTop + container.clientHeight * 0.35;
-      const nextPage = Math.max(1, Math.min(totalPages, Math.floor(focusY / sh) + 1));
+      const focusY = Math.max(0, curTop + container.clientHeight * 0.35);
+      const nextPage = getVerticalPageAtContentY(
+        focusY,
+        totalPages,
+        sh,
+        topicBreaksRef.current.breakPages,
+        VERTICAL_TOPIC_DIVIDER_HEIGHT_PX
+      );
       setWindowCenterPage((prev) => (prev === nextPage ? prev : nextPage));
       if (nextPage !== lastReportedPageRef.current) {
         lastReportedPageRef.current = nextPage;
@@ -1446,17 +1479,31 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     return pages;
   }, [startPage, endPage]);
 
-  const topSpacerHeight = Math.max(0, (startPage - 1) * slotHeight);
-  const bottomSpacerHeight = Math.max(0, (totalPages - endPage) * slotHeight);
+  const topSpacerHeight = getVerticalPageTopOffset(
+    startPage,
+    slotHeight,
+    topicBreaks.breakPages,
+    VERTICAL_TOPIC_DIVIDER_HEIGHT_PX
+  );
+  const totalBreaksInBook = countTopicBreaksAtOrBefore(topicBreaks.breakPages, totalPages);
+  const breaksAtOrBeforeEnd = countTopicBreaksAtOrBefore(topicBreaks.breakPages, endPage);
+  const bottomSpacerHeight = Math.max(
+    0,
+    (totalPages - endPage) * slotHeight +
+      (totalBreaksInBook - breaksAtOrBeforeEnd) * VERTICAL_TOPIC_DIVIDER_HEIGHT_PX
+  );
 
   const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.detail > 1) return;
     if (Date.now() < suppressTapUntilRef.current) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('[data-selection-handle], button, a')) return;
+    if (target?.closest('[data-selection-handle], button, a, input, textarea')) return;
     if (activeSelectionPage !== null) {
       onSelectionCommit?.(null);
       return;
     }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
     onToggleChrome();
   };
 
@@ -1479,45 +1526,58 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
           <div aria-hidden="true" style={{ height: `${topSpacerHeight}px`, width: '1px' }} />
         )}
         <div ref={visibleClusterRef} className="w-fit min-w-full flex flex-col items-center">
-          {visiblePageNumbers.map((p) => (
-            <div
-              key={p}
-              data-vertical-page-wrapper={p}
-              className="flex flex-col items-center gap-1 mb-2"
-            >
-              <VerticalPageTile
-                pdfDoc={pdfDoc}
-                bookId={bookId}
-                nativeSafUri={nativeSafUri}
-                pageNumber={p}
-                distanceFromCenter={Math.abs(p - windowCenterPage)}
-                isFastScrollingRef={isFastScrollingRef}
-                settleTick={settleTick}
-                targetWidth={targetWidth}
-                zoom={zoom}
-                estWidth={estWidth}
-                estHeight={estHeight}
-                paperMode={paperMode}
-                annotations={annotations}
-                searchMatches={searchMatchesByPage.get(p) ?? []}
-                activeSearchMatchId={activeSearchMatchId}
-                highlightColor={highlightColor}
-                penStrokeWidth={penStrokeWidth}
-                tool={tool}
-                activeSelectionPage={activeSelectionPage}
-                selectionClearNonce={selectionClearNonce}
-                onSelectAnnotation={onSelectAnnotation}
-                onActivatePdfLink={onActivatePdfLink}
-                onSelectionCommit={onSelectionCommit}
-                onSwipeAnnotationCommit={onSwipeAnnotationCommit}
-                onSelectionDraggingChange={handleTileDraggingChange}
-                onSuppressContainerTap={suppressContainerTap}
-              />
-              <span className="text-[10px] font-mono-num opacity-55">
-                p. {p} / {totalPages}
-              </span>
-            </div>
-          ))}
+          {visiblePageNumbers.map((p) => {
+            const openingTopic = topicBreaks.topicByStartPage.get(p);
+            return (
+              <React.Fragment key={p}>
+                {openingTopic && (
+                  <ReaderTopicDivider
+                    topic={openingTopic}
+                    paperMode={paperMode}
+                    variant="vertical"
+                    pageNumber={p}
+                    maxWidthPx={Math.max(240, Math.min(estWidth, 680))}
+                  />
+                )}
+                <div
+                  data-vertical-page-wrapper={p}
+                  className="flex flex-col items-center gap-1 mb-2"
+                >
+                  <VerticalPageTile
+                    pdfDoc={pdfDoc}
+                    bookId={bookId}
+                    nativeSafUri={nativeSafUri}
+                    pageNumber={p}
+                    distanceFromCenter={Math.abs(p - windowCenterPage)}
+                    isFastScrollingRef={isFastScrollingRef}
+                    settleTick={settleTick}
+                    targetWidth={targetWidth}
+                    zoom={zoom}
+                    estWidth={estWidth}
+                    estHeight={estHeight}
+                    paperMode={paperMode}
+                    annotations={annotations}
+                    searchMatches={searchMatchesByPage.get(p) ?? []}
+                    activeSearchMatchId={activeSearchMatchId}
+                    highlightColor={highlightColor}
+                    penStrokeWidth={penStrokeWidth}
+                    tool={tool}
+                    activeSelectionPage={activeSelectionPage}
+                    selectionClearNonce={selectionClearNonce}
+                    onSelectAnnotation={onSelectAnnotation}
+                    onActivatePdfLink={onActivatePdfLink}
+                    onSelectionCommit={onSelectionCommit}
+                    onSwipeAnnotationCommit={onSwipeAnnotationCommit}
+                    onSelectionDraggingChange={handleTileDraggingChange}
+                    onSuppressContainerTap={suppressContainerTap}
+                  />
+                  <span className="text-[10px] font-mono-num opacity-55">
+                    p. {p} / {totalPages}
+                  </span>
+                </div>
+              </React.Fragment>
+            );
+          })}
         </div>
         {bottomSpacerHeight > 0 && (
           <div aria-hidden="true" style={{ height: `${bottomSpacerHeight}px`, width: '1px' }} />

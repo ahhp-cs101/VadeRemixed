@@ -212,8 +212,8 @@
 
 @keyframes vadeSheetUp {
   0% {
-    opacity: 0.6;
-    transform: translate3d(0, 20px, 0);
+    opacity: 0.4;
+    transform: translate3d(0, 22px, 0);
   }
   100% {
     opacity: 1;
@@ -221,17 +221,94 @@
   }
 }
 
-.vade-page-reveal {
-  animation: vadePageReveal 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes vadeBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
 }
 
-.vade-popover-in {
-  animation: vadePopoverIn 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes vadeModalIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vadeDrawerRight {
+  0% {
+    opacity: 0.5;
+    transform: translate3d(26px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vadeDrawerLeft {
+  0% {
+    opacity: 0.5;
+    transform: translate3d(-26px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vadeViewEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@utility vade-page-reveal {
+  animation: vadePageReveal 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@utility vade-popover-in {
+  animation: vadePopoverIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
   will-change: transform, opacity;
 }
 
-.vade-sheet-up {
-  animation: vadeSheetUp 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@utility vade-sheet-up {
+  animation: vadeSheetUp 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@utility vade-backdrop-in {
+  animation: vadeBackdropIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@utility vade-modal-in {
+  animation: vadeModalIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@utility vade-drawer-right {
+  animation: vadeDrawerRight 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@utility vade-drawer-left {
+  animation: vadeDrawerLeft 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@utility vade-view-enter {
+  animation: vadeViewEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
@@ -249,7 +326,12 @@
   .vade-page-flip-prev,
   .vade-page-reveal,
   .vade-popover-in,
-  .vade-sheet-up {
+  .vade-sheet-up,
+  .vade-backdrop-in,
+  .vade-modal-in,
+  .vade-drawer-right,
+  .vade-drawer-left,
+  .vade-view-enter {
     animation: none !important;
   }
 }

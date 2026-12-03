@@ -56,8 +56,8 @@ interface ReaderTopBarProps {
   penSubTool: 'draw' | 'erase';
   penStrokeWidth: number;
   palmRejection: boolean;
-  canUndoInk: boolean;
-  canRedoInk: boolean;
+  canUndoAnnot: boolean;
+  canRedoAnnot: boolean;
   // Actions
   onBack: () => void;
   onToggleDocSearch: () => void;
@@ -67,8 +67,8 @@ interface ReaderTopBarProps {
   onToggleStraightLineHighlight: () => void;
   onSelectPenSubTool: (sub: 'draw' | 'erase') => void;
   onSelectPenStrokeWidth: (widthPdf: number) => void;
-  onUndoInk: () => void;
-  onRedoInk: () => void;
+  onUndoAnnot: () => void;
+  onRedoAnnot: () => void;
   onTogglePalmRejection: () => void;
   onFinishTool: () => void;
 }
@@ -106,8 +106,8 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
     penSubTool,
     penStrokeWidth,
     palmRejection,
-    canUndoInk,
-    canRedoInk,
+    canUndoAnnot,
+    canRedoAnnot,
     onBack,
     onToggleDocSearch,
     onToggleToc,
@@ -116,8 +116,8 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
     onToggleStraightLineHighlight,
     onSelectPenSubTool,
     onSelectPenStrokeWidth,
-    onUndoInk,
-    onRedoInk,
+    onUndoAnnot,
+    onRedoAnnot,
     onTogglePalmRejection,
     onFinishTool,
   }) => {
@@ -197,14 +197,38 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
             </div>
           </div>
 
-          {/* 3 Focused Primary Header Actions: Search, TOC, Save PDF */}
-          <div className="flex items-center gap-1 shrink-0">
+          {/* Primary Header Actions: Annotation Undo/Redo, Search, TOC, Save PDF */}
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="annot-undo-btn"
+              disabled={!canUndoAnnot}
+              onClick={onUndoAnnot}
+              aria-label="Undo last annotation"
+              title="Undo annotation"
+              className="min-h-[40px] min-w-[38px] sm:min-h-[44px] sm:min-w-[42px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="annot-redo-btn"
+              disabled={!canRedoAnnot}
+              onClick={onRedoAnnot}
+              aria-label="Redo annotation"
+              title="Redo annotation"
+              className="min-h-[40px] min-w-[38px] sm:min-h-[44px] sm:min-w-[42px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+
             <button
               type="button"
               onClick={onToggleDocSearch}
               aria-label="Search inside this textbook"
               aria-pressed={showDocSearch}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors ${
+              className={`min-h-[40px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 showDocSearch
                   ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                   : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
@@ -219,7 +243,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
               onClick={onToggleToc}
               aria-label="Open textbook table of contents"
               aria-pressed={showToc}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors ${
+              className={`min-h-[40px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 showToc
                   ? 'bg-[#1E4D45]/12 text-[#1E4D45] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                   : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
@@ -236,7 +260,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
                   ? `Save ${unsavedAnnotCount} highlights into PDF`
                   : 'Save highlights into PDF'
               }
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
                 unsavedAnnotCount > 0
                   ? 'bg-amber-700/12 text-amber-800 dark:bg-amber-500/18 dark:text-amber-300 eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black border border-amber-600/30 eink:border-black eink-dark:border-white'
                   : 'border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C232C] eink:hover:bg-neutral-100 eink-dark:hover:bg-white/15'
@@ -491,25 +515,6 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = React.memo(
                           {opt.label}
                         </button>
                       ))}
-
-                    <button
-                      type="button"
-                      disabled={!canUndoInk}
-                      onClick={onUndoInk}
-                      aria-label="Undo last pen stroke"
-                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canRedoInk}
-                      onClick={onRedoInk}
-                      aria-label="Redo pen stroke"
-                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
-                    >
-                      <Redo2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 )}
 

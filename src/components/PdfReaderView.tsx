@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   ChevronLeft,
   ChevronRight,
   FilePlus2,
+  Minimize2,
   Undo2,
   X,
 } from 'lucide-react';
@@ -58,9 +58,9 @@ import {
 import { copyTextWithFallback } from '../lib/clipboard';
 import {
   computeBookProgress,
-  detectTopicTransition,
   findTopicForPage,
 } from '../lib/topicEngine';
+import { buildTopicBreakIndex } from '../lib/topicBreaks';
 import { useBackHandler } from '../lib/backNavigation';
 import {
   clampPdfZoom,
@@ -85,6 +85,15 @@ import {
   shouldAcceptAnnotationPointer,
   simplifyInkStroke,
 } from '../lib/annotationGeometry';
+import {
+  EMPTY_ANNOTATION_HISTORY,
+  describeAnnotationHistoryStep,
+  popRedoAnnotationAction,
+  popUndoAnnotationAction,
+  pushAnnotationAction,
+  type AnnotationHistoryAction,
+  type AnnotationHistoryState,
+} from '../lib/annotationHistory';
 import {
   buildOcclusionStudyCards,
   type OcclusionCardMode,
@@ -125,6 +134,7 @@ import { ReaderBottomDock } from './reader/ReaderBottomDock';
 import { ReaderToolsSheet } from './reader/ReaderToolsSheet';
 import { ReaderReflowView } from './reader/ReaderReflowView';
 import { ReaderVerticalScrollView } from './reader/ReaderVerticalScrollView';
+import { ReaderTopicDivider } from './reader/ReaderTopicDivider';
 import { ReaderCrossLookupDrawer } from './reader/ReaderCrossLookupDrawer';
 import { ReaderFocusRuler } from './reader/ReaderFocusRuler';
 import {
@@ -290,10 +300,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const [penStrokeWidth, setPenStrokeWidth] = useState<number>(2.6);
   const [palmRejection, setPalmRejection] = useState<boolean>(false);
   const [stylusDetected, setStylusDetected] = useState<boolean>(false);
-  const [inkHistory, setInkHistory] = useState<{
-    undo: { type: 'add' | 'delete'; ann: PdfAnnotation }[];
-    redo: { type: 'add' | 'delete'; ann: PdfAnnotation }[];
-  }>({ undo: [], redo: [] });
+  const [annotHistory, setAnnotHistory] = useState<AnnotationHistoryState>(
+    EMPTY_ANNOTATION_HISTORY
+  );
+  const annotHistoryRef = useRef<AnnotationHistoryState>(annotHistory);
+  annotHistoryRef.current = annotHistory;
 
   // Automatic Margin Crop & 2-Column Smart Snap Zoom
   const [autoCropMargins, setAutoCropMargins] = useState<boolean>(false);
@@ -509,15 +520,27 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const [showSaveSheet, setShowSaveSheet] = useState(false);
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    id: number;
+    text: string;
+    canUndo?: boolean;
+  } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const [activeAnnotNoteId, setActiveAnnotNoteId] = useState<string | null>(null);
+  const activeAnnotNoteIdRef = useRef<string | null>(activeAnnotNoteId);
+  activeAnnotNoteIdRef.current = activeAnnotNoteId;
   const [autoEditAnnotNote, setAutoEditAnnotNote] = useState(false);
   const [reflowSelectedAnnot, setReflowSelectedAnnot] = useState<PdfAnnotation | null>(null);
   const [reflowSelectionActive, setReflowSelectionActive] = useState(false);
+  const reflowSelectionActiveRef = useRef<boolean>(reflowSelectionActive);
+  reflowSelectionActiveRef.current = reflowSelectionActive;
   const [secondaryEmbeddedAnnots, setSecondaryEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
 
-  // Immersive auto-hide chrome, orientation toggle, and topic boundary hint
+  // Immersive mode & auto-hide chrome, orientation toggle, and topic boundary hint
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [immersiveMode, setImmersiveMode] = useState(false);
+  const immersiveModeRef = useRef<boolean>(immersiveMode);
+  immersiveModeRef.current = immersiveMode;
   const [chromeActivityNonce, setChromeActivityNonce] = useState(0);
   const [orientationMode, setOrientationMode] = useState<ReaderOrientationMode>('auto');
   const [isLandscapeViewport, setIsLandscapeViewport] = useState<boolean>(() =>
@@ -529,12 +552,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 680
   );
-  const [topicTransitionHint, setTopicTransitionHint] = useState<{
-    id: number;
-    toTitle: string;
-    pageRange: string;
-    direction: 'forward' | 'backward';
-  } | null>(null);
   const [swipeHint, setSwipeHint] = useState<{
     direction: 'next' | 'prev';
     targetPage: number;
@@ -567,7 +584,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const ignoreScrollHideUntilRef = useRef<number>(0);
   const lastPinchEndAtRef = useRef<number>(0);
   const lastSwipeFlipAtRef = useRef<number>(0);
-  const transitionTimerRef = useRef<number | null>(null);
 
   const flushPendingPagePersistence = useCallback(() => {
     if (persistTimerRef.current !== null) {
@@ -713,6 +729,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const pageViewportRef = useRef(displayPageViewport ?? pageViewport);
   pageViewportRef.current = displayPageViewport ?? pageViewport;
 
+  const topicBreaks = useMemo(
+    () => buildTopicBreakIndex(book.topics, totalPages),
+    [book.topics, totalPages]
+  );
+
   // Clear active custom selection whenever tool, reflow mode, or scroll mode changes
   useEffect(() => {
     clearTextSelection();
@@ -752,26 +773,108 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     showCardModal ||
     showCompleteSheet ||
     showSaveSheet ||
-    Boolean(selectionDraft) ||
-    Boolean(activeAnnotNoteId) ||
-    reflowSelectionActive ||
     Boolean(loadError);
 
-  const effectiveChromeVisible = chromeVisible || hasPinnedOverlay;
+  const effectiveChromeVisible = immersiveMode
+    ? showDocSearch || Boolean(loadError)
+    : chromeVisible || hasPinnedOverlay;
   const isVisualLandscape =
     orientationMode === 'landscape' || (orientationMode === 'auto' && isLandscapeViewport);
 
   const keepChromeAwake = useCallback(() => {
+    if (immersiveModeRef.current) return;
     setChromeVisible(true);
     setChromeActivityNonce((n) => n + 1);
   }, []);
 
-  const flashNotice = useCallback((msg: string) => {
-    setStatusNotice(msg);
-    window.setTimeout(() => {
-      setStatusNotice((prev) => (prev === msg ? null : prev));
-    }, 3600);
+  const flashNotice = useCallback((msg: string, opts?: { canUndo?: boolean }) => {
+    const id = Date.now() + Math.random();
+    setStatusNotice({ id, text: msg, canUndo: opts?.canUndo });
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(
+      () => {
+        setStatusNotice((prev) => (prev?.id === id ? null : prev));
+      },
+      opts?.canUndo ? 4200 : 3400
+    );
   }, []);
+
+  const applyAnnotationHistoryMutation = useCallback(
+    (action: AnnotationHistoryAction, direction: 'undo' | 'redo') => {
+      if (action.type === 'add') {
+        if (direction === 'undo') {
+          onDeleteAnnotation(action.ann.id);
+          setActiveAnnotNoteId((prev) => (prev === action.ann.id ? null : prev));
+          setReflowSelectedAnnot((prev) => (prev?.id === action.ann.id ? null : prev));
+        } else {
+          onAddAnnotation(action.ann);
+        }
+      } else if (action.type === 'delete') {
+        if (direction === 'undo') {
+          onAddAnnotation(action.ann);
+        } else {
+          onDeleteAnnotation(action.ann.id);
+          setActiveAnnotNoteId((prev) => (prev === action.ann.id ? null : prev));
+          setReflowSelectedAnnot((prev) => (prev?.id === action.ann.id ? null : prev));
+        }
+      } else {
+        const targetAnn = direction === 'undo' ? action.before : action.after;
+        onUpdateAnnotation(targetAnn);
+        setReflowSelectedAnnot((prev) => (prev?.id === targetAnn.id ? targetAnn : prev));
+      }
+      flashNotice(describeAnnotationHistoryStep(action, direction));
+    },
+    [onAddAnnotation, onDeleteAnnotation, onUpdateAnnotation, flashNotice]
+  );
+
+  const handleUndoAnnotation = useCallback(() => {
+    const { action, next } = popUndoAnnotationAction(annotHistoryRef.current);
+    if (!action) return;
+    annotHistoryRef.current = next;
+    setAnnotHistory(next);
+    applyAnnotationHistoryMutation(action, 'undo');
+  }, [applyAnnotationHistoryMutation]);
+
+  const handleRedoAnnotation = useCallback(() => {
+    const { action, next } = popRedoAnnotationAction(annotHistoryRef.current);
+    if (!action) return;
+    annotHistoryRef.current = next;
+    setAnnotHistory(next);
+    applyAnnotationHistoryMutation(action, 'redo');
+  }, [applyAnnotationHistoryMutation]);
+
+  const undoAnnotRef = useRef(handleUndoAnnotation);
+  undoAnnotRef.current = handleUndoAnnotation;
+  const redoAnnotRef = useRef(handleRedoAnnotation);
+  redoAnnotRef.current = handleRedoAnnotation;
+
+  const handleToggleChrome = useCallback(() => {
+    if (immersiveModeRef.current) return;
+    if (Date.now() < suppressNextTapUntilRef.current) return;
+    if (activeAnnotNoteIdRef.current) {
+      setActiveAnnotNoteId(null);
+      setAutoEditAnnotNote(false);
+      setReflowSelectedAnnot(null);
+      return;
+    }
+    if (selectionDraftRef.current || reflowSelectionActiveRef.current) {
+      clearTextSelection();
+      return;
+    }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      return;
+    }
+    setChromeVisible((visible) => {
+      const next = !visible;
+      if (next) {
+        setChromeActivityNonce((n) => n + 1);
+      }
+      return next;
+    });
+  }, [clearTextSelection]);
 
   const handleToggleOrientation = useCallback(() => {
     const nextMode: ReaderOrientationMode = isVisualLandscape ? 'portrait' : 'landscape';
@@ -964,6 +1067,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         setReflowMode(false);
         return true;
       }
+      if (immersiveModeRef.current) {
+        setImmersiveMode(false);
+        setChromeVisible(true);
+        setChromeActivityNonce((n) => n + 1);
+        return true;
+      }
       if (jumpHistoryRef.current.length > 0) {
         handleJumpBack();
         return true;
@@ -987,8 +1096,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       void setNativePdfReaderActive(false);
       void setNativeSystemBarsVisible(true);
       void setReaderOrientation('auto');
-      if (transitionTimerRef.current) {
-        window.clearTimeout(transitionTimerRef.current);
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
       }
     };
   }, []);
@@ -1012,11 +1121,13 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     };
   }, [flushPendingPagePersistence]);
 
-  // Reset link jump history only when switching to a different textbook
+  // Reset link jump history & session annotation history when switching to a different textbook
   useEffect(() => {
     setJumpHistory([]);
     setActiveLinkLanding(null);
     activeLinkLandingRef.current = null;
+    setAnnotHistory(EMPTY_ANNOTATION_HISTORY);
+    annotHistoryRef.current = EMPTY_ANNOTATION_HISTORY;
   }, [book.id]);
 
   // Sync pageNumber when parent jumps to a specific location (e.g. from Global Search),
@@ -1185,31 +1296,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         scrollContainerRef.current.scrollLeft = 0;
         lastScrollTopRef.current = 0;
       }
-
-      const transition = detectTopicTransition(book.topics, prevPage, pageNumber);
-      if (transition) {
-        const { toTopic, direction } = transition;
-        const pageRange =
-          toTopic.endPage > toTopic.startPage
-            ? `pp. ${toTopic.startPage}–${toTopic.endPage}`
-            : `p. ${toTopic.startPage}`;
-        setTopicTransitionHint({
-          id: Date.now(),
-          toTitle: toTopic.title,
-          pageRange,
-          direction,
-        });
-        if (transitionTimerRef.current) {
-          window.clearTimeout(transitionTimerRef.current);
-        }
-        transitionTimerRef.current = window.setTimeout(() => {
-          setTopicTransitionHint(null);
-        }, 3200);
-      }
     }
   }, [
     pageNumber,
-    book.topics,
     reflowMode,
     scrollMode,
     isEinkReader,
@@ -1357,15 +1446,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
   const handleVerticalScrollChromeIntent = useCallback(
     (intent: 'hide' | 'show') => {
-      if (intent === 'hide') {
-        if (!hasPinnedOverlay) {
-          setChromeVisible(false);
-        }
-      } else {
-        keepChromeAwake();
+      if (intent === 'hide' && !hasPinnedOverlay) {
+        setChromeVisible(false);
       }
     },
-    [hasPinnedOverlay, keepChromeAwake]
+    [hasPinnedOverlay]
   );
 
   const buildCurrentTabSnapshot = useCallback((): ReaderTabSnapshot => {
@@ -1833,6 +1918,24 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       ) {
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        if (!showCardModal && !showCompleteSheet && !showSaveSheet) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            redoAnnotRef.current();
+          } else {
+            undoAnnotRef.current();
+          }
+          return;
+        }
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'y') {
+        if (!showCardModal && !showCompleteSheet && !showSaveSheet) {
+          e.preventDefault();
+          redoAnnotRef.current();
+          return;
+        }
+      }
       if (e.altKey && e.key === 'ArrowLeft' && jumpHistoryRef.current.length > 0) {
         e.preventDefault();
         handleJumpBack();
@@ -1986,13 +2089,15 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         source: 'vade',
       };
       onAddAnnotation(newAnn);
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
       clearTextSelection();
       flashNotice(
         cleanedNote
           ? `Saved highlight + note on p. ${targetPage}`
           : kind === 'underline'
           ? `Underline saved offline on p. ${targetPage} — tap Save PDF to embed`
-          : `Highlight saved offline on p. ${targetPage} — tap Save PDF to embed`
+          : `Highlight saved offline on p. ${targetPage} — tap Save PDF to embed`,
+        { canUndo: true }
       );
 
       if (alsoOpenCard) {
@@ -2021,7 +2126,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       const normalizedRects = normalizeHighlightRects(draft.rects);
       if (normalizedRects.length === 0) return;
       const targetPage = draft.pageNumber ?? primaryDisplayPage;
-      onAddAnnotation({
+      const newAnn: PdfAnnotation = {
         id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         bookId: book.id,
         pageNumber: targetPage,
@@ -2032,11 +2137,14 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         createdAt: Date.now(),
         syncedToPdf: false,
         source: 'vade',
-      });
+      };
+      onAddAnnotation(newAnn);
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
       flashNotice(
         kind === 'underline'
           ? `Underline saved on p. ${targetPage} with captured text`
-          : `Highlight saved on p. ${targetPage} with captured text`
+          : `Highlight saved on p. ${targetPage} with captured text`,
+        { canUndo: true }
       );
     },
     [book.id, primaryDisplayPage, highlightColor, onAddAnnotation, flashNotice]
@@ -2054,12 +2162,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       if (draft) {
         selectionOverlayRef.current?.clear();
         setSelectionDraft(draft);
-        keepChromeAwake();
       } else {
         setSelectionDraft(null);
       }
     },
-    [keepChromeAwake]
+    []
   );
 
   // Bind Android native floating ActionMode context menu callbacks ("Highlight" / "Make Card")
@@ -2133,10 +2240,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         source: 'vade',
       };
       onAddAnnotation(newInkAnnot);
-      setInkHistory((prev) => ({
-        undo: [...prev.undo.slice(-39), { type: 'add', ann: newInkAnnot }],
-        redo: [],
-      }));
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newInkAnnot }));
     },
     [book.id, primaryDisplayPage, highlightColor, penStrokeWidth, onAddAnnotation]
   );
@@ -2149,10 +2253,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       if (!targetAnn) return;
       erasedIdsInDragRef.current.add(hitId);
       onDeleteAnnotation(hitId);
-      setInkHistory((prev) => ({
-        undo: [...prev.undo.slice(-39), { type: 'delete', ann: targetAnn }],
-        redo: [],
-      }));
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'delete', ann: targetAnn }));
     },
     [annotations, primaryDisplayPage, onDeleteAnnotation]
   );
@@ -2231,7 +2332,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       ) {
         window.getSelection()?.removeAllRanges();
         suppressNextTapUntilRef.current = Date.now() + 650;
-        keepChromeAwake();
       }
     }, 200);
   };
@@ -2473,7 +2573,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         y2: pageViewport.pdfHeight - effectiveTop / pageViewport.scale,
       };
       const extractedText = extractTextForPdfRects(pageTextItemsRef.current, [pdfRect]);
-      onAddAnnotation({
+      const newAnn: PdfAnnotation = {
         id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         bookId: book.id,
         pageNumber: primaryDisplayPage,
@@ -2484,7 +2584,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         createdAt: Date.now(),
         syncedToPdf: false,
         source: 'vade',
-      });
+      };
+      onAddAnnotation(newAnn);
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
       flashNotice(
         tool === 'underline'
           ? extractedText
@@ -2492,7 +2594,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             : 'Underline added to page (ready to embed into PDF)'
           : extractedText
           ? 'Highlight saved with captured text'
-          : 'Highlight added to page (ready to embed into PDF)'
+          : 'Highlight added to page (ready to embed into PDF)',
+        { canUndo: true }
       );
     } else if (tool === 'snip' && canvasRef.current) {
       // Crop high-res diagram from rendered PDF canvas and compress to binary WebP Blob (q=0.85)
@@ -2538,55 +2641,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     }
   };
 
-  const pageLocalInkAnnots = useMemo(
-    () =>
-      pageVadeAnnots
-        .filter((a) => a.kind === 'ink' && a.source === 'vade')
-        .sort((a, b) => b.createdAt - a.createdAt),
-    [pageVadeAnnots]
-  );
-
-  const handleUndoLastInkStroke = () => {
-    if (inkHistory.undo.length > 0) {
-      const entry = inkHistory.undo[inkHistory.undo.length - 1];
-      setInkHistory((prev) => ({
-        undo: prev.undo.slice(0, -1),
-        redo: [...prev.redo.slice(-39), entry],
-      }));
-      if (entry.type === 'add') {
-        onDeleteAnnotation(entry.ann.id);
-        flashNotice('Undid pen stroke');
-      } else {
-        onAddAnnotation(entry.ann);
-        flashNotice('Restored erased pen stroke');
-      }
-      return;
-    }
-    const latest = pageLocalInkAnnots[0];
-    if (!latest) return;
-    onDeleteAnnotation(latest.id);
-    setInkHistory((prev) => ({
-      undo: prev.undo,
-      redo: [...prev.redo.slice(-39), { type: 'add', ann: latest }],
-    }));
-    flashNotice('Undid last pen stroke');
-  };
-
-  const handleRedoInkStroke = () => {
-    if (inkHistory.redo.length === 0) return;
-    const entry = inkHistory.redo[inkHistory.redo.length - 1];
-    setInkHistory((prev) => ({
-      undo: [...prev.undo.slice(-39), entry],
-      redo: prev.redo.slice(0, -1),
-    }));
-    if (entry.type === 'add') {
-      onAddAnnotation(entry.ann);
-      flashNotice('Redid pen stroke');
-    } else {
-      onDeleteAnnotation(entry.ann.id);
-      flashNotice('Re-erased pen stroke');
-    }
-  };
+  // Annotation undo/redo is managed uniformly via annotHistory + handleUndoAnnotation / handleRedoAnnotation
 
   const handleSaveCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2895,7 +2950,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           const pdfY = vp.pdfHeight - relY / vp.scale;
           if (selectionOverlayRef.current?.selectWordAtPdfPoint(pdfX, pdfY, 18)) {
             window.getSelection()?.removeAllRanges();
-            keepChromeAwake();
             return;
           }
         }
@@ -2911,8 +2965,17 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       }
     }
 
-    // Single tap while custom selection is active: dismiss cleanly (while still recording tap so double-tap on another word works seamlessly)
-    if (selectionOverlayRef.current?.isActive()) {
+    // Dismiss active annotation inspector cleanly without popping reader bars
+    if (activeAnnotNoteIdRef.current) {
+      lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      setActiveAnnotNoteId(null);
+      setAutoEditAnnotNote(false);
+      setReflowSelectedAnnot(null);
+      return;
+    }
+
+    // Single tap while text selection is active: dismiss cleanly without popping reader bars
+    if (selectionOverlayRef.current?.isActive() || selectionDraftRef.current) {
       lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
       clearTextSelection();
       return;
@@ -2930,7 +2993,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
     lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
 
-    // E-Ink hardware ergonomics: left/right margin taps flip pages without swipe ghosting
+    // E-Ink hardware ergonomics: left/right margin taps flip pages without swipe ghosting (even in Immersive Mode)
     if (isEinkReader && einkTapZones) {
       const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width > 0) {
@@ -2946,6 +3009,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }
       }
     }
+
+    if (e.detail > 1 || immersiveModeRef.current) return;
 
     setChromeVisible((visible) => {
       const next = !visible;
@@ -2974,6 +3039,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   return (
     <div
       data-chrome-visible={effectiveChromeVisible ? 'true' : 'false'}
+      data-immersive-mode={immersiveMode ? 'true' : 'false'}
       data-eink-mode={isEinkReader ? 'true' : 'false'}
       data-eink-dark={isEinkDark ? 'true' : 'false'}
       data-reflow-mode={reflowMode ? 'true' : 'false'}
@@ -3049,8 +3115,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         penSubTool={penSubTool}
         penStrokeWidth={penStrokeWidth}
         palmRejection={palmRejection}
-        canUndoInk={inkHistory.undo.length > 0 || pageLocalInkAnnots.length > 0}
-        canRedoInk={inkHistory.redo.length > 0}
+        canUndoAnnot={annotHistory.undo.length > 0}
+        canRedoAnnot={annotHistory.redo.length > 0}
         onBack={handleExitReader}
         onToggleDocSearch={() => {
           setShowOverflowMenu(false);
@@ -3087,8 +3153,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }}
         onSelectPenSubTool={setPenSubTool}
         onSelectPenStrokeWidth={setPenStrokeWidth}
-        onUndoInk={handleUndoLastInkStroke}
-        onRedoInk={handleRedoInkStroke}
+        onUndoAnnot={handleUndoAnnotation}
+        onRedoAnnot={handleRedoAnnotation}
         onTogglePalmRejection={() => {
           setPalmRejection((v) => {
             const next = !v;
@@ -3103,10 +3169,38 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         onFinishTool={() => setTool('read')}
       />
 
+      {/* Discreet Corner Exit Affordance for True Immersive Mode */}
+      {immersiveMode &&
+        !effectiveChromeVisible &&
+        !showDocSearch &&
+        !showToc &&
+        !showBookmarksDrawer &&
+        !showCardModal &&
+        !showCompleteSheet &&
+        !showSaveSheet && (
+          <button
+            type="button"
+            data-testid="exit-immersive-btn"
+            aria-label="Exit immersive mode and show reader bars"
+            onClick={(e) => {
+              e.stopPropagation();
+              setImmersiveMode(false);
+              setChromeVisible(true);
+              setChromeActivityNonce((n) => n + 1);
+            }}
+            className={`fixed top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] ${
+              readerHandedness === 'left' ? 'left-3' : 'right-3'
+            } z-30 inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-white/85 dark:bg-[#14191F]/85 eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white border border-slate-200/85 dark:border-[#26303B]/85 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-sm backdrop-blur-md opacity-80 hover:opacity-100 text-[11px] font-medium transition-opacity duration-150 vade-popover-in`}
+          >
+            <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Bars</span>
+          </button>
+        )}
+
       {/* Cross-Book Return Trail & Internal Hyperlink Jump-Back Controls */}
       {(crossBookReturnEntry || jumpHistory.length > 0) && !showDocSearch && (
         <div
-          className={`fixed left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] transition-all duration-200 ${
+          className={`fixed left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] transition-[transform,opacity] duration-200 ease-out ${
             effectiveChromeVisible
               ? tool !== 'read'
                 ? hasVolumeTabStrip
@@ -3160,53 +3254,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         </div>
       )}
 
-      {/* Calm Visual Hint When Moving Between Topics (hidden while In-Doc Search bar is open) */}
-      {topicTransitionHint && !showDocSearch && (
-        <div
-          key={topicTransitionHint.id}
-          role="status"
-          aria-live="polite"
-          data-testid="topic-transition-hint"
-          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-sm transition-all duration-200 ${
-            effectiveChromeVisible
-              ? tool === 'highlight' || tool === 'underline' || tool === 'pen'
-                ? jumpHistory.length > 0
-                  ? 'top-[calc(146px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                  : 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                : jumpHistory.length > 0
-                ? 'top-[calc(100px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                : 'top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-              : jumpHistory.length > 0
-              ? 'top-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] md:top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-              : 'top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setTopicTransitionHint(null)}
-            aria-label={`Moved to topic ${topicTransitionHint.toTitle}. Tap to dismiss`}
-            className="w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#14191F]/94 dark:bg-[#172028]/96 eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white border border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg backdrop-blur-md"
-          >
-            <span className="w-6 h-6 rounded-lg bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#7CD0BF] eink:text-white eink-dark:text-black flex items-center justify-center shrink-0">
-              {topicTransitionHint.direction === 'forward' ? (
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#7CD0BF] eink:text-neutral-700 eink-dark:text-neutral-300 leading-none">
-                {topicTransitionHint.direction === 'forward' ? 'Next Topic' : 'Previous Topic'} · {topicTransitionHint.pageRange}
-              </p>
-              <p className="mt-0.5 text-xs font-medium text-white eink:text-black eink-dark:text-white truncate leading-tight">
-                {topicTransitionHint.toTitle}
-              </p>
-            </div>
-            <X className="w-3.5 h-3.5 text-slate-400 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       {/* Subtle transient feedback banner */}
       {statusNotice &&
         !showOverflowMenu &&
@@ -3214,14 +3261,30 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         !activeAnnotNoteId &&
         !reflowSelectionActive && (
         <div
+          key={statusNotice.id}
           role="status"
-          className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] px-4 py-2 rounded-xl text-center text-xs font-medium bg-[#1E4D45]/95 dark:bg-[#1F3A36]/95 eink:bg-black eink-dark:bg-white text-white dark:text-[#D5F0EA] eink:text-white eink-dark:text-black eink:border eink:border-black eink-dark:border eink-dark:border-white shadow-lg backdrop-blur-md transition-all duration-200 ${
+          className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] transition-[transform,opacity] duration-200 ease-out ${
             effectiveChromeVisible
               ? 'bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
               : 'bottom-[calc(16px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
           }`}
         >
-          {statusNotice}
+          <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-xl text-center text-xs font-medium bg-[#1E4D45]/95 dark:bg-[#1F3A36]/95 eink:bg-black eink-dark:bg-white text-white dark:text-[#D5F0EA] eink:text-white eink-dark:text-black eink:border eink:border-black eink-dark:border eink-dark:border-white shadow-lg backdrop-blur-md vade-popover-in">
+            <span>{statusNotice.text}</span>
+            {statusNotice.canUndo && annotHistory.undo.length > 0 && (
+              <button
+                type="button"
+                data-testid="notice-undo-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleUndoAnnotation();
+                }}
+                className="px-2 py-0.5 rounded-lg bg-white/18 hover:bg-white/28 eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white font-semibold text-[11px] shrink-0 transition-colors"
+              >
+                Undo
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -3229,7 +3292,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       <div ref={readerStageRef} className="relative h-full w-full flex flex-col min-h-0">
         {!loadError && reflowMode && pdfDoc ? (
           <div
-            className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
+            className={`flex-1 flex flex-col min-h-0 ${
               effectiveChromeVisible
                 ? 'pb-[calc(58px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
                 : 'pb-[max(2px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
@@ -3251,6 +3314,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               totalPages={totalPages}
               currentPage={pageNumber}
               paperMode={paperMode}
+              topics={book.topics}
               annotations={annotations}
               tool={tool}
               highlightColor={highlightColor}
@@ -3258,7 +3322,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               onVisiblePageChange={(pg) => {
                 setPageNumber(pg);
               }}
-              onToggleChrome={() => setChromeVisible((v) => !v)}
+              onToggleChrome={handleToggleChrome}
               onSelectionActiveChange={setReflowSelectionActive}
               onTypographyChange={setReflowTypography}
               onOpenPageInLayout={(pg) => {
@@ -3287,6 +3351,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   syncedToPdf: false,
                 };
                 onAddAnnotation(newAnn);
+                setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
                 if (openNoteEditor) {
                   setReflowSelectedAnnot(newAnn);
                   setAutoEditAnnotNote(true);
@@ -3295,7 +3360,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   flashNotice(
                     kind === 'underline'
                       ? `Underlined passage on p. ${pg}`
-                      : `Highlighted passage on p. ${pg}`
+                      : `Highlighted passage on p. ${pg}`,
+                    { canUndo: true }
                   );
                 }
               }}
@@ -3317,7 +3383,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           </div>
         ) : !loadError && scrollMode === 'vertical' && pdfDoc ? (
           <div
-            className={`flex-1 flex flex-col min-h-0 transition-[padding] duration-150 ${
+            className={`flex-1 flex flex-col min-h-0 ${
               effectiveChromeVisible
                 ? 'pb-[calc(56px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
                 : 'pb-[max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
@@ -3347,6 +3413,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               targetWidth={Math.max(260, Math.min(containerWidth - 12, 1020))}
               zoom={zoom}
               paperMode={paperMode}
+              topics={book.topics}
               annotations={annotations}
               searchMatchesByPage={searchMatchesByPage}
               activeSearchMatchId={activeDocSearchMatch?.id ?? null}
@@ -3369,7 +3436,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 setActiveAnnotNoteId((prev) => (prev === id ? null : id))
               }
               onActivatePdfLink={handleActivatePdfLink}
-              onToggleChrome={() => setChromeVisible((v) => !v)}
+              onToggleChrome={handleToggleChrome}
               onSelectionCommit={handleExternalPageSelectionCommit}
               onSwipeAnnotationCommit={handleSwipeAnnotationCommit}
               onSelectionDraggingChange={handleSelectionDraggingChange}
@@ -3380,7 +3447,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           ref={scrollContainerRef}
           onScroll={handleScrollViewport}
           onClick={handleViewportTap}
-          className={`h-full w-full overflow-auto px-1.5 sm:px-3 transition-[padding] duration-150 ${
+          className={`h-full w-full overflow-auto px-1.5 sm:px-3 ${
             effectiveChromeVisible
               ? 'pb-[calc(64px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
               : 'pb-[max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
@@ -3433,14 +3500,38 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               </div>
             </div>
           ) : (
-            <div
-              ref={pageFlipContainerRef}
-              className={
-                spreadPair.isSpreadActive && spreadPair.rightPage !== null
-                  ? 'mx-auto flex items-start justify-center gap-3 w-fit'
-                  : 'w-fit mx-auto'
-              }
-            >
+            <>
+              {(() => {
+                const spreadOpeningPage =
+                  spreadPair.isSpreadActive &&
+                  spreadPair.rightPage !== null &&
+                  topicBreaks.topicByStartPage.has(spreadPair.rightPage)
+                    ? spreadPair.rightPage
+                    : topicBreaks.topicByStartPage.has(primaryDisplayPage)
+                    ? primaryDisplayPage
+                    : null;
+                const spreadOpeningTopic =
+                  spreadOpeningPage !== null
+                    ? topicBreaks.topicByStartPage.get(spreadOpeningPage)
+                    : undefined;
+                if (!spreadOpeningTopic || spreadOpeningPage === null) return null;
+                return (
+                  <ReaderTopicDivider
+                    topic={spreadOpeningTopic}
+                    paperMode={paperMode}
+                    variant="margin"
+                    pageNumber={spreadOpeningPage}
+                  />
+                );
+              })()}
+              <div
+                ref={pageFlipContainerRef}
+                className={
+                  spreadPair.isSpreadActive && spreadPair.rightPage !== null
+                    ? 'mx-auto flex items-start justify-center gap-3 w-fit'
+                    : 'w-fit mx-auto'
+                }
+              >
             <div
               ref={pageContainerRef}
               data-testid="pdf-page-surface"
@@ -3654,8 +3745,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               onSelectionDraggingChange={handleSelectionDraggingChange}
             />
           )}
-          </div>
-        )}
+            </div>
+            </>
+          )}
         </div>
         )}
 
@@ -3750,10 +3842,16 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               setActiveAnnotNoteId(null);
               setAutoEditAnnotNote(false);
               setReflowSelectedAnnot(null);
-              keepChromeAwake();
             }}
             onUpdateAnnotation={(updated) => {
               onUpdateAnnotation(updated);
+              setAnnotHistory((prev) =>
+                pushAnnotationAction(prev, {
+                  type: 'update',
+                  before: selectedAnn,
+                  after: updated,
+                })
+              );
               setAutoEditAnnotNote(false);
               if (reflowSelectedAnnot?.id === updated.id) {
                 setReflowSelectedAnnot(updated);
@@ -3761,14 +3859,19 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               flashNotice(
                 updated.color !== selectedAnn.color
                   ? `Recolored ${updated.kind === 'underline' ? 'underline' : 'highlight'} to ${HIGHLIGHT_STYLES[updated.color].label}`
-                  : 'Saved clinical note on annotation'
+                  : 'Saved clinical note on annotation',
+                { canUndo: true }
               );
             }}
             onDeleteAnnotation={(id) => {
               onDeleteAnnotation(id);
+              setAnnotHistory((prev) =>
+                pushAnnotationAction(prev, { type: 'delete', ann: selectedAnn })
+              );
               if (reflowSelectedAnnot?.id === id) {
                 setReflowSelectedAnnot(null);
               }
+              flashNotice('Removed annotation', { canUndo: true });
             }}
             onCreateFlashcard={openCardModalFromHighlight}
           />
@@ -3844,6 +3947,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         twoPageSpread={twoPageSpread}
         isVisualLandscape={isVisualLandscape}
         orientationMode={orientationMode}
+        immersiveMode={immersiveMode}
         readingRuler={readingRuler}
         paperMode={paperMode}
         isEinkReader={isEinkReader}
@@ -3879,10 +3983,21 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }}
         onToggleTwoPageSpread={handleToggleTwoPageSpread}
         onToggleOrientation={handleToggleOrientation}
-        onEnterImmersive={() => {
+        onToggleImmersive={() => {
           setShowOverflowMenu(false);
-          setTool('read');
-          setChromeVisible(false);
+          setImmersiveMode((prev) => {
+            const next = !prev;
+            if (next) {
+              setTool('read');
+              setChromeVisible(false);
+              flashNotice('Immersive view active — tap corner button to show bars');
+            } else {
+              setChromeVisible(true);
+              setChromeActivityNonce((n) => n + 1);
+              flashNotice('Reader bars restored');
+            }
+            return next;
+          });
         }}
         onToggleReadingRuler={() => {
           updateReadingRuler((prev) => ({ ...prev, enabled: !prev.enabled }));

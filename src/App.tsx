@@ -347,101 +347,105 @@ export default function App() {
             <span className="h-4 w-4 rounded-full border-2 border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white border-t-transparent animate-spin" />
             <span>Opening your medical library…</span>
           </div>
-        ) : activeTab === 'today' ? (
-          <ExploreView
-            books={workspace.books}
-            dueCards={workspace.dueCards}
-            allCards={workspace.cards}
-            allAnnotations={workspace.allAnnotations}
-            indexedPagesByBook={indexing.indexedPagesByBook}
-            onOpenBook={workspace.handleOpenBook}
-            onOpenReview={() => setActiveTab('review')}
-            onOpenLibrary={() => setActiveTab('library')}
-            onImportPdf={handleTriggerQuickImport}
-            onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
-            onToggleTopicComplete={handleToggleTopicComplete}
-            onMarkTopicUnread={workspace.markTopicUnreadCore}
-          />
-        ) : activeTab === 'library' ? (
-          <LibraryView
-            books={workspace.books}
-            importingStatus={relink.importingStatus}
-            storageInfo={workspace.storageInfo}
-            scanBusyBookId={relink.scanBusyBookId}
-            libraryStatusMessage={libraryStatusMessage}
-            missingPdfBookIds={workspace.missingPdfBookIds}
-            savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
-            indexedCountsByBook={workspace.indexedCountsByBook}
-            indexingBookId={indexing.indexingBookId}
-            indexingProgressLabel={indexing.indexingProgressLabel}
-            onEditBookInfo={(bookId) => relink.setEditingBookInfoId(bookId)}
-            onDeepScanStructure={(bookId) => void relink.handleDeepScanStructure(bookId)}
-            onRelinkPdf={(bookId) => void relink.handleRelinkBookPdf(bookId)}
-            onAutoRelinkMissingPdfs={(mode) => void relink.handleAutoRelinkMissingPdfs(mode)}
-            onIndexBookOffline={(bookId, opts) => void indexing.handleIndexBookOffline(bookId, opts)}
-            onCancelIndexing={indexing.handleCancelIndexing}
-            onImportFiles={(files) => void relink.handleImportFiles(files)}
-            onNativeImport={isNativeAndroid() ? () => void relink.handleNativeSafPick() : undefined}
-            onOpenBook={workspace.handleOpenBook}
-            onUpdateBook={workspace.handleUpdateBook}
-            onDeleteBook={relink.handleDeleteBook}
-            onOpenBackup={() => openBackupModal('sync')}
-          />
-        ) : activeTab === 'notebook' ? (
-          <NotebookView
-            books={workspace.books}
-            annotations={workspace.allAnnotations}
-            onOpenLocation={workspace.handleOpenBook}
-            onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
-            onOpenSmartClozeFromEntry={(entry) =>
-              setSmartClozeSeed({
-                sourceText: entry.excerpt || entry.noteText || '',
-                noteContext: entry.excerpt && entry.noteText ? entry.noteText : undefined,
-                bookId: entry.bookId,
-                bookTitle: entry.bookTitle,
-                topicId: entry.topicId ?? 'notebook',
-                topicTitle: entry.chapterTitle,
-                pageNumber: entry.pageNumber,
-              })
-            }
-            onDeleteAnnotation={workspace.handleDeleteAnnotation}
-          />
         ) : (
-          <ReviewView
-            cards={workspace.cards}
-            nowMs={workspace.reviewClockNow}
-            canUndoGrade={workspace.canUndoGrade}
-            lastGradedRating={workspace.lastGradedRating}
-            onUndoGrade={() => {
-              workspace.handleUndoLastGrade();
-            }}
-            shortcutsDisabled={
-              Boolean(workspace.activeReaderBook) ||
-              showGlobalSearch ||
-              showBackupModal ||
-              Boolean(smartClozeSeed) ||
-              Boolean(relink.deletingBookId) ||
-              Boolean(relink.activeMetadataModalBook) ||
-              showPreferencesDrawer ||
-              Boolean(jobAlert)
-            }
-            onGradeCard={workspace.handleGradeCard}
-            onDeleteCard={workspace.handleDeleteCard}
-            onJumpToSource={(bookId, pageNumber) => workspace.handleOpenBook(bookId, pageNumber)}
-            onAddManualCard={workspace.handleAddManualCard}
-            onOpenSmartCloze={(initialText) =>
-              setSmartClozeSeed({
-                sourceText:
-                  initialText ||
-                  'Dantrolene is administered at an initial bolus of 2.5 mg/kg IV and inhibits RYR1 calcium release from the sarcoplasmic reticulum.',
-                bookId: 'manual',
-                bookTitle: 'Clinical Pearls',
-                topicId: 'manual',
-                topicTitle: 'Spaced Recall',
-                pageNumber: 1,
-              })
-            }
-          />
+          <div key={activeTab} className="vade-view-enter">
+            {activeTab === 'today' ? (
+              <ExploreView
+                books={workspace.books}
+                dueCards={workspace.dueCards}
+                allCards={workspace.cards}
+                allAnnotations={workspace.allAnnotations}
+                indexedPagesByBook={indexing.indexedPagesByBook}
+                onOpenBook={workspace.handleOpenBook}
+                onOpenReview={() => setActiveTab('review')}
+                onOpenLibrary={() => setActiveTab('library')}
+                onImportPdf={handleTriggerQuickImport}
+                onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
+                onToggleTopicComplete={handleToggleTopicComplete}
+                onMarkTopicUnread={workspace.markTopicUnreadCore}
+              />
+            ) : activeTab === 'library' ? (
+              <LibraryView
+                books={workspace.books}
+                importingStatus={relink.importingStatus}
+                storageInfo={workspace.storageInfo}
+                scanBusyBookId={relink.scanBusyBookId}
+                libraryStatusMessage={libraryStatusMessage}
+                missingPdfBookIds={workspace.missingPdfBookIds}
+                savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
+                indexedCountsByBook={workspace.indexedCountsByBook}
+                indexingBookId={indexing.indexingBookId}
+                indexingProgressLabel={indexing.indexingProgressLabel}
+                onEditBookInfo={(bookId) => relink.setEditingBookInfoId(bookId)}
+                onDeepScanStructure={(bookId) => void relink.handleDeepScanStructure(bookId)}
+                onRelinkPdf={(bookId) => void relink.handleRelinkBookPdf(bookId)}
+                onAutoRelinkMissingPdfs={(mode) => void relink.handleAutoRelinkMissingPdfs(mode)}
+                onIndexBookOffline={(bookId, opts) => void indexing.handleIndexBookOffline(bookId, opts)}
+                onCancelIndexing={indexing.handleCancelIndexing}
+                onImportFiles={(files) => void relink.handleImportFiles(files)}
+                onNativeImport={isNativeAndroid() ? () => void relink.handleNativeSafPick() : undefined}
+                onOpenBook={workspace.handleOpenBook}
+                onUpdateBook={workspace.handleUpdateBook}
+                onDeleteBook={relink.handleDeleteBook}
+                onOpenBackup={() => openBackupModal('sync')}
+              />
+            ) : activeTab === 'notebook' ? (
+              <NotebookView
+                books={workspace.books}
+                annotations={workspace.allAnnotations}
+                onOpenLocation={workspace.handleOpenBook}
+                onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
+                onOpenSmartClozeFromEntry={(entry) =>
+                  setSmartClozeSeed({
+                    sourceText: entry.excerpt || entry.noteText || '',
+                    noteContext: entry.excerpt && entry.noteText ? entry.noteText : undefined,
+                    bookId: entry.bookId,
+                    bookTitle: entry.bookTitle,
+                    topicId: entry.topicId ?? 'notebook',
+                    topicTitle: entry.chapterTitle,
+                    pageNumber: entry.pageNumber,
+                  })
+                }
+                onDeleteAnnotation={workspace.handleDeleteAnnotation}
+              />
+            ) : (
+              <ReviewView
+                cards={workspace.cards}
+                nowMs={workspace.reviewClockNow}
+                canUndoGrade={workspace.canUndoGrade}
+                lastGradedRating={workspace.lastGradedRating}
+                onUndoGrade={() => {
+                  workspace.handleUndoLastGrade();
+                }}
+                shortcutsDisabled={
+                  Boolean(workspace.activeReaderBook) ||
+                  showGlobalSearch ||
+                  showBackupModal ||
+                  Boolean(smartClozeSeed) ||
+                  Boolean(relink.deletingBookId) ||
+                  Boolean(relink.activeMetadataModalBook) ||
+                  showPreferencesDrawer ||
+                  Boolean(jobAlert)
+                }
+                onGradeCard={workspace.handleGradeCard}
+                onDeleteCard={workspace.handleDeleteCard}
+                onJumpToSource={(bookId, pageNumber) => workspace.handleOpenBook(bookId, pageNumber)}
+                onAddManualCard={workspace.handleAddManualCard}
+                onOpenSmartCloze={(initialText) =>
+                  setSmartClozeSeed({
+                    sourceText:
+                      initialText ||
+                      'Dantrolene is administered at an initial bolus of 2.5 mg/kg IV and inhibits RYR1 calcium release from the sarcoplasmic reticulum.',
+                    bookId: 'manual',
+                    bookTitle: 'Clinical Pearls',
+                    topicId: 'manual',
+                    topicTitle: 'Spaced Recall',
+                    pageNumber: 1,
+                  })
+                }
+              />
+            )}
+          </div>
         )}
       </main>
 

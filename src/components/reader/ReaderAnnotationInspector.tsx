@@ -87,7 +87,7 @@ export const ReaderAnnotationInspector: React.FC<ReaderAnnotationInspectorProps>
         data-testid="highlight-inspector"
         data-annotation-color={annotation.color}
         onClick={(e) => e.stopPropagation()}
-        className="fixed bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-50 rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-4 shadow-xl eink:shadow-none eink-dark:shadow-none space-y-3"
+        className="fixed bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-50 rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-4 shadow-xl eink:shadow-none eink-dark:shadow-none space-y-3 vade-popover-in"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">

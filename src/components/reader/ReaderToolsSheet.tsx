@@ -61,6 +61,7 @@ interface ReaderToolsSheetProps {
   twoPageSpread: boolean;
   isVisualLandscape: boolean;
   orientationMode: ReaderOrientationMode;
+  immersiveMode: boolean;
   readingRuler: ReadingRulerConfig;
   // Paper & Display
   paperMode: ReaderPaperMode;
@@ -80,7 +81,7 @@ interface ReaderToolsSheetProps {
   onCycleColumnSnap: () => void;
   onToggleTwoPageSpread: () => void;
   onToggleOrientation: () => void;
-  onEnterImmersive: () => void;
+  onToggleImmersive: () => void;
   onToggleReadingRuler: () => void;
   onChangeRulerLines: (lines: RulerLineCount) => void;
   onChangeRulerDimLevel: (level: RulerDimLevel) => void;
@@ -115,6 +116,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   twoPageSpread,
   isVisualLandscape,
   orientationMode,
+  immersiveMode,
   readingRuler,
   paperMode,
   isEinkReader,
@@ -131,7 +133,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   onCycleColumnSnap,
   onToggleTwoPageSpread,
   onToggleOrientation,
-  onEnterImmersive,
+  onToggleImmersive,
   onToggleReadingRuler,
   onChangeRulerLines,
   onChangeRulerDimLevel,
@@ -162,7 +164,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
       <div
         aria-hidden="true"
         onClick={onClose}
-        className="fixed inset-0 z-40 bg-black/35 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none overscroll-none"
+        className="fixed inset-0 z-40 bg-black/35 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none overscroll-none vade-backdrop-in sm:animate-none"
       />
 
       <div
@@ -382,11 +384,22 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
 
               <button
                 type="button"
-                onClick={onEnterImmersive}
-                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors"
+                aria-pressed={immersiveMode}
+                data-testid="tools-immersive-toggle"
+                onClick={onToggleImmersive}
+                className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                  immersiveMode
+                    ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                    : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                }`}
               >
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Hide Bars</span>
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Immersive</span>
+                </span>
+                <span className="text-[10px] font-semibold opacity-80">
+                  {immersiveMode ? 'On' : 'Off'}
+                </span>
               </button>
             </div>
 

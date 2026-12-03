@@ -65,12 +65,12 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
       aria-describedby="vade-job-alert-summary"
       data-testid="job-alert-modal"
       data-severity={alert.severity}
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] eink:bg-black/35 eink-dark:bg-black/80 overscroll-none"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] eink:bg-black/35 eink-dark:bg-black/80 overscroll-none vade-backdrop-in"
       onClick={onDismiss}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2A333E] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl"
+        className="w-full max-w-md max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2A333E] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl vade-modal-in"
       >
         <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3 border-b border-slate-100 dark:border-[#232B35] eink:border-black/25 eink-dark:border-white/30">
           <div className="flex items-start gap-3 min-w-0">
