@@ -421,3 +421,60 @@ html.eink-dark :focus-visible {
   }
 }
 
+/* Bionic Reading suffix softening (never dims the glowing active word) */
+[data-paper-mode='paper'][data-bionic-dim='true'] .vade-bionic-suffix {
+  opacity: 0.72;
+}
+
+[data-paper-mode='night'][data-bionic-dim='true'] .vade-bionic-suffix {
+  opacity: 0.74;
+}
+
+[data-paper-mode='eink'][data-bionic-dim='true'] .vade-bionic-suffix,
+[data-paper-mode='eink-dark'][data-bionic-dim='true'] .vade-bionic-suffix {
+  opacity: 0.84;
+}
+
+/* Word-by-Word Glow Pacer active state inside Reflow Mode */
+.vade-pacer-word {
+  border-radius: 4px;
+  padding: 0 1px;
+  transition: background-color 90ms ease, box-shadow 90ms ease, color 90ms ease;
+}
+
+[data-paper-mode='paper'] .vade-pacer-word[data-pacer-active='true'] {
+  background-color: rgba(77, 168, 151, 0.24);
+  box-shadow: 0 0 12px 2px rgba(77, 168, 151, 0.45), 0 0 0 1px rgba(30, 77, 69, 0.42);
+  color: #0F2924;
+}
+
+[data-paper-mode='night'] .vade-pacer-word[data-pacer-active='true'] {
+  background-color: rgba(102, 191, 175, 0.28);
+  box-shadow: 0 0 14px 3px rgba(102, 191, 175, 0.50), 0 0 0 1px rgba(124, 208, 191, 0.65);
+  color: #FFFFFF;
+}
+
+[data-paper-mode='eink'] .vade-pacer-word[data-pacer-active='true'] {
+  background-color: #000000;
+  color: #FFFFFF;
+  outline: 1.5px solid #000000;
+  box-shadow: none;
+  border-radius: 2px;
+  transition: none;
+}
+
+[data-paper-mode='eink-dark'] .vade-pacer-word[data-pacer-active='true'] {
+  background-color: #FFFFFF;
+  color: #000000;
+  outline: 1.5px solid #FFFFFF;
+  box-shadow: none;
+  border-radius: 2px;
+  transition: none;
+}
+
+[data-pacer-active='true'] .vade-bionic-suffix {
+  opacity: 1 !important;
+  color: inherit !important;
+}
+
+

@@ -31,8 +31,11 @@ import { extractCanonicalPositionedTextItems } from '../../lib/pdfCoordinateTran
 import type { PositionedPdfTextItem } from '../../lib/pdfTextExtract';
 import {
   buildPageWordSpatialIndex,
+  hitTestWordAtPdfPoint,
+  type IndexedPdfWord,
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
+import type { PacerChunkSize } from '../../lib/bionicReading';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { sharedPdfDocumentPool } from '../../lib/pdfDocumentPool';
 import {
@@ -43,6 +46,7 @@ import {
   ReaderAnnotationLayer,
   type PageViewportMetrics,
 } from './ReaderAnnotationLayer';
+import { ReaderPdfWordGlowOverlay } from './ReaderPdfWordGlowOverlay';
 import {
   ReaderSelectionOverlay,
   type ReaderSelectionOverlayHandle,
@@ -73,6 +77,11 @@ interface ReaderVerticalScrollViewProps {
   tool?: ReaderTool;
   activeSelectionPage?: number | null;
   selectionClearNonce?: number;
+  pacerEnabled?: boolean;
+  pacerChunkSize?: PacerChunkSize;
+  pacerActivePage?: number | null;
+  pacerActiveWordIndex?: number | null;
+  pacerFocusNonce?: number;
   onVisiblePageChange: (pageNumber: number) => void;
   onScrollTopChange?: (scrollTop: number) => void;
   onScrollChromeIntent?: (intent: 'hide' | 'show') => void;
@@ -80,6 +89,8 @@ interface ReaderVerticalScrollViewProps {
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onToggleChrome: () => void;
+  onPacerPageWordsChange?: (pageNumber: number, words: IndexedPdfWord[]) => void;
+  onPacerSelectWord?: (pageNumber: number, wordIndex: number) => void;
   onSelectionCommit?: (
     draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
   ) => void;
@@ -111,8 +122,20 @@ interface VerticalPageTileProps {
   tool: ReaderTool;
   activeSelectionPage: number | null;
   selectionClearNonce: number;
+  pacerEnabled: boolean;
+  pacerChunkSize: PacerChunkSize;
+  pacerActiveWordIndex: number | null;
+  pacerFocusNonce: number;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
+  onPacerPageWordsChange?: (pageNumber: number, words: IndexedPdfWord[]) => void;
+  onPacerSelectWord?: (pageNumber: number, wordIndex: number) => void;
+  onRequestEnsureWordVisible?: (
+    pageNumber: number,
+    topOffsetPx: number,
+    bottomOffsetPx: number,
+    forceCenter?: boolean
+  ) => void;
   onSelectionCommit?: (
     draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
   ) => void;
@@ -185,8 +208,15 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     tool,
     activeSelectionPage,
     selectionClearNonce,
+    pacerEnabled,
+    pacerChunkSize,
+    pacerActiveWordIndex,
+    pacerFocusNonce,
     onSelectAnnotation,
     onActivatePdfLink,
+    onPacerPageWordsChange,
+    onPacerSelectWord,
+    onRequestEnsureWordVisible,
     onSelectionCommit,
     onSwipeAnnotationCommit,
     onSelectionDraggingChange,
@@ -202,6 +232,8 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     const [embeddedAnnots, setEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
     const [links, setLinks] = useState<PdfInternalLink[]>([]);
     const [coldPainted, setColdPainted] = useState<boolean>(false);
+    const [textVersion, setTextVersion] = useState<number>(0);
+    const [pacerWords, setPacerWords] = useState<IndexedPdfWord[]>([]);
 
     const renderedCrispKeyRef = useRef<string | null>(null);
     const hasPaintedBitmapRef = useRef<boolean>(false);
@@ -354,6 +386,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
               pageTextItemsRef.current = items;
               spatialIndexCacheRef.current = null;
               hydratedKeyRef.current = hydrateId;
+              setTextVersion((v) => v + 1);
 
               // Pre-warm spatial word index during idle for the visible page so first click/drag is 0ms
               if (distanceFromCenter <= 1 && items.length > 0) {
@@ -765,8 +798,61 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
         e.stopPropagation();
         selectionOverlayRef.current.clear();
         onSelectionCommit?.(null);
+        return;
+      }
+      if (
+        pacerEnabled &&
+        tool === 'read' &&
+        onPacerSelectWord &&
+        displayViewport &&
+        tileRef.current &&
+        pacerWords.length > 0
+      ) {
+        const rect = tileRef.current.getBoundingClientRect();
+        const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const relY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const pdfX = relX / displayViewport.scale;
+        const pdfY = displayViewport.pdfHeight - relY / displayViewport.scale;
+        const hit = hitTestWordAtPdfPoint(pacerWords, pdfX, pdfY, { maxDistancePt: 22 });
+        if (hit) {
+          e.stopPropagation();
+          onPacerSelectWord(pageNumber, hit.index);
+        }
       }
     };
+
+    useEffect(() => {
+      if (!pacerEnabled || !displayViewport) {
+        setPacerWords([]);
+        return;
+      }
+      const words = getSpatialIndex().words;
+      setPacerWords(words);
+      onPacerPageWordsChange?.(pageNumber, words);
+    }, [pacerEnabled, textVersion, displayViewport, pageNumber, getSpatialIndex, onPacerPageWordsChange]);
+
+    const lastPacerFocusNonceRef = useRef<number>(pacerFocusNonce);
+
+    useEffect(() => {
+      if (!pacerEnabled || pacerActiveWordIndex === null || !displayViewport || !tileRef.current) {
+        return;
+      }
+      const w = pacerWords[pacerActiveWordIndex];
+      if (!w || !onRequestEnsureWordVisible) return;
+      const forceCenter = pacerFocusNonce !== lastPacerFocusNonceRef.current;
+      lastPacerFocusNonceRef.current = pacerFocusNonce;
+      const topOffsetPx = (displayViewport.pdfHeight - w.y2) * displayViewport.scale;
+      const bottomOffsetPx = (displayViewport.pdfHeight - w.y1) * displayViewport.scale;
+      onRequestEnsureWordVisible(pageNumber, topOffsetPx, bottomOffsetPx, forceCenter);
+    }, [
+      pageNumber,
+      pacerEnabled,
+      pacerActiveWordIndex,
+      pacerFocusNonce,
+      pacerWords,
+      displayViewport,
+      onRequestEnsureWordVisible,
+    ]);
 
     const handleSwipePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isSwipeTool || !tileRef.current) return;
@@ -877,6 +963,15 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             onActivatePdfLink={onActivatePdfLink}
           />
         )}
+        {displayViewport && pacerEnabled && pacerActiveWordIndex !== null && pacerWords.length > 0 && (
+          <ReaderPdfWordGlowOverlay
+            pageViewport={displayViewport}
+            words={pacerWords}
+            activeWordIndex={pacerActiveWordIndex}
+            chunkSize={pacerChunkSize}
+            paperMode={paperMode}
+          />
+        )}
         {displayViewport && (
           <ReaderSelectionOverlay
             ref={selectionOverlayRef}
@@ -939,6 +1034,11 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   tool = 'read',
   activeSelectionPage = null,
   selectionClearNonce = 0,
+  pacerEnabled = false,
+  pacerChunkSize = 1,
+  pacerActivePage = null,
+  pacerActiveWordIndex = null,
+  pacerFocusNonce = 0,
   onVisiblePageChange,
   onScrollTopChange,
   onScrollChromeIntent,
@@ -946,6 +1046,8 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   onSelectAnnotation,
   onActivatePdfLink,
   onToggleChrome,
+  onPacerPageWordsChange,
+  onPacerSelectWord,
   onSelectionCommit,
   onSwipeAnnotationCommit,
   onSelectionDraggingChange,
@@ -1025,6 +1127,66 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     },
     [onSelectionDraggingChange, suppressContainerTap]
   );
+
+  const pacerFollowRafRef = useRef<number | null>(null);
+
+  const ensureWordRectVisible = useCallback(
+    (
+      targetPage: number,
+      topOffsetPx: number,
+      bottomOffsetPx: number,
+      forceCenter = false
+    ) => {
+      if (pacerFollowRafRef.current !== null) {
+        window.cancelAnimationFrame(pacerFollowRafRef.current);
+      }
+      pacerFollowRafRef.current = window.requestAnimationFrame(() => {
+        pacerFollowRafRef.current = null;
+        const container = containerRef.current;
+        if (!container) return;
+        const tileEl = container.querySelector<HTMLElement>(
+          `[data-vertical-page="${targetPage}"]`
+        );
+        if (!tileEl) return;
+        const containerRect = container.getBoundingClientRect();
+        if (containerRect.height <= 0) return;
+
+        const tileRect = tileEl.getBoundingClientRect();
+        const clientTop = tileRect.top + topOffsetPx;
+        const clientBottom = tileRect.top + bottomOffsetPx;
+
+        const safeTop = containerRect.top + containerRect.height * (forceCenter ? 0.20 : 0.16);
+        const safeBottom = containerRect.bottom - containerRect.height * (forceCenter ? 0.28 : 0.24);
+        if (clientTop >= safeTop && clientBottom <= safeBottom) return;
+
+        const delta =
+          forceCenter || clientTop < safeTop
+            ? clientTop - (containerRect.top + containerRect.height * 0.34)
+            : clientBottom - (containerRect.bottom - containerRect.height * 0.34);
+
+        if (Math.abs(delta) < 6) return;
+        ignoreChromeScrollUntilRef.current = Date.now() + 550;
+        ignoreFastScrollUntilRef.current = Date.now() + 350;
+        const instant =
+          paperMode === 'eink' ||
+          paperMode === 'eink-dark' ||
+          Math.abs(delta) > containerRect.height * 1.1;
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop + delta),
+          behavior: instant ? 'auto' : 'smooth',
+        });
+      });
+    },
+    [paperMode]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (pacerFollowRafRef.current !== null) {
+        window.cancelAnimationFrame(pacerFollowRafRef.current);
+      }
+    };
+  }, []);
 
   // Pre-paint scroll & page conservation whenever zoom or width changes:
   // keeps exact page and intra-page coordinates anchored without page jumps or snap-back.
@@ -1368,7 +1530,11 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       lastReportedPageRef.current = currentPage;
       setWindowCenterPage(currentPage);
       const container = containerRef.current;
-      if (container) {
+      const pacerTileAlreadyMounted =
+        pacerEnabled &&
+        pacerActivePage === currentPage &&
+        Boolean(container?.querySelector(`[data-vertical-page="${currentPage}"]`));
+      if (container && !pacerTileAlreadyMounted) {
         ignoreChromeScrollUntilRef.current = Date.now() + 450;
         const targetTop = getVerticalPageTopOffset(
           currentPage,
@@ -1381,7 +1547,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         onScrollTopChange?.(targetTop);
       }
     }
-  }, [currentPage, onScrollTopChange]);
+  }, [currentPage, onScrollTopChange, pacerEnabled, pacerActivePage]);
 
   // Initial exact scroll restoration on mount (supports seamless multi-volume tab switching)
   useEffect(() => {
@@ -1580,8 +1746,15 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     tool={tool}
                     activeSelectionPage={activeSelectionPage}
                     selectionClearNonce={selectionClearNonce}
+                    pacerEnabled={pacerEnabled}
+                    pacerChunkSize={pacerChunkSize}
+                    pacerActiveWordIndex={pacerEnabled && pacerActivePage === p ? pacerActiveWordIndex : null}
+                    pacerFocusNonce={pacerFocusNonce}
                     onSelectAnnotation={onSelectAnnotation}
                     onActivatePdfLink={onActivatePdfLink}
+                    onPacerPageWordsChange={onPacerPageWordsChange}
+                    onPacerSelectWord={onPacerSelectWord}
+                    onRequestEnsureWordVisible={ensureWordRectVisible}
                     onSelectionCommit={onSelectionCommit}
                     onSwipeAnnotationCommit={onSwipeAnnotationCommit}
                     onSelectionDraggingChange={handleTileDraggingChange}

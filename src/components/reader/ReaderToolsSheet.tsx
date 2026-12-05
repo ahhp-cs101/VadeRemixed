@@ -8,11 +8,14 @@ import {
   Columns2,
   Contrast,
   Crop,
+  Eye,
   FileText,
+  Gauge,
   Hand,
   Highlighter,
   Lock,
   Maximize2,
+  Minus,
   Moon,
   MousePointerClick,
   PenTool,
@@ -22,7 +25,9 @@ import {
   Scan,
   ScanLine,
   Search,
+  Sparkles,
   Sun,
+  Type,
   Underline as UnderlineIcon,
   Unlock,
   X,
@@ -43,6 +48,16 @@ import {
   type RulerDimLevel,
   type RulerLineCount,
 } from '../../lib/readingRuler';
+import {
+  BIONIC_STRENGTH_LABELS,
+  MAX_PACER_WPM,
+  MIN_PACER_WPM,
+  PACER_WPM_STEP,
+  type BionicReadingConfig,
+  type BionicStrength,
+  type PacerChunkSize,
+  type WordPacerConfig,
+} from '../../lib/bionicReading';
 import { formatZoomPercent, MAX_PDF_ZOOM, MIN_PDF_ZOOM } from '../../lib/pdfZoom';
 import { useScrollLock } from '../../lib/scrollLock';
 import { HIGHLIGHT_STYLES, type ReaderTool } from './highlightPalette';
@@ -63,6 +78,8 @@ interface ReaderToolsSheetProps {
   orientationMode: ReaderOrientationMode;
   immersiveMode: boolean;
   readingRuler: ReadingRulerConfig;
+  bionicReading: BionicReadingConfig;
+  wordPacer: WordPacerConfig;
   // Paper & Display
   paperMode: ReaderPaperMode;
   isEinkReader: boolean;
@@ -87,6 +104,13 @@ interface ReaderToolsSheetProps {
   onChangeRulerDimLevel: (level: RulerDimLevel) => void;
   onToggleRulerLock: () => void;
   onRecenterRuler: () => void;
+  onToggleBionicReading: () => void;
+  onChangeBionicStrength: (strength: BionicStrength) => void;
+  onToggleBionicDimSuffix: () => void;
+  onToggleWordPacer: () => void;
+  onChangePacerWpm: (wpm: number) => void;
+  onChangePacerChunkSize: (chunkSize: PacerChunkSize) => void;
+  onTogglePacerPunctuationPauses: () => void;
   onSelectPaperMode: (mode: ReaderPaperMode) => void;
   onToggleEinkTapZones: () => void;
   onTriggerEinkRefresh: () => void;
@@ -118,6 +142,8 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   orientationMode,
   immersiveMode,
   readingRuler,
+  bionicReading,
+  wordPacer,
   paperMode,
   isEinkReader,
   einkTapZones,
@@ -139,6 +165,13 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
   onChangeRulerDimLevel,
   onToggleRulerLock,
   onRecenterRuler,
+  onToggleBionicReading,
+  onChangeBionicStrength,
+  onToggleBionicDimSuffix,
+  onToggleWordPacer,
+  onChangePacerWpm,
+  onChangePacerChunkSize,
+  onTogglePacerPunctuationPauses,
   onSelectPaperMode,
   onToggleEinkTapZones,
   onTriggerEinkRefresh,
@@ -401,6 +434,46 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                   {immersiveMode ? 'On' : 'Off'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                aria-pressed={bionicReading.enabled}
+                data-testid="tools-bionic-reading-toggle"
+                onClick={onToggleBionicReading}
+                className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                  bionicReading.enabled
+                    ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                    : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Bionic Text</span>
+                </span>
+                <span className="text-[10px] font-semibold opacity-80">
+                  {bionicReading.enabled ? BIONIC_STRENGTH_LABELS[bionicReading.strength] : 'Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={wordPacer.enabled}
+                data-testid="tools-word-pacer-toggle"
+                onClick={onToggleWordPacer}
+                className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-medium transition-colors ${
+                  wordPacer.enabled
+                    ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
+                    : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Word Glow</span>
+                </span>
+                <span className="text-[10px] font-mono-num font-semibold opacity-80">
+                  {wordPacer.enabled ? `${wordPacer.wpm}` : 'Off'}
+                </span>
+              </button>
             </div>
 
             {/* Inline Focus Ruler Configuration Strip (shown when active) */}
@@ -503,6 +576,187 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B222B]"
                   >
                     Center
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Bionic Reading Configuration Strip (Reflow Mode typography) */}
+            {bionicReading.enabled && (
+              <div
+                data-testid="tools-bionic-panel"
+                className="rounded-xl border border-slate-200/90 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/80 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-2.5 space-y-2"
+              >
+                {!reflowMode && (
+                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/70 dark:border-[#222B36] eink:border-black/25 eink-dark:border-white/25">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                      Bionic text shapes live Reflow prose
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="tools-bionic-open-reflow"
+                      onClick={() => onSelectReadingMode('reflow')}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      Open Reflow
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Fixation Strength
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Bionic fixation strength"
+                    className="inline-flex items-center gap-1"
+                  >
+                    {(['subtle', 'balanced', 'strong'] as BionicStrength[]).map((strength) => {
+                      const active = bionicReading.strength === strength;
+                      return (
+                        <button
+                          key={strength}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`tools-bionic-strength-${strength}`}
+                          onClick={() => onChangeBionicStrength(strength)}
+                          className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                              : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                          }`}
+                        >
+                          {BIONIC_STRENGTH_LABELS[strength]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Soften Word Endings
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={bionicReading.dimSuffix}
+                    data-testid="tools-bionic-dim-toggle"
+                    onClick={onToggleBionicDimSuffix}
+                    className={`min-h-[34px] px-3 rounded-xl border inline-flex items-center gap-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      bionicReading.dimSuffix
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{bionicReading.dimSuffix ? 'Softened' : 'Full Ink'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Word Glow Pacer Configuration Strip */}
+            {wordPacer.enabled && (
+              <div
+                data-testid="tools-word-pacer-panel"
+                className="rounded-xl border border-slate-200/90 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/80 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-2.5 space-y-2.5"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                      <Gauge className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Pacing Speed</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease WPM by 25"
+                        disabled={wordPacer.wpm <= MIN_PACER_WPM}
+                        onClick={() => onChangePacerWpm(wordPacer.wpm - PACER_WPM_STEP)}
+                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
+                      >
+                        <Minus className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                      <span
+                        data-testid="tools-pacer-wpm-value"
+                        className="min-w-[66px] text-center font-mono-num text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white"
+                      >
+                        {wordPacer.wpm} WPM
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase WPM by 25"
+                        disabled={wordPacer.wpm >= MAX_PACER_WPM}
+                        onClick={() => onChangePacerWpm(wordPacer.wpm + PACER_WPM_STEP)}
+                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
+                      >
+                        <Plus className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Word pacer speed in words per minute"
+                    data-testid="tools-pacer-wpm-slider"
+                    min={MIN_PACER_WPM}
+                    max={MAX_PACER_WPM}
+                    step={10}
+                    value={wordPacer.wpm}
+                    onChange={(e) => onChangePacerWpm(Number(e.target.value))}
+                    className="w-full accent-[#1E4D45] dark:accent-[#4DA897] eink:accent-black eink-dark:accent-white cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Words Per Step
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Words highlighted per pacer step"
+                    className="inline-flex items-center gap-1"
+                  >
+                    {([1, 2, 3] as PacerChunkSize[]).map((size) => {
+                      const active = wordPacer.chunkSize === size;
+                      return (
+                        <button
+                          key={size}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`tools-pacer-chunk-${size}`}
+                          onClick={() => onChangePacerChunkSize(size)}
+                          className={`min-h-[34px] min-w-[46px] px-2 rounded-xl border text-[11px] font-mono-num font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                              : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                          }`}
+                        >
+                          {size} {size === 1 ? 'word' : 'words'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                    Natural Punctuation Pause
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={wordPacer.punctuationPauses}
+                    data-testid="tools-pacer-pause-toggle"
+                    onClick={onTogglePacerPunctuationPauses}
+                    className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      wordPacer.punctuationPauses
+                        ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                    }`}
+                  >
+                    {wordPacer.punctuationPauses ? 'On' : 'Off'}
                   </button>
                 </div>
               </div>

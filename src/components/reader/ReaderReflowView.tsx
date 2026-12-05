@@ -52,6 +52,13 @@ import {
   type ActiveReflowLightboxMedia,
 } from './ReaderMediaLightbox';
 import { ReaderTopicDivider } from './ReaderTopicDivider';
+import {
+  computeBionicSplit,
+  resolveReadableWordRange,
+  splitTextIntoWordTokens,
+  type BionicReadingConfig,
+  type WordPacerConfig,
+} from '../../lib/bionicReading';
 
 const EMPTY_REFLOW_TOPICS: TopicSection[] = [];
 
@@ -74,6 +81,11 @@ interface ReaderReflowViewProps {
   annotations: PdfAnnotation[];
   tool: ReaderTool;
   highlightColor: HighlightColor;
+  bionicReading?: BionicReadingConfig;
+  wordPacer?: WordPacerConfig;
+  pacerActivePage?: number | null;
+  pacerActiveWordIndex?: number | null;
+  pacerFocusNonce?: number;
   onSelectHighlightColor: (color: HighlightColor) => void;
   onVisiblePageChange: (pageNumber: number) => void;
   onToggleChrome: () => void;
@@ -85,6 +97,8 @@ interface ReaderReflowViewProps {
   onCopyPassage?: (text: string) => void;
   onSelectionActiveChange?: (active: boolean) => void;
   onTypographyChange?: (metrics: { fontSize: number; lineHeight: number }) => void;
+  onPacerPageWordsChange?: (pageNumber: number, words: ReadonlyArray<{ text: string }>) => void;
+  onPacerSelectWord?: (pageNumber: number, wordIndex: number) => void;
 }
 
 interface ReflowPageEntry {
@@ -101,7 +115,7 @@ type ReflowFontFamily = 'serif' | 'sans';
 type ReflowLineSpacing = 'compact' | 'normal' | 'airy';
 
 interface ReflowWordAnchor {
-  node: Text;
+  node: Node;
   startOffset: number;
   endOffset: number;
   pageNumber: number;
@@ -189,15 +203,89 @@ function getInlineAnnotationStyle(
   };
 }
 
+interface ReflowPageWordTracker {
+  pageNumber: number;
+  words: Array<{ text: string }>;
+}
+
 function renderStyledLeaf(
   text: string,
   bold: boolean | undefined,
-  italic: boolean | undefined
+  italic: boolean | undefined,
+  bionicReading: BionicReadingConfig | undefined,
+  pacerEnabled: boolean,
+  wordTracker: ReflowPageWordTracker | undefined
 ): React.ReactNode {
-  if (bold && italic) return <strong className="font-semibold italic">{text}</strong>;
-  if (bold) return <strong className="font-semibold">{text}</strong>;
-  if (italic) return <em className="italic">{text}</em>;
-  return text;
+  const bionicEnabled = Boolean(bionicReading?.enabled);
+  if (!bionicEnabled && !pacerEnabled) {
+    if (bold && italic) return <strong className="font-semibold italic">{text}</strong>;
+    if (bold) return <strong className="font-semibold">{text}</strong>;
+    if (italic) return <em className="italic">{text}</em>;
+    return text;
+  }
+
+  const tokens = splitTextIntoWordTokens(text);
+  const strength = bionicReading?.strength ?? 'balanced';
+
+  return tokens.map((tok, idx) => {
+    if (tok.isSpace) {
+      return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
+    }
+
+    let wordIdx: number | undefined;
+    if (pacerEnabled && wordTracker) {
+      wordIdx = wordTracker.words.length;
+      wordTracker.words.push({ text: tok.text });
+    }
+
+    let inner: React.ReactNode = tok.text;
+    if (bionicEnabled && tok.isReadable) {
+      const split = computeBionicSplit(tok.text, strength);
+      if (split.isReadable && split.segments.length > 0) {
+        inner = (
+          <>
+            {split.leading}
+            {split.segments.map((seg, segIdx) => (
+              <React.Fragment key={segIdx}>
+                {seg.prefix && (
+                  <strong className={bold ? 'font-extrabold' : 'font-bold'}>
+                    {seg.prefix}
+                  </strong>
+                )}
+                {seg.suffix && (
+                  <span
+                    className={`vade-bionic-suffix ${
+                      bold ? 'font-normal' : ''
+                    }`}
+                  >
+                    {seg.suffix}
+                  </span>
+                )}
+                {seg.sep}
+              </React.Fragment>
+            ))}
+            {split.trailing}
+          </>
+        );
+      }
+    } else if (bold) {
+      inner = <strong className="font-semibold">{tok.text}</strong>;
+    }
+
+    return (
+      <span
+        key={idx}
+        data-reflow-word="true"
+        data-pacer-page={pacerEnabled && wordTracker ? wordTracker.pageNumber : undefined}
+        data-pacer-word-idx={wordIdx}
+        className={`${pacerEnabled ? 'vade-pacer-word cursor-pointer' : ''} ${
+          italic ? 'italic' : ''
+        }`.trim()}
+      >
+        {inner}
+      </span>
+    );
+  });
 }
 
 function renderAnnotatedRuns(
@@ -205,7 +293,10 @@ function renderAnnotatedRuns(
   fallbackText: string,
   pageAnnotations: PdfAnnotation[],
   paperMode: ReaderPaperMode,
-  onInspectAnnotation?: (ann: PdfAnnotation) => void
+  onInspectAnnotation?: (ann: PdfAnnotation) => void,
+  bionicReading?: BionicReadingConfig,
+  pacerEnabled = false,
+  wordTracker?: ReflowPageWordTracker
 ): React.ReactNode {
   const effectiveRuns: ReflowInlineSpan[] =
     runs && runs.length > 0 ? runs : [{ text: fallbackText }];
@@ -213,7 +304,14 @@ function renderAnnotatedRuns(
   const annotById = new Map(pageAnnotations.map((a) => [a.id, a]));
 
   return segments.map((seg, idx) => {
-    const content = renderStyledLeaf(seg.text, seg.bold, seg.italic);
+    const content = renderStyledLeaf(
+      seg.text,
+      seg.bold,
+      seg.italic,
+      bionicReading,
+      pacerEnabled,
+      wordTracker
+    );
     if (!seg.annotation) {
       return <React.Fragment key={idx}>{content}</React.Fragment>;
     }
@@ -302,6 +400,11 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   annotations,
   tool,
   highlightColor,
+  bionicReading,
+  wordPacer,
+  pacerActivePage = null,
+  pacerActiveWordIndex = null,
+  pacerFocusNonce = 0,
   onSelectHighlightColor,
   onVisiblePageChange,
   onToggleChrome,
@@ -313,6 +416,8 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   onCopyPassage,
   onSelectionActiveChange,
   onTypographyChange,
+  onPacerPageWordsChange,
+  onPacerSelectWord,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
@@ -328,6 +433,9 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   const visibleRatiosRef = useRef<Map<number, number>>(new Map());
   const touchSelectionTimerRef = useRef<number | null>(null);
   const selectionChangeTimerRef = useRef<number | null>(null);
+  const pageWordsMapRef = useRef<Map<number, ReadonlyArray<{ text: string }>>>(new Map());
+  const lastReportedPageWordsRef = useRef<Map<number, string>>(new Map());
+  const activeGlowNodesRef = useRef<HTMLElement[]>([]);
 
   // Native Android disables Chromium DOM selection in Reflow Mode to prevent dual-menu ActionMode conflicts
   const nativeAndroid = useMemo(() => isNativeAndroid(), []);
@@ -548,11 +656,18 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
         selfReportedPagesRef.current.clear();
         lastProgrammaticPageRef.current = currentPage;
         pendingScrollPageRef.current = null;
-        ignoreObserverUntilRef.current = Date.now() + 450;
-        node.scrollIntoView({ behavior: 'auto', block: 'start' });
+        ignoreObserverUntilRef.current = Date.now() + 550;
+        const pacerWordRendered =
+          Boolean(wordPacer?.enabled) &&
+          pacerActivePage === currentPage &&
+          pacerActiveWordIndex !== null &&
+          Boolean(node.querySelector(`[data-pacer-word-idx="${pacerActiveWordIndex}"]`));
+        if (!pacerWordRendered) {
+          node.scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
       }
     }
-  }, [currentPage, totalPages, windowRange.start, windowRange.end]);
+  }, [currentPage, totalPages, windowRange.start, windowRange.end, wordPacer?.enabled, pacerActivePage, pacerActiveWordIndex]);
 
   const topicBreaks = useMemo(
     () => buildTopicBreakIndex(topics, totalPages),
@@ -708,8 +823,7 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
           continue;
         }
 
-        const bounds = findWordBoundsAtOffset(textNode.data, offset);
-        if (!bounds) continue;
+        const wordEl = parentEl.closest<HTMLElement>('[data-reflow-word="true"]');
 
         let walk: Node | null = parentEl;
         let detectedPage = currentPage;
@@ -732,6 +846,19 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
           walk = walk.parentNode;
         }
         if (!foundPage) continue;
+
+        if (wordEl && wordEl.childNodes.length > 0 && wordEl.textContent?.trim()) {
+          return {
+            node: wordEl,
+            startOffset: 0,
+            endOffset: wordEl.childNodes.length,
+            pageNumber: detectedPage,
+            contextText,
+          };
+        }
+
+        const bounds = findWordBoundsAtOffset(textNode.data, offset);
+        if (!bounds) continue;
 
         return {
           node: textNode,
@@ -1371,9 +1498,118 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   // Force usage of cacheVersion so React re-renders when background extraction completes
   void cacheVersion;
 
+  const pacerEnabled = Boolean(wordPacer?.enabled);
+  const pacerChunkSize = wordPacer?.chunkSize ?? 1;
+
+  // Report extracted Reflow page words cleanly to the parent Pacer orchestrator
+  useEffect(() => {
+    if (!pacerEnabled || !onPacerPageWordsChange) {
+      lastReportedPageWordsRef.current.clear();
+      return;
+    }
+    for (const p of renderedPages) {
+      const words = pageWordsMapRef.current.get(p) ?? [];
+      const entry = cacheRef.current.get(p);
+      if (!entry || entry.loading) continue;
+      const sig = `${words.length}:${words[0]?.text ?? ''}:${words[words.length - 1]?.text ?? ''}`;
+      if (lastReportedPageWordsRef.current.get(p) !== sig) {
+        lastReportedPageWordsRef.current.set(p, sig);
+        onPacerPageWordsChange(p, words);
+      }
+    }
+  }, [pacerEnabled, renderedPages, cacheVersion, annotations, onPacerPageWordsChange]);
+
+  // Expand Reflow window proactively before Pacer crosses either page boundary
+  useEffect(() => {
+    if (!pacerEnabled || pacerActivePage == null) return;
+    if (
+      (pacerActivePage >= windowRange.end && windowRange.end < totalPages) ||
+      (pacerActivePage <= windowRange.start && windowRange.start > 1)
+    ) {
+      setWindowRange((prev) => ({
+        start:
+          pacerActivePage <= prev.start && prev.start > 1
+            ? Math.max(1, prev.start - 2)
+            : prev.start,
+        end:
+          pacerActivePage >= prev.end && prev.end < totalPages
+            ? Math.min(totalPages, prev.end + 2)
+            : prev.end,
+      }));
+    }
+  }, [pacerEnabled, pacerActivePage, windowRange.start, windowRange.end, totalPages]);
+
+  const lastPacerFocusNonceRef = useRef<number>(pacerFocusNonce);
+  const pendingPacerFocusRef = useRef<boolean>(false);
+
+  // Imperatively highlight active Pacer word chunk with zero full-tree React re-renders + smooth viewport follow
+  useEffect(() => {
+    if (pacerFocusNonce !== lastPacerFocusNonceRef.current) {
+      lastPacerFocusNonceRef.current = pacerFocusNonce;
+      pendingPacerFocusRef.current = true;
+    }
+
+    for (const prevEl of activeGlowNodesRef.current) {
+      prevEl.removeAttribute('data-pacer-active');
+    }
+    activeGlowNodesRef.current = [];
+
+    if (!pacerEnabled || pacerActivePage == null || pacerActiveWordIndex == null) {
+      return;
+    }
+
+    const pageEl = pageNodeRefs.current.get(pacerActivePage);
+    if (!pageEl) return;
+
+    const words = pageWordsMapRef.current.get(pacerActivePage) ?? [];
+    const activeIndices = resolveReadableWordRange(words, pacerActiveWordIndex, pacerChunkSize);
+    const nextNodes: HTMLElement[] = [];
+
+    for (const idx of activeIndices) {
+      const span = pageEl.querySelector<HTMLElement>(`[data-pacer-word-idx="${idx}"]`);
+      if (span) {
+        span.setAttribute('data-pacer-active', 'true');
+        nextNodes.push(span);
+      }
+    }
+    activeGlowNodesRef.current = nextNodes;
+
+    const lead = nextNodes[0];
+    const scroller = scrollContainerRef.current;
+    if (lead && scroller) {
+      const forceFocus = pendingPacerFocusRef.current;
+      pendingPacerFocusRef.current = false;
+      const wordRect = lead.getBoundingClientRect();
+      const viewRect = scroller.getBoundingClientRect();
+      const safeTop = viewRect.top + viewRect.height * (forceFocus ? 0.20 : 0.16);
+      const safeBottom = viewRect.bottom - viewRect.height * (forceFocus ? 0.28 : 0.24);
+      if (wordRect.top < safeTop || wordRect.bottom > safeBottom) {
+        const delta = wordRect.top - (viewRect.top + viewRect.height * 0.35);
+        const jumpDist = Math.abs(delta);
+        ignoreObserverUntilRef.current = Date.now() + 650;
+        scroller.scrollBy({
+          top: delta,
+          behavior: isEinkLight || isEinkDark || jumpDist > viewRect.height * 1.1 ? 'auto' : 'smooth',
+        });
+      }
+    }
+  }, [
+    pacerEnabled,
+    pacerActivePage,
+    pacerActiveWordIndex,
+    pacerChunkSize,
+    pacerFocusNonce,
+    cacheVersion,
+    renderedPages,
+    isEinkLight,
+    isEinkDark,
+  ]);
+
   return (
     <div
       data-testid="pdf-reflow-view"
+      data-paper-mode={paperMode}
+      data-bionic-dim={bionicReading?.enabled && bionicReading.dimSuffix ? 'true' : 'false'}
       data-native-custom-selection={nativeAndroid ? 'true' : 'false'}
       className={`flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-hidden ${surfaceClass}`}
     >
@@ -1675,6 +1911,17 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
           }
           const sel = window.getSelection();
           if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+          if (pacerEnabled && tool === 'read' && onPacerSelectWord) {
+            const wordEl = target?.closest<HTMLElement>('[data-pacer-word-idx]');
+            if (wordEl) {
+              const pgAttr = Number(wordEl.dataset.pacerPage);
+              const idxAttr = Number(wordEl.dataset.pacerWordIdx);
+              if (Number.isFinite(pgAttr) && Number.isFinite(idxAttr)) {
+                onPacerSelectWord(pgAttr, idxAttr);
+                return;
+              }
+            }
+          }
           onToggleChrome();
         }}
         className={`flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-8 py-6 ${
@@ -1863,6 +2110,14 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
               ...(entry?.embeddedAnnotations ?? []),
               ...hydratedVadeAnnots,
             ];
+            const wordTracker: ReflowPageWordTracker | undefined = pacerEnabled
+              ? { pageNumber: p, words: [] }
+              : undefined;
+            if (wordTracker) {
+              pageWordsMapRef.current.set(p, wordTracker.words);
+            } else {
+              pageWordsMapRef.current.delete(p);
+            }
 
             const openingTopic = topicBreaks.topicByStartPage.get(p);
             return (
@@ -1960,7 +2215,10 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                               block.text,
                               pageAnnotations,
                               paperMode,
-                              onSelectAnnotation
+                              onSelectAnnotation,
+                              bionicReading,
+                              pacerEnabled,
+                              wordTracker
                             )}
                           </h3>
                         );
@@ -1978,7 +2236,10 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                               block.text,
                               pageAnnotations,
                               paperMode,
-                              onSelectAnnotation
+                              onSelectAnnotation,
+                              bionicReading,
+                              pacerEnabled,
+                              wordTracker
                             )}
                           </div>
                         );
@@ -2004,7 +2265,10 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                               block.text,
                               pageAnnotations,
                               paperMode,
-                              onSelectAnnotation
+                              onSelectAnnotation,
+                              bionicReading,
+                              pacerEnabled,
+                              wordTracker
                             )}
                           </aside>
                         );
@@ -2100,7 +2364,10 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
                             block.text,
                             pageAnnotations,
                             paperMode,
-                            onSelectAnnotation
+                            onSelectAnnotation,
+                            bionicReading,
+                            pacerEnabled,
+                            wordTracker
                           )}
                         </p>
                       );

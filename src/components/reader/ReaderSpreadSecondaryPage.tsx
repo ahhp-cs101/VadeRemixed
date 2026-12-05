@@ -9,10 +9,14 @@ import { extractCanonicalPositionedTextItems } from '../../lib/pdfCoordinateTran
 import type { PositionedPdfTextItem } from '../../lib/pdfTextExtract';
 import {
   buildPageWordSpatialIndex,
+  hitTestWordAtPdfPoint,
+  type IndexedPdfWord,
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
+import type { PacerChunkSize } from '../../lib/bionicReading';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { ReaderAnnotationLayer, type PageViewportMetrics } from './ReaderAnnotationLayer';
+import { ReaderPdfWordGlowOverlay } from './ReaderPdfWordGlowOverlay';
 import {
   ReaderSelectionOverlay,
   type ReaderSelectionOverlayHandle,
@@ -36,10 +40,15 @@ interface ReaderSpreadSecondaryPageProps {
   isEinkReader: boolean;
   isDarkEink?: boolean;
   nightPaper: boolean;
+  pacerEnabled?: boolean;
+  pacerChunkSize?: PacerChunkSize;
+  pacerActiveWordIndex?: number | null;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onFocusPage: (pageNumber: number) => void;
   onEmbeddedAnnotsChange?: (annots: PdfAnnotation[]) => void;
+  onPacerPageWordsChange?: (pageNumber: number, words: IndexedPdfWord[]) => void;
+  onPacerSelectWord?: (pageNumber: number, wordIndex: number) => void;
   onSelectionCommit?: (
     draft: { text: string; rects: PdfRect[]; pageNumber: number; anchorRect?: DOMRect } | null
   ) => void;
@@ -72,10 +81,15 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     isEinkReader,
     isDarkEink = false,
     nightPaper,
+    pacerEnabled = false,
+    pacerChunkSize = 1,
+    pacerActiveWordIndex = null,
     onSelectAnnotation,
     onActivatePdfLink,
     onFocusPage,
     onEmbeddedAnnotsChange,
+    onPacerPageWordsChange,
+    onPacerSelectWord,
     onSelectionCommit,
     onSwipeAnnotationCommit,
     onSelectionDraggingChange,
@@ -89,6 +103,8 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     viewportRef.current = viewport;
     const [embeddedAnnots, setEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
     const [links, setLinks] = useState<PdfInternalLink[]>([]);
+    const [textVersion, setTextVersion] = useState(0);
+    const [pacerWords, setPacerWords] = useState<IndexedPdfWord[]>([]);
 
     const pageTextItemsRef = useRef<PositionedPdfTextItem[]>([]);
     const spatialIndexCacheRef = useRef<{
@@ -228,6 +244,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
                   textContent.items
                 );
                 spatialIndexCacheRef.current = null;
+                setTextVersion((v) => v + 1);
                 onEmbeddedAnnotsChange?.(emb);
               } catch {
                 // Ignore cancelled metadata reads
@@ -249,6 +266,16 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
         renderTask?.cancel();
       };
     }, [pdfDoc, bookId, pageNumber, targetWidth, zoom, nativeAndroid, onEmbeddedAnnotsChange]);
+
+    useEffect(() => {
+      if (!pacerEnabled || !viewport) {
+        setPacerWords([]);
+        return;
+      }
+      const words = getSpatialIndex().words;
+      setPacerWords(words);
+      onPacerPageWordsChange?.(pageNumber, words);
+    }, [pacerEnabled, textVersion, viewport, pageNumber, getSpatialIndex, onPacerPageWordsChange]);
 
     // Non-passive touch protection while dragging selection handles or swiping highlights
     useEffect(() => {
@@ -403,6 +430,26 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
         e.stopPropagation();
         selectionOverlayRef.current.clear();
         onSelectionCommit?.(null);
+        return;
+      }
+      if (
+        pacerEnabled &&
+        tool === 'read' &&
+        onPacerSelectWord &&
+        viewportRef.current &&
+        containerRef.current &&
+        pacerWords.length > 0
+      ) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const relY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const pdfX = relX / viewportRef.current.scale;
+        const pdfY = viewportRef.current.pdfHeight - relY / viewportRef.current.scale;
+        const hit = hitTestWordAtPdfPoint(pacerWords, pdfX, pdfY, { maxDistancePt: 22 });
+        if (hit) {
+          e.stopPropagation();
+          onPacerSelectWord(pageNumber, hit.index);
+        }
       }
     };
 
@@ -510,6 +557,23 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
             nightPaper={nightPaper}
             onSelectAnnotation={onSelectAnnotation}
             onActivatePdfLink={onActivatePdfLink}
+          />
+        )}
+        {viewport && pacerEnabled && pacerActiveWordIndex !== null && pacerWords.length > 0 && (
+          <ReaderPdfWordGlowOverlay
+            pageViewport={viewport}
+            words={pacerWords}
+            activeWordIndex={pacerActiveWordIndex}
+            chunkSize={pacerChunkSize}
+            paperMode={
+              isDarkEink
+                ? 'eink-dark'
+                : isEinkReader
+                ? 'eink'
+                : nightPaper
+                ? 'night'
+                : 'paper'
+            }
           />
         )}
         {viewport && (

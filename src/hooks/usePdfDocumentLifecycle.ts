@@ -185,6 +185,8 @@ export function usePdfDocumentLifecycle({
   // Bounded LRU adjacent-page pre-render cache: max 3 pages on Android WebView, 5 on desktop
   const [lastRenderCacheHit, setLastRenderCacheHit] = useState<boolean>(false);
   const [cachedPagesList, setCachedPagesList] = useState<number[]>([]);
+  const [textItemsVersion, setTextItemsVersion] = useState<number>(0);
+  const [textHydratedPage, setTextHydratedPage] = useState<number | null>(null);
   const prerenderCacheRef = useRef<PagePrerenderCache<CachedPdfPage> | null>(null);
   if (!prerenderCacheRef.current) {
     prerenderCacheRef.current = new PagePrerenderCache<CachedPdfPage>({
@@ -325,6 +327,8 @@ export function usePdfDocumentLifecycle({
     ) => {
       const textLayer = textLayerRef.current;
       pageTextItemsRef.current = items;
+      setTextItemsVersion((v) => v + 1);
+      setTextHydratedPage(lastRenderedPageRef.current);
       if (!textLayer) return;
       textLayer.replaceChildren();
       if (items.length === 0) return;
@@ -602,6 +606,8 @@ export function usePdfDocumentLifecycle({
         // Immediately clear stale text-layer DOM & page overlays when flipping to a new page
         if (pageChanged) {
           pageTextItemsRef.current = [];
+          setTextItemsVersion((v) => v + 1);
+          setTextHydratedPage(null);
           textLayerRef.current?.replaceChildren();
           setEmbeddedPageAnnots([]);
           setPageLinks([]);
@@ -1082,5 +1088,7 @@ export function usePdfDocumentLifecycle({
     secondaryDocSearchMatches,
     searchMatchesByPage,
     handleStepDocSearchMatch,
+    textItemsVersion,
+    textHydratedPage,
   };
 }
