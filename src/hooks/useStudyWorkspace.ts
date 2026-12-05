@@ -26,9 +26,7 @@ import {
   scheduleTopicResurface,
   toggleTopicCompleted,
 } from '../lib/topicEngine';
-import { buildStarterAnesthesiaPdf } from '../lib/pdfAnnotationWriter';
 import { applyBookDraftToMeta, type BookMetadataDraft } from '../lib/bookMetadata';
-import { analyzePdfStructure } from '../lib/pdfReaderEngine';
 import {
   deleteAnnotation,
   deleteCard,
@@ -174,6 +172,10 @@ export function useStudyWorkspace() {
   allAnnotationsRef.current = allAnnotations;
   const cardsRef = useRef<StudyCard[]>(cards);
   cardsRef.current = cards;
+  const logsRef = useRef<ReadingSessionLog[]>(logs);
+  logsRef.current = logs;
+  const autoBackupSettingsRef = useRef<AutoBackupSettings>(autoBackupSettings);
+  autoBackupSettingsRef.current = autoBackupSettings;
   const readerStateRef = useRef<ReaderSessionState | null>(readerState);
   readerStateRef.current = readerState;
   const openReaderTabsRef = useRef<OpenReaderTab[]>(openReaderTabs);
@@ -237,6 +239,10 @@ export function useStudyWorkspace() {
         setStorageInfo(storage);
 
         if (existingBooks.length === 0) {
+          const [{ buildStarterAnesthesiaPdf }, { analyzePdfStructure }] = await Promise.all([
+            import('../lib/pdfAnnotationWriter'),
+            import('../lib/pdfReaderEngine'),
+          ]);
           const starterBytes = await buildStarterAnesthesiaPdf();
           const starterBlob = new Blob([new Uint8Array(starterBytes)], {
             type: 'application/pdf',
@@ -334,15 +340,14 @@ export function useStudyWorkspace() {
   const refreshStorageDiagnostics = useCallback(async (options?: { deep?: boolean }) => {
     try {
       const deep = Boolean(options?.deep);
-      let accessibleSafUris: Set<string> | undefined;
+      const accessibleSafUris = new Set<string>();
       if (isNativeAndroid()) {
-        accessibleSafUris = new Set<string>();
         const safBooks = booksRef.current.filter((b) => Boolean(b.nativeSafUri));
         await Promise.all(
           safBooks.map(async (b) => {
             if (!b.nativeSafUri) return;
             const ok = await checkNativeSafUriAccessible(b.nativeSafUri);
-            if (ok) accessibleSafUris!.add(b.nativeSafUri);
+            if (ok) accessibleSafUris.add(b.nativeSafUri);
           })
         );
       }
@@ -459,6 +464,7 @@ export function useStudyWorkspace() {
   );
 
   const handleChangeAutoBackupSettings = useCallback((next: AutoBackupSettings) => {
+    autoBackupSettingsRef.current = next;
     setAutoBackupSettings(next);
     saveAutoBackupSettings(next);
   }, []);
@@ -761,9 +767,17 @@ export function useStudyWorkspace() {
       };
     });
     if (curBookId) {
-      setOpenReaderTabs((prev) =>
-        prev.map((t) => (t.bookId === curBookId ? { ...t, pageNumber: page } : t))
-      );
+      setOpenReaderTabs((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.bookId === curBookId && t.pageNumber !== page) {
+            changed = true;
+            return { ...t, pageNumber: page };
+          }
+          return t;
+        });
+        return changed ? next : prev;
+      });
     }
     if (!curBookId || !currentBook) return;
     const pagesToRecord =
@@ -1033,7 +1047,9 @@ export function useStudyWorkspace() {
             t.id === topicId ? scheduleTopicResurface(t, confidence, now) : t
           ),
         };
-        setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
+        const nextBooks = booksRef.current.map((b) => (b.id === bookId ? updatedBook : b));
+        booksRef.current = nextBooks;
+        setBooks(nextBooks);
         void saveBookMeta(updatedBook);
 
         const log: ReadingSessionLog = {
@@ -1047,7 +1063,9 @@ export function useStudyWorkspace() {
           confidence,
           cardsCaptured,
         };
-        setLogs((prev) => [log, ...prev]);
+        const nextLogs = [log, ...logsRef.current];
+        logsRef.current = nextLogs;
+        setLogs(nextLogs);
         void saveLog(log);
       }
 
@@ -1074,7 +1092,9 @@ export function useStudyWorkspace() {
               ...targetBook,
               topics: targetBook.topics.map((t) => (t.id === topicId ? updatedTopic : t)),
             };
-      setBooks((prev) => prev.map((b) => (b.id === bookId ? updatedBook : b)));
+      const nextBooks = booksRef.current.map((b) => (b.id === bookId ? updatedBook : b));
+      booksRef.current = nextBooks;
+      setBooks(nextBooks);
       void saveBookMeta(updatedBook);
 
       if (updatedTopic.status === 'completed') {
@@ -1089,7 +1109,9 @@ export function useStudyWorkspace() {
           confidence: updatedTopic.confidence ?? 'solid',
           cardsCaptured: 0,
         };
-        setLogs((prev) => [log, ...prev]);
+        const nextLogs = [log, ...logsRef.current];
+        logsRef.current = nextLogs;
+        setLogs(nextLogs);
         void saveLog(log);
         return { nextStatus: 'completed', completedAt: now };
       }
@@ -1205,6 +1227,7 @@ export function useStudyWorkspace() {
     cardsRef,
     logs,
     setLogs,
+    logsRef,
     loading,
 
     // Display & Ergonomics
@@ -1217,6 +1240,7 @@ export function useStudyWorkspace() {
 
     // Auto-backup & Spaced Recall
     autoBackupSettings,
+    autoBackupSettingsRef,
     setAutoBackupSettings,
     handleChangeAutoBackupSettings,
     autoBackupDue,

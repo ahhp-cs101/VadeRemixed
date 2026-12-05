@@ -38,10 +38,6 @@ import {
   type PdfJumpHistoryEntry,
 } from '../lib/pdfInternalLinks';
 import {
-  embedAnnotationsIntoPdf,
-  exportAnnotationsAsXfdf,
-} from '../lib/pdfAnnotationWriter';
-import {
   getPdfBlob,
   saveCardImageBlob,
   savePdfBlob,
@@ -2706,6 +2702,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const handleEmbedAndExportPdf = async () => {
     setSaveBusy(true);
     try {
+      const { embedAnnotationsIntoPdf } = await import('../lib/pdfAnnotationWriter');
       const useNativeSafWrite = isNativeAndroid() && Boolean(book.nativeSafUri);
 
       if (useNativeSafWrite && book.nativeSafUri) {
@@ -2803,7 +2800,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     }
   };
 
-  const handleExportXfdf = () => {
+  const handleExportXfdf = async () => {
+    const { exportAnnotationsAsXfdf } = await import('../lib/pdfAnnotationWriter');
     const xfdf = exportAnnotationsAsXfdf(book.fileName, annotations);
     const blob = new Blob([xfdf], { type: 'application/vnd.adobe.xfdf' });
     const url = URL.createObjectURL(blob);
@@ -4199,7 +4197,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         saveBusy={saveBusy}
         onClose={() => setShowSaveSheet(false)}
         onEmbedAndExportPdf={() => void handleEmbedAndExportPdf()}
-        onExportXfdf={handleExportXfdf}
+        onExportXfdf={() => void handleExportXfdf()}
       />
     </div>
   );

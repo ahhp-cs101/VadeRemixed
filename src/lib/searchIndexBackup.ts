@@ -229,6 +229,9 @@ export function serializeIndexBackupJson(payload: VadeIndexBackupPayload): strin
  */
 export function parseIndexBackupJson(rawJson: string): VadeIndexBackupPayload {
   const cleaned = typeof rawJson === 'string' ? rawJson.replace(/^\uFEFF/, '').trim() : '';
+  if (!cleaned) {
+    throw new Error('Selected index backup file is empty.');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(cleaned);
@@ -241,13 +244,18 @@ export function parseIndexBackupJson(rawJson: string): VadeIndexBackupPayload {
   const obj = parsed as Record<string, unknown>;
 
   // Also gracefully accept a Full Workspace Backup that includes `searchIndex`!
-  if (obj.app === 'vade' && Number(obj.schemaVersion) === 1 && Array.isArray(obj.searchIndex)) {
-    return {
-      app: 'vade-index',
-      schemaVersion: 1,
-      exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
-      books: validateIndexBackupBooks(obj.searchIndex),
-    };
+  if (obj.app === 'vade' && Number(obj.schemaVersion) === 1) {
+    if (Array.isArray(obj.searchIndex) && obj.searchIndex.length > 0) {
+      return {
+        app: 'vade-index',
+        schemaVersion: 1,
+        exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
+        books: validateIndexBackupBooks(obj.searchIndex),
+      };
+    }
+    throw new Error(
+      'This workspace backup does not include an embedded search index. Export again with "Include extracted search text" checked, or select a .vade-index.gz file.'
+    );
   }
 
   if (obj.app !== 'vade-index' || Number(obj.schemaVersion) !== 1) {
@@ -423,9 +431,17 @@ export async function streamEncodeIndexBackupToSink(
 }> {
   const wantGzip = (options?.preferGzip ?? true) && typeof CompressionStream === 'function';
   let bytesWritten = 0;
-
+  let gzipStream: CompressionStream | null = null;
   if (wantGzip) {
-    const cs = new CompressionStream('gzip');
+    try {
+      gzipStream = new CompressionStream('gzip');
+    } catch {
+      gzipStream = null;
+    }
+  }
+
+  if (gzipStream) {
+    const cs = gzipStream;
     const writer = cs.writable.getWriter();
     const reader = cs.readable.getReader();
 
@@ -560,17 +576,27 @@ export async function parseIndexBackupInput(
     return parseIndexBackupJson(input);
   }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength === 0) {
+    throw new Error('Selected index backup file is empty.');
+  }
   if (isGzipBytes(bytes)) {
     if (typeof DecompressionStream !== 'function') {
       throw new Error(
         'This browser does not support native gzip decompression. Export a plain JSON index backup instead.'
       );
     }
-    const ds = new DecompressionStream('gzip');
-    const writer = ds.writable.getWriter();
-    const writePromise = writeBytesInChunks(writer, bytes);
-    const readPromise = readStreamToUint8Array(ds.readable);
-    const [, decompressed] = await Promise.all([writePromise, readPromise]);
+    let decompressed: Uint8Array;
+    try {
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      const writePromise = writeBytesInChunks(writer, bytes);
+      const readPromise = readStreamToUint8Array(ds.readable);
+      [, decompressed] = await Promise.all([writePromise, readPromise]);
+    } catch {
+      throw new Error(
+        'Could not decompress this gzip search index backup. The file may be incomplete or corrupted.'
+      );
+    }
     const text = new TextDecoder('utf-8').decode(decompressed);
     return parseIndexBackupJson(text);
   }
@@ -653,9 +679,19 @@ export function matchIndexBackupBooksToLibrary(
     if (!target && arch.fileName) {
       const archNorm = normalizePdfFileName(arch.fileName);
       if (archNorm.length >= 4) {
-        const byNormName = libraryBooks.find(
+        const normHits = libraryBooks.filter(
           (b) => !usedLibraryIds.has(b.id) && normalizePdfFileName(b.fileName) === archNorm
         );
+        if (normHits.length > 1) {
+          normHits.sort(
+            (a, b) =>
+              Math.abs(a.fileSizeBytes - arch.fileSizeBytes) -
+                Math.abs(b.fileSizeBytes - arch.fileSizeBytes) ||
+              Math.abs(a.totalPages - arch.totalPages) -
+                Math.abs(b.totalPages - arch.totalPages)
+          );
+        }
+        const byNormName = normHits[0];
         if (byNormName) {
           target = byNormName;
           reason = 'normalized_filename';

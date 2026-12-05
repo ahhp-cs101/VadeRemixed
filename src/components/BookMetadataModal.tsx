@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, BookMarked, CheckCircle2, Download, X } from 'lucide-react';
 import type { EmbeddedPdfMetadata, TextbookMeta } from '../types/vade';
 import {
@@ -7,6 +7,7 @@ import {
   type BookMetadataDraft,
 } from '../lib/bookMetadata';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 
 interface BookMetadataModalProps {
@@ -56,6 +57,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportFeedback, setExportFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (!open || !book) return;
@@ -66,6 +68,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
   }, [open, book?.id, embeddedMetadata]);
 
   useScrollLock(open && Boolean(book));
+  useDialogFocus(open && Boolean(book), { containerRef: dialogRef });
 
   useBackHandler(
     () => {
@@ -157,6 +160,7 @@ export const BookMetadataModal: React.FC<BookMetadataModalProps> = ({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none vade-backdrop-in"
     >
       <form
+        ref={dialogRef}
         onSubmit={(e) => void handleSubmit(e)}
         className="w-full sm:max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden vade-sheet-up sm:vade-modal-in"
       >

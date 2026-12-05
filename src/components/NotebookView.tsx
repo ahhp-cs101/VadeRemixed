@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -26,6 +26,8 @@ import {
 } from '../lib/nativeSafBridge';
 import { copyTextWithFallback } from '../lib/clipboard';
 
+import type { EnqueueToastOptions } from '../lib/toastQueue';
+
 interface NotebookViewProps {
   books: TextbookMeta[];
   annotations: PdfAnnotation[];
@@ -33,9 +35,11 @@ interface NotebookViewProps {
   onCreateCardFromEntry: (entry: NotebookEntry) => void;
   onOpenSmartClozeFromEntry?: (entry: NotebookEntry) => void;
   onDeleteAnnotation: (annotationId: string) => void;
+  onNotify?: (toast: EnqueueToastOptions) => void;
 }
 
 const COLOR_ORDER: HighlightColor[] = ['rose', 'amber', 'sage', 'slate', 'violet', 'peach'];
+const NOTEBOOK_PAGE_STEP = 40;
 
 export const NotebookView: React.FC<NotebookViewProps> = ({
   books,
@@ -44,15 +48,31 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
   onCreateCardFromEntry,
   onOpenSmartClozeFromEntry,
   onDeleteAnnotation,
+  onNotify,
 }) => {
   const [selectedBookId, setSelectedBookId] = useState<string>('all');
   const [selectedColor, setSelectedColor] = useState<HighlightColor | 'all'>('all');
   const [selectedKind, setSelectedKind] = useState<NotebookKindFilter>('all');
   const [groupBy, setGroupBy] = useState<NotebookGroupBy>('book');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleEntryLimit, setVisibleEntryLimit] = useState(NOTEBOOK_PAGE_STEP);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [cardCreatedId, setCardCreatedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const cardCreatedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      if (cardCreatedTimerRef.current !== null) window.clearTimeout(cardCreatedTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setVisibleEntryLimit(NOTEBOOK_PAGE_STEP);
+  }, [selectedBookId, selectedColor, selectedKind, groupBy, deferredSearchQuery]);
 
   const activeFilterCount =
     (selectedBookId !== 'all' ? 1 : 0) +
@@ -68,11 +88,31 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
         bookId: selectedBookId,
         color: selectedColor,
         kind: selectedKind,
-        query: searchQuery,
+        query: deferredSearchQuery,
         groupBy,
       }),
-    [annotations, books, selectedBookId, selectedColor, selectedKind, searchQuery, groupBy]
+    [annotations, books, selectedBookId, selectedColor, selectedKind, deferredSearchQuery, groupBy]
   );
+
+  const visibleGroups = useMemo(() => {
+    if (entries.length <= visibleEntryLimit) return groups;
+    const sliced: typeof groups = [];
+    let remaining = visibleEntryLimit;
+    for (const group of groups) {
+      if (remaining <= 0) break;
+      if (group.entries.length <= remaining) {
+        sliced.push(group);
+        remaining -= group.entries.length;
+      } else {
+        sliced.push({
+          ...group,
+          entries: group.entries.slice(0, remaining),
+        });
+        remaining = 0;
+      }
+    }
+    return sliced;
+  }, [groups, entries.length, visibleEntryLimit]);
 
   const filterSummary = useMemo(() => {
     const parts: string[] = [];
@@ -119,6 +159,10 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
     }
 
     await saveTextFileWithAndroidSafFallback(fileName, markdown, 'text/markdown');
+    onNotify?.({
+      tone: 'success',
+      message: `Exported ${entries.length} notebook ${entries.length === 1 ? 'entry' : 'entries'} to Markdown.`,
+    });
   };
 
   const handleCopyMarkdown = async () => {
@@ -126,7 +170,12 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
     const copied = await copyTextWithFallback(markdown);
     if (copied) {
       setCopiedNotice(true);
-      window.setTimeout(() => setCopiedNotice(false), 2200);
+      onNotify?.({
+        tone: 'success',
+        message: 'Copied clinical notebook Markdown to clipboard.',
+      });
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedNotice(false), 2200);
     } else {
       // Fallback: trigger file download if clipboard is unavailable
       void handleExportMarkdown();
@@ -341,16 +390,41 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
             className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600 eink:text-black eink-dark:text-white"
             aria-hidden="true"
           />
-          <h2 className="mt-3 font-display text-lg font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white">
-            No highlights captured here yet
-          </h2>
-          <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 max-w-md mx-auto">
-            Highlight or underline passages while reading any textbook. Color-code Red Flags (Rose), Core Concepts (Amber), or Pharmacology (Violet) and export cleanly to Obsidian or Markdown anytime.
-          </p>
+          {annotations.length > 0 && (selectedBookId !== 'all' || selectedColor !== 'all' || selectedKind !== 'all' || searchQuery.trim().length > 0) ? (
+            <>
+              <h2 className="mt-3 font-display text-lg font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white">
+                No matching highlights or notes
+              </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 max-w-md mx-auto">
+                Your notebook has {annotations.length} saved item{annotations.length === 1 ? '' : 's'}, but none match the active filters.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBookId('all');
+                  setSelectedColor('all');
+                  setSelectedKind('all');
+                  setSearchQuery('');
+                }}
+                className="mt-4 inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors"
+              >
+                Clear all filters
+              </button>
+            </>
+          ) : (
+            <>
+              <h2 className="mt-3 font-display text-lg font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white">
+                No highlights captured here yet
+              </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 max-w-md mx-auto">
+                Highlight or underline passages while reading any textbook. Color-code Red Flags (Rose), Core Concepts (Amber), or Pharmacology (Violet) and export cleanly to Obsidian or Markdown anytime.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className="mt-6 space-y-6">
-          {groups.map((group) => (
+          {visibleGroups.map((group) => (
             <section key={group.id} className="space-y-3">
               <div className="flex items-baseline justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white">
                 <div className="min-w-0">
@@ -444,7 +518,17 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
                             onClick={() => {
                               onCreateCardFromEntry(entry);
                               setCardCreatedId(entry.annotation.id);
-                              window.setTimeout(() => setCardCreatedId(null), 1800);
+                              onNotify?.({
+                                tone: 'success',
+                                message: `Added flashcard from ${entry.bookTitle} (p. ${entry.pageNumber}).`,
+                              });
+                              if (cardCreatedTimerRef.current !== null) {
+                                window.clearTimeout(cardCreatedTimerRef.current);
+                              }
+                              cardCreatedTimerRef.current = window.setTimeout(
+                                () => setCardCreatedId(null),
+                                1800
+                              );
                             }}
                             className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl text-xs font-semibold text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B222B]"
                           >
@@ -479,6 +563,18 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
               </div>
             </section>
           ))}
+
+          {entries.length > visibleEntryLimit && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleEntryLimit((lim) => lim + NOTEBOOK_PAGE_STEP)}
+                className="min-h-[44px] px-5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors font-mono-num"
+              >
+                Show more entries ({entries.length - visibleEntryLimit} remaining)
+              </button>
+            </div>
+          )}
         </div>
       )}
 

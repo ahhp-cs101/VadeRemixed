@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import type { BookDeleteImpact } from '../lib/storageHygiene';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 
 interface DeleteBookModalProps {
@@ -17,9 +18,11 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
 }) => {
   const [deleteLinkedCards, setDeleteLinkedCards] = useState(false);
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const open = Boolean(impact);
   useScrollLock(open);
+  useDialogFocus(open, { containerRef: dialogRef });
 
   useBackHandler(
     () => {
@@ -57,7 +60,10 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
       }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none vade-backdrop-in"
     >
-      <div className="w-full sm:max-w-md max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in">
+      <div
+        ref={dialogRef}
+        className="w-full sm:max-w-md max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in"
+      >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start gap-2.5 min-w-0">
             <span className="mt-0.5 w-8 h-8 rounded-xl bg-rose-500/12 text-rose-700 dark:text-rose-400 eink:bg-white eink:border eink:border-black eink:text-black eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white flex items-center justify-center shrink-0">
@@ -80,7 +86,7 @@ export const DeleteBookModal: React.FC<DeleteBookModalProps> = ({
             disabled={busy}
             aria-label="Cancel textbook removal"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] shrink-0"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

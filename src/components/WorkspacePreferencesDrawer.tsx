@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Contrast,
   Database,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DisplayTheme } from '../types/vade';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 import {
   UI_TEXT_SCALE_OPTIONS,
@@ -47,7 +48,9 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   onOpenBackup,
   onOpenStorageHealth,
 }) => {
+  const drawerRef = useRef<HTMLDivElement>(null);
   useScrollLock(open);
+  useDialogFocus(open, { containerRef: drawerRef });
 
   useBackHandler(
     () => {
@@ -74,7 +77,10 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-tr-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up md:vade-drawer-right">
+      <div
+        ref={drawerRef}
+        className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-tr-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up md:vade-drawer-right"
+      >
         {/* Mobile Sheet Grab Handle */}
         <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 eink:bg-black eink-dark:bg-white" />

@@ -1330,8 +1330,8 @@ public class SafPdfPlugin extends Plugin {
                 int totalRead = 0;
                 IOException lastIoErr = null;
                 for (int attempt = 0; attempt < 2; attempt++) {
-                    CachedReadHandle handle = acquireCachedReadHandle(resolver, uriStr, uri);
                     try {
+                        CachedReadHandle handle = acquireCachedReadHandle(resolver, uriStr, uri);
                         ByteBuffer buffer = ByteBuffer.wrap(buf);
                         totalRead = 0;
                         while (totalRead < length) {
@@ -1348,7 +1348,30 @@ public class SafPdfPlugin extends Plugin {
                     }
                 }
                 if (lastIoErr != null) {
-                    throw lastIoErr;
+                    // Fallback for virtual/cloud DocumentProviders that do not support seekable FileChannel FDs
+                    try (InputStream in = resolver.openInputStream(uri)) {
+                        if (in == null) {
+                            throw lastIoErr;
+                        }
+                        long remainingToSkip = offset;
+                        byte[] skipBuf = new byte[16 * 1024];
+                        while (remainingToSkip > 0) {
+                            int toSkip = (int) Math.min(skipBuf.length, remainingToSkip);
+                            int skipped = in.read(skipBuf, 0, toSkip);
+                            if (skipped <= 0) break;
+                            remainingToSkip -= skipped;
+                        }
+                        totalRead = 0;
+                        if (remainingToSkip == 0) {
+                            while (totalRead < length) {
+                                int n = in.read(buf, totalRead, length - totalRead);
+                                if (n <= 0) break;
+                                totalRead += n;
+                            }
+                        }
+                    } catch (Exception fallbackErr) {
+                        throw lastIoErr;
+                    }
                 }
                 byte[] outBytes = totalRead == length ? buf : Arrays.copyOf(buf, totalRead);
 
@@ -1620,8 +1643,9 @@ public class SafPdfPlugin extends Plugin {
                 Uri treeUri = Uri.parse(treeUriStr);
                 String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
                 Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
-                String effectiveMime = (mimeType != null && !mimeType.trim().isEmpty())
-                    ? mimeType
+                String baseMime = mimeType != null ? mimeType.split(";")[0].trim() : "";
+                String effectiveMime = !baseMime.isEmpty()
+                    ? baseMime
                     : (fileName.toLowerCase().endsWith(".md") ? "text/markdown" : "application/json");
 
                 createdUri = DocumentsContract.createDocument(
@@ -1707,7 +1731,8 @@ public class SafPdfPlugin extends Plugin {
 
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(mimeType != null && !mimeType.trim().isEmpty() ? mimeType : "application/octet-stream");
+        String baseMime = mimeType != null ? mimeType.split(";")[0].trim() : "";
+        intent.setType(!baseMime.isEmpty() ? baseMime : "application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, fileName);
         startActivityForResult(call, intent, "onStagedDocumentCreated");
     }

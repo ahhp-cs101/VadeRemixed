@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Info, RefreshCw, X, XCircle } from 'lucide-react';
 import type { JobAlertItem } from '../types/vade';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 import { copyTextWithFallback } from '../lib/clipboard';
 
@@ -22,8 +23,17 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
   onRetry,
 }) => {
   const [copied, setCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useScrollLock(Boolean(alert));
+  useDialogFocus(Boolean(alert), { containerRef: dialogRef });
 
   useBackHandler(
     () => {
@@ -53,7 +63,8 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
     const copiedOk = await copyTextWithFallback(payload);
     if (copiedOk) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     }
   };
 
@@ -69,6 +80,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
       onClick={onDismiss}
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2A333E] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl vade-modal-in"
       >
@@ -108,7 +120,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
             type="button"
             onClick={onDismiss}
             aria-label="Close alert"
-            className="shrink-0 rounded-xl p-1.5 text-slate-500 hover:bg-slate-100 dark:text-[#98A6B5] dark:hover:bg-[#1E252D] eink:text-black eink:hover:bg-black/10 eink-dark:text-white eink-dark:hover:bg-white/15"
+            className="shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-[#98A6B5] dark:hover:bg-[#1E252D] eink:text-black eink:hover:bg-black/10 eink-dark:text-white eink-dark:hover:bg-white/15"
           >
             <X className="w-4 h-4" />
           </button>
@@ -163,7 +175,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
                 onDismiss();
                 effectiveRetry();
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-slate-300 dark:border-[#2F3946] bg-white dark:bg-[#182028] text-slate-800 dark:text-[#E8EDF2] hover:bg-slate-100 dark:hover:bg-[#232D38] eink:bg-white eink:text-black eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-white"
+              className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-semibold border border-slate-300 dark:border-[#2F3946] bg-white dark:bg-[#182028] text-slate-800 dark:text-[#E8EDF2] hover:bg-slate-100 dark:hover:bg-[#232D38] eink:bg-white eink:text-black eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-white"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span>{alert.retryLabel}</span>
@@ -173,7 +185,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
             type="button"
             data-testid="job-alert-dismiss-btn"
             onClick={onDismiss}
-            className="inline-flex items-center justify-center rounded-xl px-4 py-2 text-xs font-semibold bg-[#1E4D45] text-white hover:bg-[#173D36] dark:bg-[#4DA897] dark:text-[#0B0E11] dark:hover:bg-[#66BFAF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black"
+            className="inline-flex items-center justify-center min-h-[44px] rounded-xl px-4 py-2 text-xs font-semibold bg-[#1E4D45] text-white hover:bg-[#173D36] dark:bg-[#4DA897] dark:text-[#0B0E11] dark:hover:bg-[#66BFAF] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black"
           >
             Got it
           </button>

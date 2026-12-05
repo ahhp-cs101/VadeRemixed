@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -29,17 +29,28 @@ import {
   streamSerializeVadeBackupToSink,
   type VadeBackupPayload,
 } from '../lib/backupRestore';
+import {
+  estimateIndexBackupBytes,
+  matchIndexBackupBooksToLibrary,
+  parseIndexBackupInput,
+  streamEncodeIndexBackupToSink,
+  triggerWebBinaryDownload,
+  type IndexRestoreMode,
+  type IndexRestorePlan,
+  type VadeIndexBackupPayload,
+} from '../lib/searchIndexBackup';
 import type { StorageHealthSummary } from '../lib/storageHygiene';
 import { formatFileSize } from '../lib/topicEngine';
 import { getAllCardImageBlobs, getIndexedPagesForBook } from '../lib/vadeStorage';
 import { blobToDataUrl } from '../lib/cardImageCodec';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 import {
   isNativeAndroid,
   isUserCancelledSafError,
   openNativeChunkedWriteSession,
-  pickBackupFileViaNativeSaf,
+  pickBackupBytesViaNativeSaf,
 } from '../lib/nativeSafBridge';
 
 export interface RestoreBackupResult {
@@ -63,6 +74,10 @@ interface BackupRestoreModalProps {
   logs: ReadingSessionLog[];
   onClose: () => void;
   onRestoreBackup: (payload: VadeBackupPayload, mode: RestoreMode) => Promise<RestoreBackupResult>;
+  onRestoreIndexBackup?: (
+    payload: VadeIndexBackupPayload,
+    mode: IndexRestoreMode
+  ) => Promise<RestoreIndexBackupResult>;
   autoBackupSettings: AutoBackupSettings;
   onChangeAutoBackupSettings: (next: AutoBackupSettings) => void;
   onPickAutoBackupFolder: () => Promise<{ ok: boolean; message: string }>;
@@ -91,6 +106,20 @@ const FREQUENCY_OPTIONS: { id: AutoBackupFrequency; label: string }[] = [
   { id: 'weekly', label: 'Weekly' },
 ];
 
+function readStoredLastBackupAt(): number | null {
+  try {
+    const raw = localStorage.getItem(LAST_BACKUP_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isGzipHeaderBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
 function formatTimestamp(ms: number): string {
   try {
     return new Date(ms).toLocaleString(undefined, {
@@ -114,6 +143,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   logs,
   onClose,
   onRestoreBackup,
+  onRestoreIndexBackup,
   autoBackupSettings,
   onChangeAutoBackupSettings,
   onPickAutoBackupFolder,
@@ -132,26 +162,27 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   onJumpToLibraryForRelink,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const indexFileInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [modalTab, setModalTab] = useState<'sync' | 'health'>(initialTab);
-  const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => {
-    try {
-      const raw = localStorage.getItem(LAST_BACKUP_KEY);
-      const parsed = raw ? Number(raw) : NaN;
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-    } catch {
-      return null;
-    }
-  });
+  const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => readStoredLastBackupAt());
   const [includeSearchIndex, setIncludeSearchIndex] = useState(false);
   const [pendingPayload, setPendingPayload] = useState<VadeBackupPayload | null>(null);
   const [pendingFileName, setPendingFileName] = useState('');
   const [restoreMode, setRestoreMode] = useState<RestoreMode>('merge');
+  const [pendingIndexPayload, setPendingIndexPayload] = useState<VadeIndexBackupPayload | null>(
+    null
+  );
+  const [pendingIndexFileName, setPendingIndexFileName] = useState('');
+  const [indexRestoreMode, setIndexRestoreMode] = useState<IndexRestoreMode>('merge');
   const [busy, setBusy] = useState(false);
   const [exportProgressLabel, setExportProgressLabel] = useState<string | null>(null);
+  const [indexProgressLabel, setIndexProgressLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useScrollLock(open);
+  useDialogFocus(open, { containerRef: dialogRef });
 
   useBackHandler(
     () => {
@@ -170,13 +201,18 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     if (!open) {
       setPendingPayload(null);
       setPendingFileName('');
+      setPendingIndexPayload(null);
+      setPendingIndexFileName('');
       setErrorMsg(null);
       setSuccessMsg(null);
       setExportProgressLabel(null);
+      setIndexProgressLabel(null);
       setRestoreMode('merge');
+      setIndexRestoreMode('merge');
       setModalTab('sync');
     } else {
       setModalTab(initialTab);
+      setLastBackupAt(readStoredLastBackupAt());
     }
   }, [open, initialTab]);
 
@@ -185,6 +221,16 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       void onRefreshStorageHealth({ deep: true });
     }
   }, [open, modalTab, onRefreshStorageHealth]);
+
+  const pendingIndexPlan: IndexRestorePlan | null = useMemo(() => {
+    if (!pendingIndexPayload) return null;
+    return matchIndexBackupBooksToLibrary(pendingIndexPayload.books, books);
+  }, [pendingIndexPayload, books]);
+
+  const indexBackupEstimate = useMemo(() => {
+    if (!storageHealth?.indexStatsByBook) return null;
+    return estimateIndexBackupBytes(storageHealth.indexStatsByBook);
+  }, [storageHealth]);
 
   if (!open) return null;
 
@@ -200,36 +246,35 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       const imageBlobMap = await getAllCardImageBlobs();
       const hasCardImages = Object.keys(imageBlobMap).length > 0;
 
-      const streamOptions = {
+      const streamOptions: Parameters<typeof streamSerializeVadeBackupToSink>[2] = {
         nowMs: now,
         ...(hasCardImages
           ? {
               streamCardImages: {
                 blobs: imageBlobMap,
                 encodeBlob: blobToDataUrl,
-                onProgress: (done: number, total: number) =>
+                onImageProgress: (done: number, total: number) =>
                   setExportProgressLabel(`Encoding diagrams (${done}/${total})…`),
               },
             }
           : {}),
         ...(includeSearchIndex
           ? {
-              streamSearchIndex: {
-                books,
-                getBookPages: getIndexedPagesForBook,
-                onProgress: (done: number, total: number) =>
-                  setExportProgressLabel(`Bundling search text (${done}/${total})…`),
-              },
+              loadBookPages: getIndexedPagesForBook,
+              onIndexProgress: (booksDone: number, totalBooks: number) =>
+                setExportProgressLabel(`Bundling search text (${booksDone}/${totalBooks})…`),
             }
           : {}),
       };
 
       const snapshotCore = { books, annotations, cards, logs };
+      let savedLabel = fileName;
+      let stats: { bytesWritten: number; exportedIndexPages: number; exportedIndexBooks: number };
 
       if (isNativeAndroid()) {
         const session = await openNativeChunkedWriteSession();
         try {
-          await streamSerializeVadeBackupToSink(
+          stats = await streamSerializeVadeBackupToSink(
             snapshotCore,
             async (chunk) => {
               await session.write(chunk);
@@ -237,14 +282,14 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             streamOptions
           );
           const saved = await session.commitAsDocument(fileName, 'application/json');
-          setSuccessMsg(`Saved backup to ${saved.fileName || fileName}.`);
+          savedLabel = saved.fileName || fileName;
         } catch (err) {
           await session.abort();
           throw err;
         }
       } else {
         const parts: BlobPart[] = [];
-        await streamSerializeVadeBackupToSink(
+        stats = await streamSerializeVadeBackupToSink(
           snapshotCore,
           (chunk) => {
             const copy = new Uint8Array(chunk.byteLength);
@@ -264,7 +309,21 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         a.click();
         document.body.removeChild(a);
         window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
-        setSuccessMsg(`Downloaded ${fileName}.`);
+      }
+
+      const actionVerb = isNativeAndroid() ? 'Saved backup to' : 'Downloaded';
+      if (includeSearchIndex) {
+        if (stats.exportedIndexPages > 0) {
+          setSuccessMsg(
+            `${actionVerb} ${savedLabel} (with ${stats.exportedIndexPages.toLocaleString()} indexed pp. across ${stats.exportedIndexBooks} textbook${stats.exportedIndexBooks === 1 ? '' : 's'}).`
+          );
+        } else {
+          setSuccessMsg(
+            `${actionVerb} ${savedLabel}. No offline search index pages existed yet, so none were bundled.`
+          );
+        }
+      } else {
+        setSuccessMsg(`${actionVerb} ${savedLabel}.`);
       }
 
       setLastBackupAt(now);
@@ -300,9 +359,18 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     if (isNativeAndroid()) {
       setBusy(true);
       setErrorMsg(null);
+      setSuccessMsg(null);
       try {
-        const picked = await pickBackupFileViaNativeSaf();
-        handleLoadBackupText(picked.content, picked.fileName);
+        const picked = await pickBackupBytesViaNativeSaf();
+        if (isGzipHeaderBytes(picked.bytes)) {
+          setErrorMsg(
+            'This is a compressed Search Index Backup (.vade-index.gz). Open the Search Index & Storage tab and use Restore Index instead.'
+          );
+          setPendingPayload(null);
+          return;
+        }
+        const content = new TextDecoder('utf-8').decode(picked.bytes);
+        handleLoadBackupText(content, picked.fileName);
       } catch (err) {
         if (!isUserCancelledSafError(err)) {
           setErrorMsg(err instanceof Error ? err.message : 'Could not open backup file.');
@@ -323,6 +391,11 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     try {
       const res = await onRestoreBackup(pendingPayload, restoreMode);
       const notes: string[] = ['Workspace restored cleanly.'];
+      if (res.restoredIndexPagesCount && res.restoredIndexPagesCount > 0) {
+        notes.push(
+          `Restored ${res.restoredIndexPagesCount.toLocaleString()} indexed search page${res.restoredIndexPagesCount === 1 ? '' : 's'}.`
+        );
+      }
       if (res.autoRelinkedCount > 0) {
         notes.push(`Auto-relinked ${res.autoRelinkedCount} PDF(s).`);
       }
@@ -336,6 +409,164 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Restore failed.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleExportIndexBackup = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setIndexProgressLabel('Exporting search index…');
+    try {
+      const now = Date.now();
+      const dateStamp = new Date(now).toISOString().slice(0, 10);
+
+      if (isNativeAndroid()) {
+        const session = await openNativeChunkedWriteSession();
+        let aborted = false;
+        try {
+          const stats = await streamEncodeIndexBackupToSink(
+            books,
+            getIndexedPagesForBook,
+            async (chunk) => {
+              await session.write(chunk);
+            },
+            {
+              nowMs: now,
+              onProgress: (info) =>
+                setIndexProgressLabel(
+                  `Exporting index (${info.booksProcessed}/${info.totalBooks})…`
+                ),
+            }
+          );
+          if (stats.exportedPages === 0) {
+            aborted = true;
+            await session.abort();
+            setErrorMsg('No indexed textbook pages found to export yet. Run Index All Books first.');
+            return;
+          }
+          const fileName = `vade-search-index-${dateStamp}${stats.extension}`;
+          const cleanMime = stats.mimeType.split(';')[0].trim() || 'application/octet-stream';
+          const saved = await session.commitAsDocument(fileName, cleanMime);
+          setSuccessMsg(
+            `Saved search index (${stats.exportedPages.toLocaleString()} pp. across ${stats.exportedBooks} book${stats.exportedBooks === 1 ? '' : 's'}) to ${saved.fileName || fileName}.`
+          );
+        } catch (err) {
+          if (!aborted) {
+            await session.abort();
+          }
+          throw err;
+        }
+      } else {
+        const chunks: Uint8Array[] = [];
+        const stats = await streamEncodeIndexBackupToSink(
+          books,
+          getIndexedPagesForBook,
+          (chunk) => {
+            chunks.push(chunk.slice());
+          },
+          {
+            nowMs: now,
+            onProgress: (info) =>
+              setIndexProgressLabel(
+                `Exporting index (${info.booksProcessed}/${info.totalBooks})…`
+              ),
+          }
+        );
+        if (stats.exportedPages === 0) {
+          setErrorMsg('No indexed textbook pages found to export yet. Run Index All Books first.');
+          return;
+        }
+        const fileName = `vade-search-index-${dateStamp}${stats.extension}`;
+        triggerWebBinaryDownload(fileName, chunks, stats.mimeType);
+        setSuccessMsg(
+          `Downloaded ${fileName} (${stats.exportedPages.toLocaleString()} pp. across ${stats.exportedBooks} book${stats.exportedBooks === 1 ? '' : 's'}).`
+        );
+      }
+    } catch (err) {
+      if (!isUserCancelledSafError(err)) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to export search index backup.');
+      }
+    } finally {
+      setBusy(false);
+      setIndexProgressLabel(null);
+    }
+  };
+
+  const handleLoadIndexBytes = async (input: Uint8Array | ArrayBuffer, fileName: string) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const payload = await parseIndexBackupInput(input);
+      if (payload.books.length === 0) {
+        setErrorMsg('Selected search index backup contains no indexed books.');
+        setPendingIndexPayload(null);
+        return;
+      }
+      setPendingIndexPayload(payload);
+      setPendingIndexFileName(fileName);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid Search Index backup file.');
+      setPendingIndexPayload(null);
+    }
+  };
+
+  const handlePickIndexRestoreFile = async () => {
+    if (!onRestoreIndexBackup) return;
+    if (isNativeAndroid()) {
+      setBusy(true);
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      try {
+        const picked = await pickBackupBytesViaNativeSaf((pct) =>
+          setIndexProgressLabel(`Reading index (${pct}%)…`)
+        );
+        await handleLoadIndexBytes(picked.bytes, picked.fileName);
+      } catch (err) {
+        if (!isUserCancelledSafError(err)) {
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Could not open search index backup file.'
+          );
+        }
+      } finally {
+        setBusy(false);
+        setIndexProgressLabel(null);
+      }
+      return;
+    }
+    indexFileInputRef.current?.click();
+  };
+
+  const handleConfirmRestoreIndex = async () => {
+    if (!pendingIndexPayload || !onRestoreIndexBackup) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setIndexProgressLabel('Restoring search index…');
+    try {
+      const res = await onRestoreIndexBackup(pendingIndexPayload, indexRestoreMode);
+      if (res.restoredPages > 0) {
+        const skippedNote =
+          res.skippedBooks > 0
+            ? ` (${res.skippedBooks} archive book${res.skippedBooks === 1 ? '' : 's'} not in library yet.)`
+            : '';
+        setSuccessMsg(
+          `Restored ${res.restoredPages.toLocaleString()} indexed page${res.restoredPages === 1 ? '' : 's'} across ${res.matchedBooks} textbook${res.matchedBooks === 1 ? '' : 's'}.${skippedNote}`
+        );
+      } else if (res.matchedBooks > 0) {
+        setSuccessMsg(
+          `Matched ${res.matchedBooks} textbook${res.matchedBooks === 1 ? '' : 's'} — all archived pages were already indexed locally.`
+        );
+      } else {
+        setErrorMsg('No matching textbooks found in your library for this index backup.');
+      }
+      setPendingIndexPayload(null);
+      setPendingIndexFileName('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Search index restore failed.');
+    } finally {
+      setBusy(false);
+      setIndexProgressLabel(null);
     }
   };
 
@@ -364,6 +595,23 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       const res = await onPickAutoBackupFolder();
       if (res.ok) setSuccessMsg(res.message);
       else setErrorMsg(res.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAutoRelinkMissing = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await onAutoRelinkMissingPdfs('saved_or_pick');
+      if (res.message) {
+        if (res.matchedCount > 0) setSuccessMsg(res.message);
+        else setErrorMsg(res.message);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not auto-relink folder.');
     } finally {
       setBusy(false);
     }
@@ -403,6 +651,9 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
 
   const missingCount = storageHealth?.missingPdfBookIds.length ?? 0;
   const orphanCount = storageHealth?.orphanedCardImageIds.length ?? 0;
+  const totalIndexedPages = storageHealth?.totalIndexedPages ?? 0;
+  const bundledIndexPages =
+    pendingPayload?.searchIndex?.reduce((sum, b) => sum + b.pages.length, 0) ?? 0;
 
   return (
     <div
@@ -414,7 +665,10 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overscroll-none vade-backdrop-in"
     >
-      <div className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in">
+      <div
+        ref={dialogRef}
+        className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in"
+      >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 eink:bg-black eink-dark:bg-white" />
         </div>
@@ -485,7 +739,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           </div>
         </div>
 
-        {/* Hidden file input for web JSON restore */}
+        {/* Hidden file input for web JSON workspace restore */}
         <input
           ref={fileInputRef}
           type="file"
@@ -496,10 +750,44 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             e.target.value = '';
             if (!file) return;
             try {
+              const headerBuf = await file.slice(0, 2).arrayBuffer();
+              if (isGzipHeaderBytes(new Uint8Array(headerBuf))) {
+                setErrorMsg(
+                  'This is a compressed Search Index Backup (.vade-index.gz). Open the Search Index & Storage tab and use Restore Index instead.'
+                );
+                setPendingPayload(null);
+                return;
+              }
               const text = await readFileAsUtf8Text(file);
               handleLoadBackupText(text, file.name);
             } catch (err) {
               setErrorMsg(err instanceof Error ? err.message : 'Failed to read backup file.');
+            }
+          }}
+        />
+
+        {/* Hidden file input for web Search Index Archive restore */}
+        <input
+          ref={indexFileInputRef}
+          type="file"
+          accept=".gz,.vade-index.gz,.json,.vade-index.json,application/gzip,application/json,*/*"
+          className="hidden"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            setBusy(true);
+            setIndexProgressLabel('Reading index backup…');
+            try {
+              const buf = await file.arrayBuffer();
+              await handleLoadIndexBytes(buf, file.name);
+            } catch (err) {
+              setErrorMsg(
+                err instanceof Error ? err.message : 'Failed to read search index backup file.'
+              );
+            } finally {
+              setBusy(false);
+              setIndexProgressLabel(null);
             }
           }}
         />
@@ -591,6 +879,9 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                       <p className="mt-0.5 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
                         {pendingPayload.books.length} books · {pendingPayload.annotations.length}{' '}
                         highlights · {pendingPayload.cards.length} flashcards
+                        {bundledIndexPages > 0
+                          ? ` · ${bundledIndexPages.toLocaleString()} indexed pp.`
+                          : ''}
                       </p>
                     </div>
 
@@ -605,7 +896,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => setRestoreMode(opt.id)}
-                          className={`min-h-[38px] px-3 rounded-xl text-xs font-medium border transition-colors ${
+                          className={`min-h-[44px] px-3 rounded-xl text-xs font-medium border transition-colors ${
                             restoreMode === opt.id
                               ? 'border-[#1E4D45] bg-[#1E4D45] text-white dark:border-[#4DA897] dark:bg-[#4DA897] dark:text-[#0B0E11] eink:border-black eink:bg-black eink:text-white eink-dark:border-white eink-dark:bg-white eink-dark:text-black'
                               : 'border-slate-200 dark:border-[#2A333E] bg-white dark:bg-[#14191F] text-slate-700 dark:text-slate-200'
@@ -621,7 +912,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => setPendingPayload(null)}
-                        className="min-h-[40px] px-3.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300"
+                        className="min-h-[44px] px-3.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300"
                       >
                         Cancel
                       </button>
@@ -630,7 +921,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                         disabled={busy}
                         data-testid="confirm-restore-backup-btn"
                         onClick={() => void handleConfirmRestore()}
-                        className="min-h-[40px] px-4 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
+                        className="min-h-[44px] px-4 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
                       >
                         Confirm Restore
                       </button>
@@ -651,7 +942,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                       Scheduled Auto-Backup
                     </h3>
                   </div>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={autoBackupSettings.enabled}
@@ -667,9 +958,25 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                   </label>
                 </div>
 
-                {autoBackupSettings.folderName && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
-                    Folder: <span className="font-medium">{autoBackupSettings.folderName}</span>
+                {(autoBackupSettings.folderName || autoBackupSettings.lastAutoBackupAt) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    {autoBackupSettings.folderName && (
+                      <p className="truncate">
+                        Folder:{' '}
+                        <span className="font-medium">{autoBackupSettings.folderName}</span>
+                      </p>
+                    )}
+                    {autoBackupSettings.lastAutoBackupAt && (
+                      <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                        Last run: {formatTimestamp(autoBackupSettings.lastAutoBackupAt)}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {autoBackupSettings.lastAutoBackupError && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300 eink:text-black eink-dark:text-white break-words">
+                    Last auto-backup failed: {autoBackupSettings.lastAutoBackupError}
                   </p>
                 )}
 
@@ -686,7 +993,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                             frequency: opt.id,
                           })
                         }
-                        className={`min-h-[38px] px-2 rounded-xl text-[11px] font-medium transition-colors ${
+                        className={`min-h-[40px] px-2 rounded-xl text-[11px] font-medium transition-colors ${
                           active
                             ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'
@@ -703,7 +1010,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() => void handlePickFolder()}
-                    className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129]"
+                    className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129]"
                   >
                     {autoBackupSettings.folderName ? 'Change Folder' : 'Choose Backup Folder'}
                   </button>
@@ -711,7 +1018,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRunAutoBackup()}
-                    className="min-h-[40px] px-3.5 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-[#1E4D45]/10"
+                    className="min-h-[44px] px-3.5 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-[#1E4D45]/10"
                   >
                     Run Backup Now
                   </button>
@@ -724,7 +1031,10 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
               {missingCount > 0 && (
                 <section className="rounded-xl border border-amber-400/60 dark:border-amber-600/50 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-amber-50/80 dark:bg-amber-950/30 eink:bg-white eink-dark:bg-black p-4 space-y-2.5">
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 mt-0.5 text-amber-700 dark:text-amber-300 eink:text-black eink-dark:text-white shrink-0" aria-hidden="true" />
+                    <AlertTriangle
+                      className="w-4 h-4 mt-0.5 text-amber-700 dark:text-amber-300 eink:text-black eink-dark:text-white shrink-0"
+                      aria-hidden="true"
+                    />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-amber-950 dark:text-amber-100 eink:text-black eink-dark:text-white">
                         {missingCount} textbook{missingCount === 1 ? '' : 's'} missing local PDF
@@ -740,8 +1050,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void onAutoRelinkMissingPdfs('saved_or_pick')}
-                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 eink:bg-black eink-dark:bg-white text-white eink-dark:text-black text-xs font-semibold"
+                      onClick={() => void handleAutoRelinkMissing()}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 eink:bg-black eink-dark:bg-white text-white eink-dark:text-black text-xs font-semibold disabled:opacity-50"
                     >
                       <FolderSearch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>Auto-Relink Folder</span>
@@ -753,7 +1063,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                           onClose();
                           onJumpToLibraryForRelink();
                         }}
-                        className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-amber-900 dark:text-amber-200 underline"
+                        className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-amber-900 dark:text-amber-200 underline"
                       >
                         Open Library
                       </button>
@@ -797,7 +1107,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     <button
                       type="button"
                       onClick={onCancelIndexing}
-                      className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl border border-rose-300 dark:border-rose-700 text-xs font-semibold text-rose-700 dark:text-rose-300"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-rose-300 dark:border-rose-700 text-xs font-semibold text-rose-700 dark:text-rose-300"
                     >
                       <Square className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>Stop Indexing</span>
@@ -808,7 +1118,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                       disabled={busy || books.length === 0}
                       data-testid="index-all-books-btn"
                       onClick={() => void onIndexAllBooksOffline()}
-                      className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold disabled:opacity-50"
                     >
                       <SearchCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>Index All Books</span>
@@ -819,7 +1129,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                     type="button"
                     disabled={busy || indexingBusy}
                     onClick={() => void handleClearIndex()}
-                    className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:text-rose-600 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:text-rose-600 disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Clear Index</span>
@@ -855,7 +1165,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                               onClick={() =>
                                 void onIndexSingleBook(book.id, { forceReindex: pct >= 100 })
                               }
-                              className="min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
+                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
                             >
                               {pct >= 100 ? 'Rebuild' : indexed > 0 ? 'Resume' : 'Index'}
                             </button>
@@ -863,6 +1173,153 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </section>
+
+              {/* Standalone Portable Search Index Backup & Restore */}
+              <section className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Database
+                      className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
+                      aria-hidden="true"
+                    />
+                    <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                      Search Index Backup (.vade-index.gz)
+                    </h3>
+                  </div>
+                  {indexBackupEstimate && indexBackupEstimate.rawBytes > 0 && (
+                    <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                      ~{formatFileSize(indexBackupEstimate.estimatedCompressedBytes)}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-xs text-slate-600 dark:text-slate-300 eink:text-neutral-800 eink-dark:text-neutral-200 leading-relaxed">
+                  Exports extracted textbook search text as a compact archive so you can restore
+                  instant offline search across reinstalls without re-parsing PDFs.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busy || indexingBusy || totalIndexedPages === 0 || books.length === 0}
+                    data-testid="export-index-backup-btn"
+                    onClick={() => void handleExportIndexBackup()}
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{indexProgressLabel ?? 'Export Index Archive'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy || indexingBusy || !onRestoreIndexBackup}
+                    data-testid="restore-index-backup-pick-btn"
+                    onClick={() => void handlePickIndexRestoreFile()}
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] disabled:opacity-50"
+                  >
+                    <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Restore Index</span>
+                  </button>
+                </div>
+
+                {pendingIndexPayload && pendingIndexPlan && (
+                  <div className="rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.04] dark:bg-[#4DA897]/10 eink:bg-white eink-dark:bg-black p-4 space-y-3">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
+                        Ready to restore index: {pendingIndexFileName}
+                      </p>
+                      <p className="mt-0.5 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                        {pendingIndexPlan.matchedBookCount} matched ·{' '}
+                        {pendingIndexPlan.unmatchedBookCount} unmatched ·{' '}
+                        {pendingIndexPlan.restorablePages.toLocaleString()} restorable pp.
+                      </p>
+                    </div>
+
+                    {pendingIndexPlan.matches.length > 0 && (
+                      <div className="divide-y divide-slate-200/70 dark:divide-[#232B35] eink:divide-black eink-dark:divide-white rounded-xl border border-slate-200/80 dark:border-[#232B35] eink:border eink:border-black eink-dark:border eink-dark:border-white overflow-hidden bg-white/80 dark:bg-[#0E1217]/60 eink:bg-white eink-dark:bg-black">
+                        {pendingIndexPlan.matches.slice(0, 6).map((m) => (
+                          <div
+                            key={`${m.archiveBook.bookId}_${m.archiveBook.fileName}`}
+                            className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="min-w-0 truncate font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                              {m.targetBook ? m.targetBook.title : m.archiveBook.title}
+                            </span>
+                            <span
+                              className={`shrink-0 font-mono-num ${
+                                m.targetBook
+                                  ? 'text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {m.confidenceLabel} ({m.archiveBook.pages.length.toLocaleString()} pp.)
+                            </span>
+                          </div>
+                        ))}
+                        {pendingIndexPlan.matches.length > 6 && (
+                          <div className="px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            +{pendingIndexPlan.matches.length - 6} more textbook(s)
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {pendingIndexPlan.matchedBookCount === 0 && (
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 eink:text-black eink-dark:text-white">
+                        No matching textbooks found in your library yet. Import your PDFs first,
+                        then restore this index.
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'merge', label: 'Fill missing pages' },
+                          { id: 'overwrite', label: 'Overwrite matched' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setIndexRestoreMode(opt.id)}
+                          className={`min-h-[44px] px-3 rounded-xl text-xs font-medium border transition-colors ${
+                            indexRestoreMode === opt.id
+                              ? 'border-[#1E4D45] bg-[#1E4D45] text-white dark:border-[#4DA897] dark:bg-[#4DA897] dark:text-[#0B0E11] eink:border-black eink:bg-black eink:text-white eink-dark:border-white eink-dark:bg-white eink-dark:text-black'
+                              : 'border-slate-200 dark:border-[#2A333E] bg-white dark:bg-[#14191F] text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setPendingIndexPayload(null);
+                          setPendingIndexFileName('');
+                        }}
+                        className="min-h-[44px] px-3.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          busy || indexingBusy || pendingIndexPlan.matchedBookCount === 0
+                        }
+                        data-testid="confirm-restore-index-backup-btn"
+                        onClick={() => void handleConfirmRestoreIndex()}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold disabled:opacity-50"
+                      >
+                        Confirm Restore Index
+                      </button>
+                    </div>
                   </div>
                 )}
               </section>
@@ -892,13 +1349,14 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                 {orphanCount > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-[#232B35] p-3">
                     <p className="text-xs text-slate-600 dark:text-slate-300">
-                      {orphanCount} unused diagram image{orphanCount === 1 ? '' : 's'} can be removed.
+                      {orphanCount} unused diagram image{orphanCount === 1 ? '' : 's'} can be
+                      removed.
                     </p>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handlePurgeOrphans()}
-                      className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF]"
+                      className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF]"
                     >
                       Clean Up
                     </button>
@@ -912,3 +1370,4 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     </div>
   );
 };
+

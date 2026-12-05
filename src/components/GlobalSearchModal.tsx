@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -14,10 +14,10 @@ import {
   type PageTextSearchHit,
   searchWorkspace,
 } from '../lib/globalSearch';
-import { searchPdfBookTextPages } from '../lib/pdfReaderEngine';
 import { getPdfBlob } from '../lib/vadeStorage';
 import { isNativeAndroid } from '../lib/nativeSafBridge';
 import { useBackHandler } from '../lib/backNavigation';
+import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
 import { intelligenceEngine } from '../lib/intelligenceClient';
 import type {
@@ -60,6 +60,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onOpenReview,
 }) => {
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [filter, setFilter] = useState<SearchFilter>('all');
   const [includeReferences, setIncludeReferences] = useState(false);
   const [bm25Response, setBm25Response] = useState<Bm25SearchResponse | null>(null);
@@ -70,6 +71,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useScrollLock(open);
+  useDialogFocus(open, { initialFocusRef: inputRef });
 
   useBackHandler(
     () => {
@@ -82,14 +84,6 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     open,
     { dismissOnEscape: true }
   );
-
-  useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => {
-      inputRef.current?.focus();
-    }, 40);
-    return () => window.clearTimeout(timer);
-  }, [open]);
 
   const compactBooks = useMemo(
     () => books.map((b) => ({ id: b.id, title: b.title })),
@@ -184,6 +178,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           return (await getPdfBlob(book.id)) ?? null;
         });
 
+      const { searchPdfBookTextPages } = await import('../lib/pdfReaderEngine');
+      if (controller.signal.aborted || !active) return;
+
       setScanningPages(true);
       const collected: PageTextSearchHit[] = [];
 
@@ -227,7 +224,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const results = useMemo(() => {
     const baseResults = searchWorkspace({
-      query,
+      query: deferredQuery,
       books,
       annotations,
       cards,
@@ -266,7 +263,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
     merged.sort((a, b) => b.score - a.score);
     return merged.slice(0, 60);
-  }, [query, books, annotations, cards, fallbackPageHits, filter, bm25Response]);
+  }, [deferredQuery, books, annotations, cards, fallbackPageHits, filter, bm25Response]);
 
   if (!open) return null;
 
@@ -363,7 +360,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-700 dark:hover:text-slate-200"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-700 dark:hover:text-slate-200"
             >
               <X className="w-4 h-4" />
             </button>
@@ -372,7 +369,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="button"
             aria-label="Close search"
             onClick={onClose}
-            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] shrink-0"
           >
             Done
           </button>
@@ -388,7 +385,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#1E4D45] text-white dark:bg-[#4DA897] dark:text-[#0B0E11] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                       : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#1D252F]'
@@ -406,7 +403,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 type="button"
                 aria-pressed={includeReferences}
                 onClick={() => setIncludeReferences((v) => !v)}
-                className="min-h-[32px] px-2.5 rounded-xl text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-200/60 dark:hover:bg-[#1D252F] whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-200/60 dark:hover:bg-[#1D252F] whitespace-nowrap"
               >
                 {includeReferences ? 'Refs: Shown' : 'Refs: Hidden'}
               </button>

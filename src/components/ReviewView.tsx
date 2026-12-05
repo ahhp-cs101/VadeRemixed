@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -27,6 +27,8 @@ import {
 } from '../lib/smartClozeEngine';
 import { saveTextFileWithAndroidSafFallback } from '../lib/nativeSafBridge';
 
+import type { EnqueueToastOptions } from '../lib/toastQueue';
+
 interface ReviewViewProps {
   cards: StudyCard[];
   onGradeCard: (cardId: string, rating: ReviewRating) => void;
@@ -34,6 +36,7 @@ interface ReviewViewProps {
   onJumpToSource: (bookId: string, pageNumber: number) => void;
   onAddManualCard: (front: string, back: string) => void;
   onOpenSmartCloze?: (initialText?: string) => void;
+  onNotify?: (toast: EnqueueToastOptions) => void;
   shortcutsDisabled?: boolean;
   nowMs?: number;
   canUndoGrade?: boolean;
@@ -77,6 +80,8 @@ const RATING_BUTTONS: {
   },
 ];
 
+const ARCHIVE_PAGE_STEP = 40;
+
 export const ReviewView: React.FC<ReviewViewProps> = ({
   cards,
   onGradeCard,
@@ -84,6 +89,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onJumpToSource,
   onAddManualCard,
   onOpenSmartCloze,
+  onNotify,
   shortcutsDisabled = false,
   nowMs,
   canUndoGrade = false,
@@ -93,6 +99,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const [subMode, setSubMode] = useState<'queue' | 'archive'>('queue');
   const [revealed, setRevealed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [archiveVisibleLimit, setArchiveVisibleLimit] = useState(ARCHIVE_PAGE_STEP);
   const [showAddForm, setShowAddForm] = useState(false);
   const [manualFront, setManualFront] = useState('');
   const [manualBack, setManualBack] = useState('');
@@ -147,8 +155,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     setRevealed(false);
   }, [activeCard?.id]);
 
+  useEffect(() => {
+    setArchiveVisibleLimit(ARCHIVE_PAGE_STEP);
+  }, [subMode, deferredSearchQuery]);
+
   const filteredArchive = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q) return cards;
     return cards.filter(
       (c) =>
@@ -157,7 +169,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         c.topicTitle.toLowerCase().includes(q) ||
         c.bookTitle.toLowerCase().includes(q)
     );
-  }, [cards, searchQuery]);
+  }, [cards, deferredSearchQuery]);
+
+  const visibleArchiveCards = useMemo(
+    () => filteredArchive.slice(0, archiveVisibleLimit),
+    [filteredArchive, archiveVisibleLimit]
+  );
 
   const handleGrade = (rating: ReviewRating) => {
     if (!activeCard) return;
@@ -231,6 +248,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       .join('\n');
     const fileName = `vade_clinical_pearls_${new Date().toISOString().slice(0, 10)}.md`;
     void saveTextFileWithAndroidSafFallback(fileName, md, 'text/markdown');
+    onNotify?.({
+      tone: 'success',
+      message: `Exported ${cards.length} flashcard${cards.length === 1 ? '' : 's'} to Markdown.`,
+    });
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -244,6 +265,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     setManualBack('');
     setFormError('');
     setShowAddForm(false);
+    onNotify?.({
+      tone: 'success',
+      message: 'Flashcard saved to Spaced Recall.',
+    });
   };
 
   return (
@@ -545,11 +570,34 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 aria-hidden="true"
               />
               <h2 className="mt-4 font-display text-xl font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white">
-                All caught up for now
+                {cards.length === 0 ? 'Your recall deck is empty' : 'All caught up for now'}
               </h2>
               <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 eink:text-neutral-900 eink-dark:text-neutral-200">
-                No cards are due for spaced recall right now. Highlight passages or snip clinical figures while reading to keep your deck growing naturally.
+                {cards.length === 0
+                  ? 'Highlight passages or snip diagrams while reading to generate FSRS cards automatically, or create your first clinical pearl manually.'
+                  : 'No cards are due for spaced recall right now. Highlight passages or snip clinical figures while reading to keep your deck growing naturally.'}
               </p>
+              {cards.length === 0 && (
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddForm(true)}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Create Flashcard</span>
+                  </button>
+                  {onOpenSmartCloze && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSmartCloze()}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors"
+                    >
+                      <span>Cloze Builder</span>
+                    </button>
+                  )}
+                </div>
+              )}
               {nextUpcomingMinutes !== null && nextUpcomingCard && (
                 <div className="mt-4 flex flex-col items-center gap-2">
                   <p
@@ -621,54 +669,79 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           </div>
 
           {filteredArchive.length === 0 ? (
-            <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
-              No matching study pearls found.
-            </p>
+            <div className="py-10 text-center space-y-2">
+              <p className="text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
+                {cards.length === 0 ? 'No flashcards created yet.' : 'No matching study pearls found.'}
+              </p>
+              {searchQuery.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-semibold text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:underline"
+                >
+                  Clear search
+                </button>
+              )}
+            </div>
           ) : (
-            <div className="divide-y divide-slate-200/80 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white overflow-hidden">
-              {filteredArchive.map((card) => (
-                <div key={card.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
-                      <span className="break-words">{card.bookTitle}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="break-words">{card.topicTitle}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-num">p. {card.pageNumber}</span>
+            <div className="space-y-4">
+              <div className="divide-y divide-slate-200/80 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white overflow-hidden">
+                {visibleArchiveCards.map((card) => (
+                  <div key={card.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                        <span className="break-words">{card.bookTitle}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="break-words">{card.topicTitle}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-num">p. {card.pageNumber}</span>
+                      </div>
+                      <p className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white break-words">
+                        {stripClozeSyntax(card.front)}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200 leading-relaxed break-words">
+                        {stripClozeSyntax(card.back)}
+                      </p>
+                      {(card.imageBlobId || card.imageDataUrl) && (
+                        <CardDiagramView card={card} compact />
+                      )}
                     </div>
-                    <p className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white break-words">
-                      {stripClozeSyntax(card.front)}
-                    </p>
-                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200 leading-relaxed break-words">
-                      {stripClozeSyntax(card.back)}
-                    </p>
-                    {(card.imageBlobId || card.imageDataUrl) && (
-                      <CardDiagramView card={card} compact />
-                    )}
-                  </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {card.bookId !== 'manual' && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {card.bookId !== 'manual' && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToSource(card.bookId, card.pageNumber)}
+                          aria-label={`Open page ${card.pageNumber} for ${card.topicTitle}`}
+                          className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                        >
+                          Open p. {card.pageNumber}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onJumpToSource(card.bookId, card.pageNumber)}
-                        aria-label={`Open page ${card.pageNumber} for ${card.topicTitle}`}
-                        className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+                        onClick={() => onDeleteCard(card.id)}
+                        aria-label={`Delete card "${card.front}"`}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
                       >
-                        Open p. {card.pageNumber}
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onDeleteCard(card.id)}
-                      aria-label={`Delete card "${card.front}"`}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    </div>
                   </div>
+                ))}
+              </div>
+
+              {filteredArchive.length > archiveVisibleLimit && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setArchiveVisibleLimit((lim) => lim + ARCHIVE_PAGE_STEP)}
+                    className="min-h-[44px] px-5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] transition-colors font-mono-num"
+                  >
+                    Show more cards ({filteredArchive.length - archiveVisibleLimit} remaining)
+                  </button>
                 </div>
-              ))}
+              )}
             </div>
           )}
         </div>

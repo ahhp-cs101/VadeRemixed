@@ -10,20 +10,11 @@ import type {
   TextbookMeta,
 } from '../types/vade';
 import {
-  buildFixedMetadataPdfFileName,
-  embedMetadataIntoPdf,
-  triggerWebPdfDownload,
-} from '../lib/pdfAnnotationWriter';
-import {
   applyBookDraftToMeta,
   buildInitialBookDraft,
   chooseBestInitialTitle,
   type BookMetadataDraft,
 } from '../lib/bookMetadata';
-import {
-  analyzePdfStructure,
-  deepScanPdfStructure,
-} from '../lib/pdfReaderEngine';
 import { mergeDeepScannedTopics } from '../lib/topicEngine';
 import {
   clearAllPageTextIndexes,
@@ -160,10 +151,13 @@ export interface UseRelinkAndRestoreOptions {
   booksRef: React.MutableRefObject<TextbookMeta[]>;
   allAnnotations: PdfAnnotation[];
   setAllAnnotations: React.Dispatch<React.SetStateAction<PdfAnnotation[]>>;
+  allAnnotationsRef: React.MutableRefObject<PdfAnnotation[]>;
   cards: StudyCard[];
   setCards: React.Dispatch<React.SetStateAction<StudyCard[]>>;
+  cardsRef: React.MutableRefObject<StudyCard[]>;
   logs: ReadingSessionLog[];
   setLogs: React.Dispatch<React.SetStateAction<ReadingSessionLog[]>>;
+  logsRef: React.MutableRefObject<ReadingSessionLog[]>;
   readerState: ReaderSessionState | null;
   setReaderState: React.Dispatch<React.SetStateAction<ReaderSessionState | null>>;
   setReaderAnnotations: React.Dispatch<React.SetStateAction<PdfAnnotation[]>>;
@@ -171,6 +165,7 @@ export interface UseRelinkAndRestoreOptions {
   setStorageInfo: React.Dispatch<React.SetStateAction<StorageQuotaInfo>>;
   missingPdfBookIds: Set<string>;
   autoBackupSettings: AutoBackupSettings;
+  autoBackupSettingsRef: React.MutableRefObject<AutoBackupSettings>;
   setAutoBackupSettings: React.Dispatch<React.SetStateAction<AutoBackupSettings>>;
   getBookPdfSource: (
     book: TextbookMeta
@@ -193,10 +188,13 @@ export function useRelinkAndRestore({
   booksRef,
   allAnnotations,
   setAllAnnotations,
+  allAnnotationsRef,
   cards,
   setCards,
+  cardsRef,
   logs,
   setLogs,
+  logsRef,
   readerState,
   setReaderState,
   setReaderAnnotations,
@@ -204,6 +202,7 @@ export function useRelinkAndRestore({
   setStorageInfo,
   missingPdfBookIds,
   autoBackupSettings,
+  autoBackupSettingsRef,
   setAutoBackupSettings,
   getBookPdfSource,
   refreshStorageDiagnostics,
@@ -237,6 +236,7 @@ export function useRelinkAndRestore({
   const batchRelinkResolveRef = useRef<((files: File[]) => void) | null>(null);
   const relinkTargetBookIdRef = useRef<string | null>(null);
   const webBackupDirHandleRef = useRef<BrowserDirectoryHandle | null>(null);
+  const startupAutoBackupAttemptedRef = useRef(false);
 
   const handleDeepScanStructure = useCallback(
     async (bookId: string) => {
@@ -261,6 +261,7 @@ export function useRelinkAndRestore({
           return;
         }
 
+        const { deepScanPdfStructure } = await import('../lib/pdfReaderEngine');
         const scanned = await deepScanPdfStructure(book.id, source, book.totalPages, (msg) =>
           setLibraryStatusMessage(`${book.title}: ${msg}`)
         );
@@ -330,6 +331,7 @@ export function useRelinkAndRestore({
           setImportingStatus(`Storing ${file.name} offline...`);
           await savePdfBlob(bookId, file);
 
+          const { analyzePdfStructure } = await import('../lib/pdfReaderEngine');
           const analyzed = await analyzePdfStructure(
             bookId,
             file,
@@ -435,6 +437,7 @@ export function useRelinkAndRestore({
 
       const bookId = `book_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
+      const { analyzePdfStructure } = await import('../lib/pdfReaderEngine');
       const analyzed = await analyzePdfStructure(
         bookId,
         { safUri: picked.uri, fileSizeBytes: picked.fileSizeBytes },
@@ -929,15 +932,19 @@ export function useRelinkAndRestore({
     ok: boolean;
     message: string;
   }> => {
+    const curSettings = autoBackupSettingsRef.current;
     if (isNativeAndroid()) {
       try {
         const picked = await pickBackupFolderViaNativeSaf();
         const next: AutoBackupSettings = {
-          ...autoBackupSettings,
+          ...curSettings,
           enabled: true,
           folderUri: picked.uri,
           folderName: picked.folderName,
+          lastAutoBackupError: undefined,
+          lastAutoBackupErrorAt: undefined,
         };
+        autoBackupSettingsRef.current = next;
         setAutoBackupSettings(next);
         saveAutoBackupSettings(next);
         return {
@@ -955,10 +962,13 @@ export function useRelinkAndRestore({
         const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
         webBackupDirHandleRef.current = dirHandle;
         const next: AutoBackupSettings = {
-          ...autoBackupSettings,
+          ...curSettings,
           enabled: true,
           folderName: dirHandle.name,
+          lastAutoBackupError: undefined,
+          lastAutoBackupErrorAt: undefined,
         };
+        autoBackupSettingsRef.current = next;
         setAutoBackupSettings(next);
         saveAutoBackupSettings(next);
         return {
@@ -972,10 +982,13 @@ export function useRelinkAndRestore({
     }
 
     const next: AutoBackupSettings = {
-      ...autoBackupSettings,
+      ...curSettings,
       enabled: true,
       folderName: 'Device Downloads (.json)',
+      lastAutoBackupError: undefined,
+      lastAutoBackupErrorAt: undefined,
     };
+    autoBackupSettingsRef.current = next;
     setAutoBackupSettings(next);
     saveAutoBackupSettings(next);
     return {
@@ -983,7 +996,7 @@ export function useRelinkAndRestore({
       message:
         'Scheduled backup reminders enabled. On Android APK, pick a SAF folder like Documents/VadeBackups for silent auto-writes.',
     };
-  }, [autoBackupSettings, setAutoBackupSettings]);
+  }, [autoBackupSettingsRef, setAutoBackupSettings]);
 
   const handleRunAutoBackupNow = useCallback(async (): Promise<{
     ok: boolean;
@@ -991,16 +1004,17 @@ export function useRelinkAndRestore({
     cancelled?: boolean;
   }> => {
     const now = Date.now();
+    const curSettings = autoBackupSettingsRef.current;
     try {
       const imageBlobMap = await getAllCardImageBlobs();
       const hasCardImages = Object.keys(imageBlobMap).length > 0;
       const fileName = buildAutoBackupFileName(now);
 
       const snapshotCore = {
-        books,
-        annotations: allAnnotations,
-        cards,
-        logs,
+        books: booksRef.current,
+        annotations: allAnnotationsRef.current,
+        cards: cardsRef.current,
+        logs: logsRef.current,
       };
       const streamOptions = {
         nowMs: now,
@@ -1016,7 +1030,7 @@ export function useRelinkAndRestore({
 
       let destinationLabel = fileName;
 
-      if (isNativeAndroid() && autoBackupSettings.folderUri) {
+      if (isNativeAndroid() && curSettings.folderUri) {
         const session = await openNativeChunkedWriteSession();
         let fallbackChunks: Uint8Array[] | null = null;
         try {
@@ -1028,7 +1042,7 @@ export function useRelinkAndRestore({
             streamOptions
           );
           try {
-            await session.commitToBackupFolder(autoBackupSettings.folderUri, fileName, {
+            await session.commitToBackupFolder(curSettings.folderUri, fileName, {
               mimeType: 'application/json',
               maxRetainedFiles: 10,
               prunePrefix: 'vade-autobackup-',
@@ -1053,7 +1067,7 @@ export function useRelinkAndRestore({
                 off += part.byteLength;
               }
               await writeBackupFileToNativeSafFolder(
-                autoBackupSettings.folderUri,
+                curSettings.folderUri,
                 fileName,
                 new TextDecoder('utf-8').decode(mergedBytes)
               );
@@ -1065,7 +1079,7 @@ export function useRelinkAndRestore({
           await session.abort();
           throw err;
         }
-        destinationLabel = `${autoBackupSettings.folderName ?? 'SAF Folder'}/${fileName}`;
+        destinationLabel = `${curSettings.folderName ?? 'SAF Folder'}/${fileName}`;
       } else if (isNativeAndroid()) {
         const session = await openNativeChunkedWriteSession();
         try {
@@ -1124,11 +1138,12 @@ export function useRelinkAndRestore({
       }
 
       const next: AutoBackupSettings = {
-        ...autoBackupSettings,
+        ...autoBackupSettingsRef.current,
         lastAutoBackupAt: now,
         lastAutoBackupError: undefined,
         lastAutoBackupErrorAt: undefined,
       };
+      autoBackupSettingsRef.current = next;
       setAutoBackupSettings(next);
       saveAutoBackupSettings(next);
       try {
@@ -1144,21 +1159,30 @@ export function useRelinkAndRestore({
       }
       const msg = err instanceof Error ? err.message : 'Auto-backup failed.';
       const failedState: AutoBackupSettings = {
-        ...autoBackupSettings,
+        ...autoBackupSettingsRef.current,
         lastAutoBackupError: msg,
         lastAutoBackupErrorAt: now,
       };
+      autoBackupSettingsRef.current = failedState;
       setAutoBackupSettings(failedState);
       saveAutoBackupSettings(failedState);
       return { ok: false, message: msg };
     }
-  }, [books, allAnnotations, cards, logs, autoBackupSettings, setAutoBackupSettings]);
+  }, [
+    allAnnotationsRef,
+    autoBackupSettingsRef,
+    booksRef,
+    cardsRef,
+    logsRef,
+    setAutoBackupSettings,
+  ]);
 
   const maybeRunSessionCompleteAutoBackup = useCallback(
     (now: number) => {
+      const curSettings = autoBackupSettingsRef.current;
       if (
-        isAutoBackupDue(autoBackupSettings, now, 'session_complete') &&
-        ((isNativeAndroid() && Boolean(autoBackupSettings.folderUri)) ||
+        isAutoBackupDue(curSettings, now, 'session_complete') &&
+        ((isNativeAndroid() && Boolean(curSettings.folderUri)) ||
           Boolean(webBackupDirHandleRef.current))
       ) {
         void handleRunAutoBackupNow().then((res) => {
@@ -1182,8 +1206,40 @@ export function useRelinkAndRestore({
         });
       }
     },
-    [autoBackupSettings, handleRunAutoBackupNow, setJobAlert, setLibraryStatusMessage]
+    [autoBackupSettingsRef, handleRunAutoBackupNow, setJobAlert, setLibraryStatusMessage]
   );
+
+  // Run scheduled daily/weekly auto-backup automatically on Android startup when a SAF folder is linked
+  useEffect(() => {
+    if (loading || startupAutoBackupAttemptedRef.current) return;
+    startupAutoBackupAttemptedRef.current = true;
+    const curSettings = autoBackupSettingsRef.current;
+    if (
+      isNativeAndroid() &&
+      Boolean(curSettings.folderUri) &&
+      booksRef.current.length > 0 &&
+      isAutoBackupDue(curSettings, Date.now(), 'startup')
+    ) {
+      void handleRunAutoBackupNow().then((res) => {
+        if (!res.ok && !res.cancelled) {
+          setJobAlert({
+            id: `autobackup_startup_fail_${Date.now()}`,
+            title: 'Scheduled auto-backup failed',
+            severity: 'warning',
+            summary: res.message,
+            details: [
+              'Your study progress is safely saved locally, but the scheduled backup folder write could not complete.',
+              'Open Backup & Restore to choose your backup folder again or retry.',
+            ],
+            retryLabel: 'Retry Backup',
+            onRetry: () => {
+              void handleRunAutoBackupNow();
+            },
+          });
+        }
+      });
+    }
+  }, [loading, autoBackupSettingsRef, booksRef, handleRunAutoBackupNow, setJobAlert]);
 
   const handleRestoreIndexBackup = useCallback(
     async (
@@ -1206,11 +1262,13 @@ export function useRelinkAndRestore({
         sharedPageTextLruCache.clear();
       }
 
-      resetIndexedPagesSnapshot(false);
+      resetIndexedPagesSnapshot(mode === 'overwrite' || pagesAdded > 0);
       await refreshStorageDiagnostics();
-      void intelligenceEngine
-        .syncBackfill(booksRef.current.map((b) => ({ id: b.id, title: b.title })))
-        .catch(() => {});
+      if (pagesAdded > 0 || bookIdsToClearFirst.length > 0) {
+        void intelligenceEngine
+          .syncBackfill(booksRef.current.map((b) => ({ id: b.id, title: b.title })))
+          .catch(() => {});
+      }
       return {
         restoredPages: pagesAdded,
         matchedBooks: booksUpdated > 0 ? booksUpdated : plan.matchedBookCount,
@@ -1223,10 +1281,21 @@ export function useRelinkAndRestore({
   const handleRestoreBackup = useCallback(
     async (payload: VadeBackupPayload, mode: RestoreMode): Promise<RestoreBackupResult> => {
       const merged = mergeVadeBackup(
-        { books, annotations: allAnnotations, cards, logs },
+        {
+          books: booksRef.current,
+          annotations: allAnnotationsRef.current,
+          cards: cardsRef.current,
+          logs: logsRef.current,
+        },
         payload,
         mode
       );
+
+      // Strip Android-only SAF fields when restoring onto Web so missing PDF detection works accurately
+      let resolvedBooks: TextbookMeta[] = isNativeAndroid()
+        ? merged.books
+        : merged.books.map(({ nativeSafUri: _uri, nativeSafWritable: _w, ...portable }) => portable);
+
       const cardImageBlobs: Record<string, Blob> = {};
       if (merged.cardImages) {
         for (const [id, dataUrl] of Object.entries(merged.cardImages)) {
@@ -1239,32 +1308,61 @@ export function useRelinkAndRestore({
       }
       await restoreWorkspaceSnapshot({
         ...merged,
+        books: resolvedBooks,
         cardImageBlobs: Object.keys(cardImageBlobs).length > 0 ? cardImageBlobs : undefined,
         replaceCardImages: mode === 'replace',
       });
-      setBooks(merged.books);
+
+      booksRef.current = resolvedBooks;
+      allAnnotationsRef.current = merged.annotations;
+      cardsRef.current = merged.cards;
+      logsRef.current = merged.logs;
+      setBooks(resolvedBooks);
       setAllAnnotations(merged.annotations);
       setCards(merged.cards);
       setLogs(merged.logs);
+
       if (readerState) {
-        setReaderAnnotations(
-          merged.annotations.filter((a) => a.bookId === readerState.bookId)
-        );
+        const activeBookExists = resolvedBooks.some((b) => b.id === readerState.bookId);
+        if (activeBookExists) {
+          setReaderAnnotations(
+            merged.annotations.filter((a) => a.bookId === readerState.bookId)
+          );
+        } else {
+          setReaderState(null);
+          setReaderAnnotations([]);
+        }
       }
 
-      let accessibleSafUris: Set<string> | undefined;
+      const accessibleSafUris = new Set<string>();
       if (isNativeAndroid()) {
-        accessibleSafUris = new Set<string>();
         await Promise.all(
-          merged.books
+          resolvedBooks
             .filter((b) => Boolean(b.nativeSafUri))
             .map(async (b) => {
               if (!b.nativeSafUri) return;
               const ok = await checkNativeSafUriAccessible(b.nativeSafUri);
-              if (ok) accessibleSafUris!.add(b.nativeSafUri);
+              if (ok) accessibleSafUris.add(b.nativeSafUri);
             })
         );
       }
+
+      // Clear inaccessible Android SAF URIs that came from another device or expired install
+      const deadSafBooks = resolvedBooks.filter(
+        (b) => Boolean(b.nativeSafUri) && !accessibleSafUris.has(b.nativeSafUri!)
+      );
+      if (deadSafBooks.length > 0) {
+        const deadSet = new Set(deadSafBooks.map((b) => b.id));
+        resolvedBooks = resolvedBooks.map((b) => {
+          if (!deadSet.has(b.id)) return b;
+          const { nativeSafUri: _uri, nativeSafWritable: _w, ...cleaned } = b;
+          void saveBookMeta(cleaned);
+          return cleaned;
+        });
+        booksRef.current = resolvedBooks;
+        setBooks(resolvedBooks);
+      }
+
       const diag = await getStorageHealthDiagnostics(accessibleSafUris);
       let missingIds = new Set(diag.missingPdfBookIds);
       let autoRelinkedCount = 0;
@@ -1280,7 +1378,7 @@ export function useRelinkAndRestore({
             writable: f.writable,
           }));
           const res = await runBatchRelinkWithCandidates(candidates, {
-            booksOverride: merged.books,
+            booksOverride: resolvedBooks,
             missingIdsOverride: missingIds,
             silentIfEmpty: true,
           });
@@ -1303,7 +1401,7 @@ export function useRelinkAndRestore({
       if (payload.searchIndex && payload.searchIndex.length > 0) {
         try {
           const existingNumsByBook = await getIndexedPageNumbersByBook();
-          const plan = matchIndexBackupBooksToLibrary(payload.searchIndex, merged.books);
+          const plan = matchIndexBackupBooksToLibrary(payload.searchIndex, booksRef.current);
           const restored = buildRestoredIndexEntries(
             plan,
             existingNumsByBook,
@@ -1316,7 +1414,7 @@ export function useRelinkAndRestore({
           if (restored.entriesToSave.length > 0) {
             await savePageTextEntriesChunked(restored.entriesToSave, 200);
             sharedPageTextLruCache.clear();
-            resetIndexedPagesSnapshot(false);
+            resetIndexedPagesSnapshot(true);
             restoredIndexPagesCount = restored.pagesAdded;
           }
         } catch {
@@ -1325,9 +1423,9 @@ export function useRelinkAndRestore({
       }
 
       await refreshStorageDiagnostics();
-      if (restoredIndexPagesCount > 0) {
+      if (restoredIndexPagesCount > 0 || mode === 'replace') {
         void intelligenceEngine
-          .syncBackfill(merged.books.map((b) => ({ id: b.id, title: b.title })))
+          .syncBackfill(booksRef.current.map((b) => ({ id: b.id, title: b.title })))
           .catch(() => {});
       }
       return {
@@ -1337,10 +1435,10 @@ export function useRelinkAndRestore({
       };
     },
     [
-      books,
-      allAnnotations,
-      cards,
-      logs,
+      allAnnotationsRef,
+      booksRef,
+      cardsRef,
+      logsRef,
       readerState,
       refreshStorageDiagnostics,
       resetIndexedPagesSnapshot,
@@ -1351,6 +1449,7 @@ export function useRelinkAndRestore({
       setCards,
       setLogs,
       setReaderAnnotations,
+      setReaderState,
     ]
   );
 
@@ -1432,6 +1531,11 @@ export function useRelinkAndRestore({
       }
 
       onProgress('Embedding metadata…');
+      const {
+        buildFixedMetadataPdfFileName,
+        embedMetadataIntoPdf,
+        triggerWebPdfDownload,
+      } = await import('../lib/pdfAnnotationWriter');
       const fixedBytes = await embedMetadataIntoPdf(rawBytes, {
         title: updated.title,
         authors: updated.bookInfo?.authors,

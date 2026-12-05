@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JobAlertItem, TextbookMeta } from '../types/vade';
-import { indexBookFullTextOffline } from '../lib/pdfReaderEngine';
 import {
   clearAllPageTextIndexes,
   getIndexedPagesForBook,
@@ -224,6 +223,10 @@ export function useIndexingController({
           shouldDequeue = true;
           return;
         }
+        const { indexBookFullTextOffline } = await import('../lib/pdfReaderEngine');
+        if (controller.signal.aborted || unmountedRef.current) {
+          return;
+        }
         const res = await indexBookFullTextOffline(book.id, source, {
           signal: controller.signal,
           concurrency: 1,
@@ -321,6 +324,7 @@ export function useIndexingController({
           if (options?.forceReindex || options?.upgradeLegacyOnly) {
             await intelligenceEngine.removeBook(book.id).catch(() => {});
           }
+          const { indexBookFullTextOffline } = await import('../lib/pdfReaderEngine');
           const res = await indexBookFullTextOffline(book.id, source, {
             signal: controller.signal,
             forceReindex: options?.forceReindex,
@@ -474,6 +478,7 @@ export function useIndexingController({
             if (options?.upgradeLegacyOnly) {
               await intelligenceEngine.removeBook(book.id).catch(() => {});
             }
+            const { indexBookFullTextOffline } = await import('../lib/pdfReaderEngine');
             const res = await indexBookFullTextOffline(book.id, source, {
               signal: controller.signal,
               upgradeLegacyOnly: options?.upgradeLegacyOnly,

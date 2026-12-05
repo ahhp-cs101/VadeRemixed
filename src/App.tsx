@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   BookText,
@@ -16,25 +16,66 @@ import { getAppIconSrc } from './lib/displayTheme';
 import type { RelinkCandidateFile } from './lib/batchRelink';
 import { isNativeAndroid } from './lib/nativeSafBridge';
 import { useBackHandler } from './lib/backNavigation';
+import { sharedPdfDocumentPool } from './lib/pdfDocumentPool';
+import {
+  dismissToastItem,
+  enqueueToastItem,
+  type EnqueueToastOptions,
+  type ToastItem,
+  type ToastTone,
+} from './lib/toastQueue';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useStudyWorkspace } from './hooks/useStudyWorkspace';
 import { useIndexingController } from './hooks/useIndexingController';
 import { useRelinkAndRestore } from './hooks/useRelinkAndRestore';
 import { ExploreView } from './components/ExploreView';
-import { LibraryView } from './components/LibraryView';
-import { NotebookView } from './components/NotebookView';
-import { ReviewView } from './components/ReviewView';
-import { PdfReaderView } from './components/PdfReaderView';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { BackupRestoreModal } from './components/BackupRestoreModal';
-import { BookMetadataModal } from './components/BookMetadataModal';
-import { DeleteBookModal } from './components/DeleteBookModal';
-import { JobAlertModal } from './components/JobAlertModal';
-import { WorkspacePreferencesDrawer } from './components/WorkspacePreferencesDrawer';
+import { ScopedErrorBoundary } from './components/ScopedErrorBoundary';
+import { ToastRegion } from './components/ToastRegion';
 import {
-  SmartClozeComposerModal,
-  type SmartCardSeed,
-} from './components/SmartClozeComposerModal';
+  ModalLoadingFallback,
+  ReaderViewportSkeleton,
+  TabPanelSkeleton,
+  WorkspaceBootstrapSkeleton,
+} from './components/LoadingSkeletons';
+import type { SmartCardSeed } from './components/SmartClozeComposerModal';
+
+const LibraryView = lazy(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const NotebookView = lazy(() =>
+  import('./components/NotebookView').then((m) => ({ default: m.NotebookView }))
+);
+const ReviewView = lazy(() =>
+  import('./components/ReviewView').then((m) => ({ default: m.ReviewView }))
+);
+const PdfReaderView = lazy(() =>
+  import('./components/PdfReaderView').then((m) => ({ default: m.PdfReaderView }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const BackupRestoreModal = lazy(() =>
+  import('./components/BackupRestoreModal').then((m) => ({ default: m.BackupRestoreModal }))
+);
+const BookMetadataModal = lazy(() =>
+  import('./components/BookMetadataModal').then((m) => ({ default: m.BookMetadataModal }))
+);
+const DeleteBookModal = lazy(() =>
+  import('./components/DeleteBookModal').then((m) => ({ default: m.DeleteBookModal }))
+);
+const JobAlertModal = lazy(() =>
+  import('./components/JobAlertModal').then((m) => ({ default: m.JobAlertModal }))
+);
+const WorkspacePreferencesDrawer = lazy(() =>
+  import('./components/WorkspacePreferencesDrawer').then((m) => ({
+    default: m.WorkspacePreferencesDrawer,
+  }))
+);
+const SmartClozeComposerModal = lazy(() =>
+  import('./components/SmartClozeComposerModal').then((m) => ({
+    default: m.SmartClozeComposerModal,
+  }))
+);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
@@ -44,7 +85,66 @@ export default function App() {
   const [backupModalInitialTab, setBackupModalInitialTab] = useState<'sync' | 'health'>('sync');
   const [jobAlert, setJobAlert] = useState<JobAlertItem | null>(null);
   const [libraryStatusMessage, setLibraryStatusMessage] = useState<string | null>(null);
+  const libraryStatusRef = useRef<string | null>(null);
+  libraryStatusRef.current = libraryStatusMessage;
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [smartClozeSeed, setSmartClozeSeed] = useState<SmartCardSeed | null>(null);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => dismissToastItem(prev, id));
+  }, []);
+
+  const addToast = useCallback((options: EnqueueToastOptions) => {
+    setToasts((prev) => enqueueToastItem(prev, options));
+  }, []);
+
+  useEffect(() => {
+    if (toasts.length === 0) return;
+    const timers = toasts.map((toast) => {
+      const elapsed = Math.max(0, Date.now() - toast.createdAt);
+      const delay = Math.max(250, toast.durationMs - elapsed);
+      return window.setTimeout(() => {
+        setToasts((prev) => dismissToastItem(prev, toast.id));
+      }, delay);
+    });
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [toasts]);
+
+  const handleStatusMessageUpdate = useCallback(
+    (next: React.SetStateAction<string | null>) => {
+      const resolved = typeof next === 'function' ? next(libraryStatusRef.current) : next;
+      if (!resolved) {
+        setLibraryStatusMessage(null);
+        return;
+      }
+      const lower = resolved.toLowerCase();
+      const isInProgressScan = lower.includes('deep-scanning') && lower.endsWith('…');
+      if (isInProgressScan) {
+        setLibraryStatusMessage(resolved);
+        return;
+      }
+      setLibraryStatusMessage(null);
+      if (resolved !== libraryStatusRef.current) {
+        const tone: ToastTone =
+          lower.includes('failed') || lower.includes('error')
+            ? 'error'
+            : lower.includes('could not') ||
+                lower.includes('no matching') ||
+                lower.includes('cancelled')
+              ? 'warning'
+              : lower.includes('relinked') ||
+                  lower.includes('mapped') ||
+                  lower.includes('saved') ||
+                  lower.includes('indexed')
+                ? 'success'
+                : 'info';
+        addToast({ message: resolved, tone });
+      }
+    },
+    [addToast]
+  );
 
   const isOnline = useOnlineStatus();
   const workspace = useStudyWorkspace();
@@ -77,7 +177,7 @@ export default function App() {
     indexedCountsByBook: workspace.indexedCountsByBook,
     getBookPdfSource: workspace.getBookPdfSource,
     refreshStorageDiagnostics: workspace.refreshStorageDiagnostics,
-    setLibraryStatusMessage,
+    setLibraryStatusMessage: handleStatusMessageUpdate,
     setJobAlert,
   });
 
@@ -88,10 +188,13 @@ export default function App() {
     booksRef: workspace.booksRef,
     allAnnotations: workspace.allAnnotations,
     setAllAnnotations: workspace.setAllAnnotations,
+    allAnnotationsRef: workspace.allAnnotationsRef,
     cards: workspace.cards,
     setCards: workspace.setCards,
+    cardsRef: workspace.cardsRef,
     logs: workspace.logs,
     setLogs: workspace.setLogs,
+    logsRef: workspace.logsRef,
     readerState: workspace.readerState,
     setReaderState: workspace.setReaderState,
     setReaderAnnotations: workspace.setReaderAnnotations,
@@ -99,13 +202,14 @@ export default function App() {
     setStorageInfo: workspace.setStorageInfo,
     missingPdfBookIds: workspace.missingPdfBookIds,
     autoBackupSettings: workspace.autoBackupSettings,
+    autoBackupSettingsRef: workspace.autoBackupSettingsRef,
     setAutoBackupSettings: workspace.setAutoBackupSettings,
     getBookPdfSource: workspace.getBookPdfSource,
     refreshStorageDiagnostics: workspace.refreshStorageDiagnostics,
     persistBookMetadataDraft: workspace.persistBookMetadataDraft,
     resetIndexedPagesSnapshot: indexing.resetIndexedPagesSnapshot,
     enqueueAutoIndexBooks: indexing.enqueueAutoIndexBooks,
-    setLibraryStatusMessage,
+    setLibraryStatusMessage: handleStatusMessageUpdate,
     setJobAlert,
   });
 
@@ -164,6 +268,165 @@ export default function App() {
       relink.quickFileInputRef.current?.click();
     }
   }, [relink]);
+
+  const handleOpenReview = useCallback(() => setActiveTab('review'), []);
+  const handleOpenLibrary = useCallback(() => setActiveTab('library'), []);
+  const handleOpenToday = useCallback(() => setActiveTab('today'), []);
+  const handleOpenGlobalSearch = useCallback(() => setShowGlobalSearch(true), []);
+  const handleCloseGlobalSearch = useCallback(() => setShowGlobalSearch(false), []);
+  const handleCloseBackupModal = useCallback(() => setShowBackupModal(false), []);
+  const handleOpenBackupSync = useCallback(() => openBackupModal('sync'), [openBackupModal]);
+  const handleOpenBackupHealth = useCallback(() => openBackupModal('health'), [openBackupModal]);
+  const handleClosePreferences = useCallback(() => setShowPreferencesDrawer(false), []);
+  const handleClearSmartCloze = useCallback(() => setSmartClozeSeed(null), []);
+  const handleDismissJobAlert = useCallback(() => setJobAlert(null), []);
+  const handleRequestLoadIndexedPages = useCallback(
+    () => void indexing.hydrateIndexedPages(false),
+    [indexing.hydrateIndexedPages]
+  );
+  const handleEditBookInfo = useCallback(
+    (bookId: string) => relink.setEditingBookInfoId(bookId),
+    [relink.setEditingBookInfoId]
+  );
+  const handleDeepScanStructure = useCallback(
+    (bookId: string) => void relink.handleDeepScanStructure(bookId),
+    [relink.handleDeepScanStructure]
+  );
+  const handleRelinkPdf = useCallback(
+    (bookId: string) => void relink.handleRelinkBookPdf(bookId),
+    [relink.handleRelinkBookPdf]
+  );
+  const handleAutoRelinkMissingPdfs = useCallback(
+    (mode?: 'saved_or_pick' | 'pick_new') => void relink.handleAutoRelinkMissingPdfs(mode),
+    [relink.handleAutoRelinkMissingPdfs]
+  );
+  const handleIndexBookOffline = useCallback(
+    (bookId: string, opts?: { forceReindex?: boolean }) =>
+      void indexing.handleIndexBookOffline(bookId, opts),
+    [indexing.handleIndexBookOffline]
+  );
+  const handleImportFilesCallback = useCallback(
+    (files: FileList | File[]) => void relink.handleImportFiles(files),
+    [relink.handleImportFiles]
+  );
+  const handleNativeImportCallback = useMemo(
+    () => (isNativeAndroid() ? () => void relink.handleNativeSafPick() : undefined),
+    [relink.handleNativeSafPick]
+  );
+  const handleOpenSmartClozeFromEntry = useCallback(
+    (entry: {
+      excerpt?: string;
+      noteText?: string;
+      bookId: string;
+      bookTitle: string;
+      topicId?: string;
+      chapterTitle?: string;
+      pageNumber: number;
+    }) =>
+      setSmartClozeSeed({
+        sourceText: entry.excerpt || entry.noteText || '',
+        noteContext: entry.excerpt && entry.noteText ? entry.noteText : undefined,
+        bookId: entry.bookId,
+        bookTitle: entry.bookTitle,
+        topicId: entry.topicId ?? 'notebook',
+        topicTitle: entry.chapterTitle ?? 'Clinical Pearl',
+        pageNumber: entry.pageNumber,
+      }),
+    []
+  );
+  const handleOpenManualSmartCloze = useCallback(
+    (initialText?: string) =>
+      setSmartClozeSeed({
+        sourceText:
+          initialText ||
+          'Dantrolene is administered at an initial bolus of 2.5 mg/kg IV and inhibits RYR1 calcium release from the sarcoplasmic reticulum.',
+        bookId: 'manual',
+        bookTitle: 'Clinical Pearls',
+        topicId: 'manual',
+        topicTitle: 'Spaced Recall',
+        pageNumber: 1,
+      }),
+    []
+  );
+  const handleJumpToSourceFromReview = useCallback(
+    (bookId: string, pageNumber: number) => workspace.handleOpenBook(bookId, pageNumber),
+    [workspace.handleOpenBook]
+  );
+  const handleRetryReaderError = useCallback(() => {
+    if (workspace.activeReaderBook) {
+      sharedPdfDocumentPool.release(workspace.activeReaderBook.id);
+    }
+  }, [workspace.activeReaderBook]);
+  const handleOpenIndexSettingsFromReader = useCallback(() => {
+    workspace.setReaderState(null);
+    workspace.setCrossBookReturnStack([]);
+    openBackupModal('health');
+  }, [workspace.setReaderState, workspace.setCrossBookReturnStack, openBackupModal]);
+  const handleJobErrorCallback = useCallback((alert: JobAlertItem) => setJobAlert(alert), []);
+  const handleOpenLocationFromSearch = useCallback(
+    (bookId: string, pageNumber: number, topicId?: string) =>
+      workspace.handleOpenBook(bookId, pageNumber, topicId),
+    [workspace.handleOpenBook]
+  );
+  const handleOpenReviewFromSearch = useCallback(() => {
+    workspace.setReaderState(null);
+    setActiveTab('review');
+  }, [workspace.setReaderState]);
+  const handleIndexAllBooksCallback = useCallback(
+    () => indexing.handleIndexAllBooksOffline(),
+    [indexing.handleIndexAllBooksOffline]
+  );
+  const handleIndexSingleBookPromise = useCallback(
+    (bookId: string, opts?: { forceReindex?: boolean }) =>
+      indexing.handleIndexBookOffline(bookId, opts),
+    [indexing.handleIndexBookOffline]
+  );
+  const handleJumpToLibraryForRelink = useCallback(() => {
+    workspace.setReaderState(null);
+    setActiveTab('library');
+  }, [workspace.setReaderState]);
+  const handleSaveSmartClozeCard = useCallback(
+    (payload: {
+      bookId: string;
+      bookTitle: string;
+      topicId: string;
+      topicTitle: string;
+      pageNumber: number;
+      front: string;
+      back: string;
+    }) => {
+      workspace.handleAddCard({
+        bookId: payload.bookId,
+        bookTitle: payload.bookTitle,
+        topicId: payload.topicId,
+        topicTitle: payload.topicTitle,
+        pageNumber: payload.pageNumber,
+        front: payload.front,
+        back: payload.back,
+      });
+      addToast({
+        tone: 'success',
+        message: 'Flashcard saved to Spaced Recall.',
+      });
+    },
+    [workspace.handleAddCard, addToast]
+  );
+  const handleCloseDeleteBookModal = useCallback(
+    () => relink.setDeletingBookId(null),
+    [relink.setDeletingBookId]
+  );
+  const handleSkipRemainingMetadata = useMemo(
+    () =>
+      relink.activeReviewItem ? () => relink.setMetadataReviewQueue([]) : undefined,
+    [relink.activeReviewItem, relink.setMetadataReviewQueue]
+  );
+  const crossBookReturnEntry = useMemo(
+    () =>
+      workspace.crossBookReturnStack.length > 0
+        ? workspace.crossBookReturnStack[workspace.crossBookReturnStack.length - 1]
+        : null,
+    [workspace.crossBookReturnStack]
+  );
 
   return (
     <div
@@ -343,107 +606,112 @@ export default function App() {
       {/* Main Content */}
       <main id="main-content" tabIndex={-1} className="flex-1 touch-manipulation focus:outline-hidden">
         {workspace.loading ? (
-          <div className="mx-auto max-w-6xl px-6 py-20 flex items-center justify-center gap-3 text-sm text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
-            <span className="h-4 w-4 rounded-full border-2 border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white border-t-transparent animate-spin" />
-            <span>Opening your medical library…</span>
-          </div>
+          <WorkspaceBootstrapSkeleton />
         ) : (
           <div key={activeTab} className="vade-view-enter">
             {activeTab === 'today' ? (
-              <ExploreView
-                books={workspace.books}
-                dueCards={workspace.dueCards}
-                allCards={workspace.cards}
-                allAnnotations={workspace.allAnnotations}
-                indexedPagesByBook={indexing.indexedPagesByBook}
-                onOpenBook={workspace.handleOpenBook}
-                onOpenReview={() => setActiveTab('review')}
-                onOpenLibrary={() => setActiveTab('library')}
-                onImportPdf={handleTriggerQuickImport}
-                onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
-                onToggleTopicComplete={handleToggleTopicComplete}
-                onMarkTopicUnread={workspace.markTopicUnreadCore}
-              />
+              <ScopedErrorBoundary scopeLabel="Explore" resetKey={activeTab}>
+                <ExploreView
+                  books={workspace.books}
+                  dueCards={workspace.dueCards}
+                  allCards={workspace.cards}
+                  allAnnotations={workspace.allAnnotations}
+                  indexedPagesByBook={indexing.indexedPagesByBook}
+                  onOpenBook={workspace.handleOpenBook}
+                  onOpenReview={handleOpenReview}
+                  onOpenLibrary={handleOpenLibrary}
+                  onImportPdf={handleTriggerQuickImport}
+                  onRequestLoadIndexedPages={handleRequestLoadIndexedPages}
+                  onToggleTopicComplete={handleToggleTopicComplete}
+                  onMarkTopicUnread={workspace.markTopicUnreadCore}
+                />
+              </ScopedErrorBoundary>
             ) : activeTab === 'library' ? (
-              <LibraryView
-                books={workspace.books}
-                importingStatus={relink.importingStatus}
-                storageInfo={workspace.storageInfo}
-                scanBusyBookId={relink.scanBusyBookId}
-                libraryStatusMessage={libraryStatusMessage}
-                missingPdfBookIds={workspace.missingPdfBookIds}
-                savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
-                indexedCountsByBook={workspace.indexedCountsByBook}
-                indexingBookId={indexing.indexingBookId}
-                indexingProgressLabel={indexing.indexingProgressLabel}
-                onEditBookInfo={(bookId) => relink.setEditingBookInfoId(bookId)}
-                onDeepScanStructure={(bookId) => void relink.handleDeepScanStructure(bookId)}
-                onRelinkPdf={(bookId) => void relink.handleRelinkBookPdf(bookId)}
-                onAutoRelinkMissingPdfs={(mode) => void relink.handleAutoRelinkMissingPdfs(mode)}
-                onIndexBookOffline={(bookId, opts) => void indexing.handleIndexBookOffline(bookId, opts)}
-                onCancelIndexing={indexing.handleCancelIndexing}
-                onImportFiles={(files) => void relink.handleImportFiles(files)}
-                onNativeImport={isNativeAndroid() ? () => void relink.handleNativeSafPick() : undefined}
-                onOpenBook={workspace.handleOpenBook}
-                onUpdateBook={workspace.handleUpdateBook}
-                onDeleteBook={relink.handleDeleteBook}
-                onOpenBackup={() => openBackupModal('sync')}
-              />
+              <ScopedErrorBoundary
+                scopeLabel="Library"
+                resetKey={activeTab}
+                exitLabel="Back to Explore"
+                onExit={handleOpenToday}
+              >
+                <Suspense fallback={<TabPanelSkeleton label="Loading library…" />}>
+                  <LibraryView
+                    books={workspace.books}
+                    importingStatus={relink.importingStatus}
+                    storageInfo={workspace.storageInfo}
+                    scanBusyBookId={relink.scanBusyBookId}
+                    libraryStatusMessage={libraryStatusMessage}
+                    missingPdfBookIds={workspace.missingPdfBookIds}
+                    savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
+                    indexedCountsByBook={workspace.indexedCountsByBook}
+                    indexingBookId={indexing.indexingBookId}
+                    indexingProgressLabel={indexing.indexingProgressLabel}
+                    onEditBookInfo={handleEditBookInfo}
+                    onDeepScanStructure={handleDeepScanStructure}
+                    onRelinkPdf={handleRelinkPdf}
+                    onAutoRelinkMissingPdfs={handleAutoRelinkMissingPdfs}
+                    onIndexBookOffline={handleIndexBookOffline}
+                    onCancelIndexing={indexing.handleCancelIndexing}
+                    onImportFiles={handleImportFilesCallback}
+                    onNativeImport={handleNativeImportCallback}
+                    onOpenBook={workspace.handleOpenBook}
+                    onUpdateBook={workspace.handleUpdateBook}
+                    onDeleteBook={relink.handleDeleteBook}
+                    onOpenBackup={handleOpenBackupSync}
+                  />
+                </Suspense>
+              </ScopedErrorBoundary>
             ) : activeTab === 'notebook' ? (
-              <NotebookView
-                books={workspace.books}
-                annotations={workspace.allAnnotations}
-                onOpenLocation={workspace.handleOpenBook}
-                onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
-                onOpenSmartClozeFromEntry={(entry) =>
-                  setSmartClozeSeed({
-                    sourceText: entry.excerpt || entry.noteText || '',
-                    noteContext: entry.excerpt && entry.noteText ? entry.noteText : undefined,
-                    bookId: entry.bookId,
-                    bookTitle: entry.bookTitle,
-                    topicId: entry.topicId ?? 'notebook',
-                    topicTitle: entry.chapterTitle,
-                    pageNumber: entry.pageNumber,
-                  })
-                }
-                onDeleteAnnotation={workspace.handleDeleteAnnotation}
-              />
+              <ScopedErrorBoundary
+                scopeLabel="Notebook"
+                resetKey={activeTab}
+                exitLabel="Back to Explore"
+                onExit={handleOpenToday}
+              >
+                <Suspense fallback={<TabPanelSkeleton label="Loading clinical notebook…" />}>
+                  <NotebookView
+                    books={workspace.books}
+                    annotations={workspace.allAnnotations}
+                    onOpenLocation={workspace.handleOpenBook}
+                    onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
+                    onOpenSmartClozeFromEntry={handleOpenSmartClozeFromEntry}
+                    onDeleteAnnotation={workspace.handleDeleteAnnotation}
+                    onNotify={addToast}
+                  />
+                </Suspense>
+              </ScopedErrorBoundary>
             ) : (
-              <ReviewView
-                cards={workspace.cards}
-                nowMs={workspace.reviewClockNow}
-                canUndoGrade={workspace.canUndoGrade}
-                lastGradedRating={workspace.lastGradedRating}
-                onUndoGrade={() => {
-                  workspace.handleUndoLastGrade();
-                }}
-                shortcutsDisabled={
-                  Boolean(workspace.activeReaderBook) ||
-                  showGlobalSearch ||
-                  showBackupModal ||
-                  Boolean(smartClozeSeed) ||
-                  Boolean(relink.deletingBookId) ||
-                  Boolean(relink.activeMetadataModalBook) ||
-                  showPreferencesDrawer ||
-                  Boolean(jobAlert)
-                }
-                onGradeCard={workspace.handleGradeCard}
-                onDeleteCard={workspace.handleDeleteCard}
-                onJumpToSource={(bookId, pageNumber) => workspace.handleOpenBook(bookId, pageNumber)}
-                onAddManualCard={workspace.handleAddManualCard}
-                onOpenSmartCloze={(initialText) =>
-                  setSmartClozeSeed({
-                    sourceText:
-                      initialText ||
-                      'Dantrolene is administered at an initial bolus of 2.5 mg/kg IV and inhibits RYR1 calcium release from the sarcoplasmic reticulum.',
-                    bookId: 'manual',
-                    bookTitle: 'Clinical Pearls',
-                    topicId: 'manual',
-                    topicTitle: 'Spaced Recall',
-                    pageNumber: 1,
-                  })
-                }
-              />
+              <ScopedErrorBoundary
+                scopeLabel="Spaced Recall"
+                resetKey={activeTab}
+                exitLabel="Back to Explore"
+                onExit={handleOpenToday}
+              >
+                <Suspense fallback={<TabPanelSkeleton label="Loading review deck…" />}>
+                  <ReviewView
+                    cards={workspace.cards}
+                    nowMs={workspace.reviewClockNow}
+                    canUndoGrade={workspace.canUndoGrade}
+                    lastGradedRating={workspace.lastGradedRating}
+                    onUndoGrade={workspace.handleUndoLastGrade}
+                    onNotify={addToast}
+                    shortcutsDisabled={
+                      Boolean(workspace.activeReaderBook) ||
+                      showGlobalSearch ||
+                      showBackupModal ||
+                      Boolean(smartClozeSeed) ||
+                      Boolean(relink.deletingBookId) ||
+                      Boolean(relink.activeMetadataModalBook) ||
+                      showPreferencesDrawer ||
+                      Boolean(jobAlert)
+                    }
+                    onGradeCard={workspace.handleGradeCard}
+                    onDeleteCard={workspace.handleDeleteCard}
+                    onJumpToSource={handleJumpToSourceFromReview}
+                    onAddManualCard={workspace.handleAddManualCard}
+                    onOpenSmartCloze={handleOpenManualSmartCloze}
+                  />
+                </Suspense>
+              </ScopedErrorBoundary>
             )}
           </div>
         )}
@@ -512,170 +780,208 @@ export default function App() {
 
       {/* Full-Viewport PDF Reader */}
       {workspace.activeReaderBook && workspace.readerState && (
-        <PdfReaderView
-          key={`${workspace.activeReaderBook.id}-${relink.relinkNonce}`}
-          book={workspace.activeReaderBook}
-          initialPage={workspace.readerState.pageNumber}
-          initialReflowMode={workspace.readerState.initialReflowMode}
-          initialScrollTop={workspace.readerState.initialScrollTop}
-          initialZoom={workspace.readerState.initialZoom}
-          activeTopicId={workspace.readerState.topicId}
-          targetYFraction={workspace.readerState.targetYFraction}
-          targetPassageLabel={workspace.readerState.targetPassageLabel}
-          annotations={workspace.readerAnnotations}
-          topicCards={workspace.activeTopicCards}
-          allBooks={workspace.books}
-          allAnnotations={workspace.allAnnotations}
-          allCards={workspace.cards}
-          indexedPagesByBook={indexing.indexedPagesByBook}
-          openTabs={workspace.openReaderTabs}
-          crossBookReturnEntry={
-            workspace.crossBookReturnStack.length > 0
-              ? workspace.crossBookReturnStack[workspace.crossBookReturnStack.length - 1]
-              : null
-          }
-          displayTheme={workspace.displayTheme}
-          readerHandedness={workspace.readerHandedness}
-          onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
-          onBack={workspace.handleCloseReader}
-          onSwitchTab={workspace.handleSwitchReaderTab}
-          onAddTab={workspace.handleAddReaderTab}
-          onCloseTab={workspace.handleCloseReaderTab}
-          onPageChange={workspace.handleReaderPageChange}
-          onAddAnnotation={workspace.handleAddAnnotation}
-          onUpdateAnnotation={workspace.handleUpdateAnnotation}
-          onDeleteAnnotation={workspace.handleDeleteAnnotation}
-          onMarkAnnotationsSynced={workspace.handleMarkAnnotationsSynced}
-          onUpdateBook={workspace.handleUpdateBook}
-          onRelinkPdf={(bookId) => void relink.handleRelinkBookPdf(bookId)}
-          onAddCard={workspace.handleAddCard}
-          onAddCards={workspace.handleAddCards}
-          onCompleteTopic={handleCompleteTopic}
-          onToggleTopicComplete={handleToggleTopicComplete}
-          onMarkTopicUnread={workspace.markTopicUnreadCore}
-          onExcludeTopic={workspace.handleExcludeTopic}
-          onOpenGlobalSearch={() => setShowGlobalSearch(true)}
-          onCrossBookJump={workspace.handleCrossBookJump}
-          onReturnToOriginBook={workspace.handleReturnToOriginBook}
-          onRequestLoadIndexedPages={() => void indexing.hydrateIndexedPages(false)}
-          onOpenIndexSettings={() => {
-            workspace.setReaderState(null);
-            workspace.setCrossBookReturnStack([]);
-            openBackupModal('health');
-          }}
-          onPassivePageIndexed={workspace.handlePassivePageIndexed}
-          onJobError={(alert) => setJobAlert(alert)}
-        />
+        <ScopedErrorBoundary
+          scopeLabel="PDF Reader"
+          fullScreen
+          resetKey={`${workspace.activeReaderBook.id}-${relink.relinkNonce}`}
+          fallbackTitle="The PDF reader paused unexpectedly"
+          fallbackDescription="Your highlights, reading progress, and flashcards are saved safely offline. Retry loading the reader or return to your library."
+          exitLabel="Return to Library"
+          onRetry={handleRetryReaderError}
+          onExit={workspace.handleCloseReader}
+        >
+          <Suspense fallback={<ReaderViewportSkeleton />}>
+            <PdfReaderView
+              key={`${workspace.activeReaderBook.id}-${relink.relinkNonce}`}
+              book={workspace.activeReaderBook}
+              initialPage={workspace.readerState.pageNumber}
+              initialReflowMode={workspace.readerState.initialReflowMode}
+              initialScrollTop={workspace.readerState.initialScrollTop}
+              initialZoom={workspace.readerState.initialZoom}
+              activeTopicId={workspace.readerState.topicId}
+              targetYFraction={workspace.readerState.targetYFraction}
+              targetPassageLabel={workspace.readerState.targetPassageLabel}
+              annotations={workspace.readerAnnotations}
+              topicCards={workspace.activeTopicCards}
+              allBooks={workspace.books}
+              allAnnotations={workspace.allAnnotations}
+              allCards={workspace.cards}
+              indexedPagesByBook={indexing.indexedPagesByBook}
+              openTabs={workspace.openReaderTabs}
+              crossBookReturnEntry={crossBookReturnEntry}
+              displayTheme={workspace.displayTheme}
+              readerHandedness={workspace.readerHandedness}
+              onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
+              onBack={workspace.handleCloseReader}
+              onSwitchTab={workspace.handleSwitchReaderTab}
+              onAddTab={workspace.handleAddReaderTab}
+              onCloseTab={workspace.handleCloseReaderTab}
+              onPageChange={workspace.handleReaderPageChange}
+              onAddAnnotation={workspace.handleAddAnnotation}
+              onUpdateAnnotation={workspace.handleUpdateAnnotation}
+              onDeleteAnnotation={workspace.handleDeleteAnnotation}
+              onMarkAnnotationsSynced={workspace.handleMarkAnnotationsSynced}
+              onUpdateBook={workspace.handleUpdateBook}
+              onRelinkPdf={handleRelinkPdf}
+              onAddCard={workspace.handleAddCard}
+              onAddCards={workspace.handleAddCards}
+              onCompleteTopic={handleCompleteTopic}
+              onToggleTopicComplete={handleToggleTopicComplete}
+              onMarkTopicUnread={workspace.markTopicUnreadCore}
+              onExcludeTopic={workspace.handleExcludeTopic}
+              onOpenGlobalSearch={handleOpenGlobalSearch}
+              onCrossBookJump={workspace.handleCrossBookJump}
+              onReturnToOriginBook={workspace.handleReturnToOriginBook}
+              onRequestLoadIndexedPages={handleRequestLoadIndexedPages}
+              onOpenIndexSettings={handleOpenIndexSettingsFromReader}
+              onPassivePageIndexed={workspace.handlePassivePageIndexed}
+              onJobError={handleJobErrorCallback}
+            />
+          </Suspense>
+        </ScopedErrorBoundary>
       )}
 
       {/* Global Search */}
-      <GlobalSearchModal
-        open={showGlobalSearch}
-        books={workspace.books}
-        annotations={workspace.allAnnotations}
-        cards={workspace.cards}
-        indexedCountsByBook={workspace.indexedCountsByBook}
-        getBookPdfSource={workspace.getBookPdfSource}
-        onClose={() => setShowGlobalSearch(false)}
-        onOpenLocation={(bookId, pageNumber, topicId) =>
-          workspace.handleOpenBook(bookId, pageNumber, topicId)
-        }
-        onOpenReview={() => {
-          workspace.setReaderState(null);
-          setActiveTab('review');
-        }}
-      />
+      {showGlobalSearch && (
+        <ScopedErrorBoundary
+          scopeLabel="Global Search"
+          resetKey={showGlobalSearch ? 'open' : 'closed'}
+          exitLabel="Close Search"
+          onExit={handleCloseGlobalSearch}
+        >
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <GlobalSearchModal
+              open={showGlobalSearch}
+              books={workspace.books}
+              annotations={workspace.allAnnotations}
+              cards={workspace.cards}
+              indexedCountsByBook={workspace.indexedCountsByBook}
+              getBookPdfSource={workspace.getBookPdfSource}
+              onClose={handleCloseGlobalSearch}
+              onOpenLocation={handleOpenLocationFromSearch}
+              onOpenReview={handleOpenReviewFromSearch}
+            />
+          </Suspense>
+        </ScopedErrorBoundary>
+      )}
 
       {/* Backup & Search Index Modal */}
-      <BackupRestoreModal
-        open={showBackupModal}
-        initialTab={backupModalInitialTab}
-        books={workspace.books}
-        annotations={workspace.allAnnotations}
-        cards={workspace.cards}
-        logs={workspace.logs}
-        onClose={() => setShowBackupModal(false)}
-        onRestoreBackup={relink.handleRestoreBackup}
-        autoBackupSettings={workspace.autoBackupSettings}
-        onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
-        onPickAutoBackupFolder={relink.handlePickAutoBackupFolder}
-        onRunAutoBackupNow={relink.handleRunAutoBackupNow}
-        storageHealth={workspace.storageHealth}
-        savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
-        indexingBusy={Boolean(indexing.indexingBookId)}
-        indexingStatusLabel={indexing.indexingProgressLabel}
-        onRefreshStorageHealth={workspace.refreshStorageDiagnostics}
-        onPurgeOrphanedImages={workspace.handlePurgeOrphanedImages}
-        onIndexAllBooksOffline={() => indexing.handleIndexAllBooksOffline()}
-        onIndexSingleBook={(bookId, opts) => indexing.handleIndexBookOffline(bookId, opts)}
-        onCancelIndexing={indexing.handleCancelIndexing}
-        onClearSearchIndex={indexing.handleClearSearchIndex}
-        onAutoRelinkMissingPdfs={relink.handleAutoRelinkMissingPdfs}
-        onJumpToLibraryForRelink={() => {
-          workspace.setReaderState(null);
-          setActiveTab('library');
-        }}
-      />
+      {showBackupModal && (
+        <ScopedErrorBoundary
+          scopeLabel="Backup & Diagnostics"
+          resetKey={showBackupModal ? 'open' : 'closed'}
+          exitLabel="Close Backup"
+          onExit={handleCloseBackupModal}
+        >
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <BackupRestoreModal
+              open={showBackupModal}
+              initialTab={backupModalInitialTab}
+              books={workspace.books}
+              annotations={workspace.allAnnotations}
+              cards={workspace.cards}
+              logs={workspace.logs}
+              onClose={handleCloseBackupModal}
+              onRestoreBackup={relink.handleRestoreBackup}
+              onRestoreIndexBackup={relink.handleRestoreIndexBackup}
+              autoBackupSettings={workspace.autoBackupSettings}
+              onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
+              onPickAutoBackupFolder={relink.handlePickAutoBackupFolder}
+              onRunAutoBackupNow={relink.handleRunAutoBackupNow}
+              storageHealth={workspace.storageHealth}
+              savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
+              indexingBusy={Boolean(indexing.indexingBookId)}
+              indexingStatusLabel={indexing.indexingProgressLabel}
+              onRefreshStorageHealth={workspace.refreshStorageDiagnostics}
+              onPurgeOrphanedImages={workspace.handlePurgeOrphanedImages}
+              onIndexAllBooksOffline={handleIndexAllBooksCallback}
+              onIndexSingleBook={handleIndexSingleBookPromise}
+              onCancelIndexing={indexing.handleCancelIndexing}
+              onClearSearchIndex={indexing.handleClearSearchIndex}
+              onAutoRelinkMissingPdfs={relink.handleAutoRelinkMissingPdfs}
+              onJumpToLibraryForRelink={handleJumpToLibraryForRelink}
+            />
+          </Suspense>
+        </ScopedErrorBoundary>
+      )}
 
       {/* Smart Cloze & Q&A Flashcard Composer */}
-      <SmartClozeComposerModal
-        open={Boolean(resolvedSmartClozeSeed)}
-        seed={resolvedSmartClozeSeed}
-        existingCards={workspace.cards}
-        onClose={() => setSmartClozeSeed(null)}
-        onSaveCard={(payload) => {
-          workspace.handleAddCard({
-            bookId: payload.bookId,
-            bookTitle: payload.bookTitle,
-            topicId: payload.topicId,
-            topicTitle: payload.topicTitle,
-            pageNumber: payload.pageNumber,
-            front: payload.front,
-            back: payload.back,
-          });
-        }}
-      />
+      {Boolean(resolvedSmartClozeSeed) && (
+        <ScopedErrorBoundary
+          scopeLabel="Flashcard Composer"
+          resetKey={resolvedSmartClozeSeed?.bookId ?? 'cloze'}
+          exitLabel="Close Composer"
+          onExit={handleClearSmartCloze}
+        >
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <SmartClozeComposerModal
+              open={Boolean(resolvedSmartClozeSeed)}
+              seed={resolvedSmartClozeSeed}
+              existingCards={workspace.cards}
+              onClose={handleClearSmartCloze}
+              onSaveCard={handleSaveSmartClozeCard}
+            />
+          </Suspense>
+        </ScopedErrorBoundary>
+      )}
 
       {/* Textbook Removal Modal */}
-      <DeleteBookModal
-        impact={relink.deletingBookImpact}
-        onClose={() => relink.setDeletingBookId(null)}
-        onConfirm={relink.handleConfirmDeleteBook}
-      />
+      {Boolean(relink.deletingBookImpact) && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <DeleteBookModal
+            impact={relink.deletingBookImpact}
+            onClose={handleCloseDeleteBookModal}
+            onConfirm={relink.handleConfirmDeleteBook}
+          />
+        </Suspense>
+      )}
 
       {/* Book Info Editor + Fixed-Metadata PDF Export */}
-      <BookMetadataModal
-        open={Boolean(relink.activeMetadataModalBook)}
-        mode={relink.activeMetadataModalMode}
-        book={relink.activeMetadataModalBook}
-        embeddedMetadata={relink.activeReviewItem?.embeddedMetadata}
-        queuePosition={
-          relink.activeReviewItem
-            ? { current: relink.activeReviewItem.queueIndex, total: relink.activeReviewItem.queueTotal }
-            : undefined
-        }
-        onClose={relink.handleCloseMetadataModal}
-        onSkipRemaining={
-          relink.activeReviewItem ? () => relink.setMetadataReviewQueue([]) : undefined
-        }
-        onSave={relink.handleSaveBookMetadata}
-        onExportFixedPdf={relink.handleExportFixedMetadataPdf}
-      />
+      {Boolean(relink.activeMetadataModalBook) && (
+        <ScopedErrorBoundary
+          scopeLabel="Book Metadata"
+          resetKey={relink.activeMetadataModalBook?.id ?? 'meta'}
+          exitLabel="Close Editor"
+          onExit={relink.handleCloseMetadataModal}
+        >
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <BookMetadataModal
+              open={Boolean(relink.activeMetadataModalBook)}
+              mode={relink.activeMetadataModalMode}
+              book={relink.activeMetadataModalBook}
+              embeddedMetadata={relink.activeReviewItem?.embeddedMetadata}
+              queuePosition={
+                relink.activeReviewItem
+                  ? { current: relink.activeReviewItem.queueIndex, total: relink.activeReviewItem.queueTotal }
+                  : undefined
+              }
+              onClose={relink.handleCloseMetadataModal}
+              onSkipRemaining={handleSkipRemainingMetadata}
+              onSave={relink.handleSaveBookMetadata}
+              onExportFixedPdf={relink.handleExportFixedMetadataPdf}
+            />
+          </Suspense>
+        </ScopedErrorBoundary>
+      )}
 
       {/* Display & Settings Drawer */}
-      <WorkspacePreferencesDrawer
-        open={showPreferencesDrawer}
-        onClose={() => setShowPreferencesDrawer(false)}
-        displayTheme={workspace.displayTheme}
-        onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
-        uiTextScale={workspace.uiTextScale}
-        onChangeUiTextScale={workspace.handleChangeUiTextScale}
-        readerHandedness={workspace.readerHandedness}
-        onChangeReaderHandedness={workspace.handleChangeReaderHandedness}
-        autoBackupDue={workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)}
-        onOpenBackup={() => openBackupModal('sync')}
-        onOpenStorageHealth={() => openBackupModal('health')}
-      />
+      {showPreferencesDrawer && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <WorkspacePreferencesDrawer
+            open={showPreferencesDrawer}
+            onClose={handleClosePreferences}
+            displayTheme={workspace.displayTheme}
+            onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
+            uiTextScale={workspace.uiTextScale}
+            onChangeUiTextScale={workspace.handleChangeUiTextScale}
+            readerHandedness={workspace.readerHandedness}
+            onChangeReaderHandedness={workspace.handleChangeReaderHandedness}
+            autoBackupDue={workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)}
+            onOpenBackup={handleOpenBackupSync}
+            onOpenStorageHealth={handleOpenBackupHealth}
+          />
+        </Suspense>
+      )}
 
       {/* Quiet Dismissible Background Auto-Indexing Indicator */}
       {!workspace.activeReaderBook &&
@@ -710,7 +1016,7 @@ export default function App() {
                 type="button"
                 aria-label={indexing.autoIndexPaused ? 'Resume auto-indexing' : 'Pause auto-indexing'}
                 onClick={indexing.togglePauseAutoIndexing}
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
+                className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
               >
                 {indexing.autoIndexPaused ? (
                   <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -722,7 +1028,7 @@ export default function App() {
                 type="button"
                 aria-label="Dismiss background indexing indicator"
                 onClick={indexing.dismissAutoIndexBanner}
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
+                className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -730,12 +1036,25 @@ export default function App() {
           </div>
         )}
 
+      {/* Unified Non-Blocking Notification Region */}
+      {!workspace.activeReaderBook && (
+        <ToastRegion
+          toasts={toasts}
+          onDismiss={dismissToast}
+          hasBottomNav={!workspace.activeReaderBook}
+        />
+      )}
+
       {/* Task / Background Job Error & Warning Modal */}
-      <JobAlertModal
-        alert={jobAlert}
-        onDismiss={() => setJobAlert(null)}
-        onRetry={jobAlert?.onRetry}
-      />
+      {Boolean(jobAlert) && (
+        <Suspense fallback={null}>
+          <JobAlertModal
+            alert={jobAlert}
+            onDismiss={handleDismissJobAlert}
+            onRetry={jobAlert?.onRetry}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

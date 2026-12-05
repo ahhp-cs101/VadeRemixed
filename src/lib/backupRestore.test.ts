@@ -5,8 +5,16 @@ import {
   parseAndValidateVadeBackup,
   reconcileBookUnsavedCounts,
   serializeVadeBackup,
+  streamSerializeVadeBackupToSink,
   type VadeWorkspaceSnapshot,
 } from './backupRestore';
+import {
+  matchIndexBackupBooksToLibrary,
+  parseIndexBackupInput,
+  parseIndexBackupJson,
+  streamEncodeIndexBackupToSink,
+} from './searchIndexBackup';
+import { findMissingPdfBookIds } from './storageHygiene';
 
 const BASE_SNAPSHOT: VadeWorkspaceSnapshot = {
   books: [
@@ -359,5 +367,208 @@ test('parseAndValidateVadeBackup rejects malformed annotations/logs/books and st
   assert.equal(parsed.cardImages?.bad_svg, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(parsed.cardImages ?? {}, '__proto__'), false);
 });
+
+test('parseAndValidateVadeBackup rejects empty strings and standalone index archives cleanly', () => {
+  assert.throws(() => parseAndValidateVadeBackup('   \uFEFF '), /empty/i);
+  assert.throws(
+    () =>
+      parseAndValidateVadeBackup(
+        JSON.stringify({
+          app: 'vade-index',
+          schemaVersion: 1,
+          exportedAt: 100,
+          books: [],
+        })
+      ),
+    /Search Index Backup/i
+  );
+});
+
+test('parseIndexBackupJson and parseIndexBackupInput reject workspace JSON without searchIndex, empty buffers, and corrupt gzip', async () => {
+  assert.throws(() => parseIndexBackupJson('  '), /empty/i);
+  assert.throws(
+    () => parseIndexBackupJson(serializeVadeBackup(BASE_SNAPSHOT, 100)),
+    /does not include an embedded search index/i
+  );
+
+  // Workspace backup WITH searchIndex is accepted seamlessly
+  const withIndexJson = JSON.stringify({
+    ...JSON.parse(serializeVadeBackup(BASE_SNAPSHOT, 100)),
+    searchIndex: [
+      {
+        bookId: 'b1',
+        title: 'Anesthesia Compendium',
+        fileName: 'compendium.pdf',
+        fileSizeBytes: 2_000_000,
+        totalPages: 16,
+        indexVersion: 2,
+        pages: [{ p: 4, t: 'TOF ratio >= 0.90' }],
+      },
+    ],
+  });
+  const extracted = parseIndexBackupJson(withIndexJson);
+  assert.equal(extracted.app, 'vade-index');
+  assert.equal(extracted.books.length, 1);
+  assert.equal(extracted.books[0].pages[0].p, 4);
+
+  await assert.rejects(() => parseIndexBackupInput(new Uint8Array(0)), /empty/i);
+  // Corrupt gzip bytes (valid magic 0x1f 0x8b followed by invalid deflate stream)
+  await assert.rejects(
+    () => parseIndexBackupInput(new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0x00])),
+    /decompress|corrupted|support/i
+  );
+});
+
+test('mergeVadeBackup replace mode prefers local nativeSafUri over stale incoming backup URI', () => {
+  const localBooks = [
+    {
+      ...BASE_SNAPSHOT.books[0],
+      nativeSafUri: 'content://local/valid/doc1',
+      nativeSafWritable: true,
+    },
+  ];
+  const incomingBooks = [
+    {
+      ...BASE_SNAPSHOT.books[0],
+      nativeSafUri: 'content://old-device/stale/doc99',
+      nativeSafWritable: false,
+    },
+  ];
+  const replaced = mergeVadeBackup(
+    { ...BASE_SNAPSHOT, books: localBooks },
+    { ...BASE_SNAPSHOT, books: incomingBooks },
+    'replace'
+  );
+  assert.equal(replaced.books[0].nativeSafUri, 'content://local/valid/doc1');
+  assert.equal(replaced.books[0].nativeSafWritable, true);
+});
+
+test('findMissingPdfBookIds flags books with Android SAF URI when accessibleSafUris is empty set on Web', () => {
+  const safBook = {
+    ...BASE_SNAPSHOT.books[0],
+    nativeSafUri: 'content://android/external/doc1',
+  };
+  const missingOnWeb = findMissingPdfBookIds([safBook], new Set<string>(), new Set<string>());
+  assert.deepEqual(missingOnWeb, ['b1']);
+});
+
+test('streamSerializeVadeBackupToSink invokes loadBookPages, onIndexProgress, and onImageProgress and round-trips', async () => {
+  const chunks: Uint8Array[] = [];
+  const imageProgressEvents: Array<[number, number]> = [];
+  const indexProgressEvents: Array<[number, number, number]> = [];
+
+  const stats = await streamSerializeVadeBackupToSink(
+    BASE_SNAPSHOT,
+    (chunk) => {
+      chunks.push(chunk.slice());
+    },
+    {
+      nowMs: 1_700_000_000_000,
+      streamCardImages: {
+        blobs: { img_1: new Blob(['fake'], { type: 'image/png' }) },
+        encodeBlob: async () => 'data:image/png;base64,iVBORw0KGgo=',
+        onImageProgress: (done, total) => imageProgressEvents.push([done, total]),
+      },
+      loadBookPages: async (bookId) =>
+        bookId === 'b1'
+          ? [
+              {
+                id: 'b1_p4',
+                bookId: 'b1',
+                pageNumber: 4,
+                text: 'Sugammadex dosing clinical pearl',
+                updatedAt: 100,
+                indexVersion: 2,
+              },
+            ]
+          : [],
+      onIndexProgress: (done, total, pages) => indexProgressEvents.push([done, total, pages]),
+    }
+  );
+
+  assert.equal(stats.exportedIndexBooks, 1);
+  assert.equal(stats.exportedIndexPages, 1);
+  assert.deepEqual(imageProgressEvents, [[1, 1]]);
+  assert.deepEqual(indexProgressEvents, [[1, 1, 1]]);
+
+  const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  const parsed = parseAndValidateVadeBackup(new TextDecoder('utf-8').decode(merged));
+  assert.equal(parsed.cardImages?.img_1, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(parsed.searchIndex?.length, 1);
+  assert.equal(parsed.searchIndex?.[0].pages[0].t, 'Sugammadex dosing clinical pearl');
+});
+
+test('streamEncodeIndexBackupToSink round-trips and matchIndexBackupBooksToLibrary breaks normalized filename ties by size', async () => {
+  const chunks: Uint8Array[] = [];
+  const stats = await streamEncodeIndexBackupToSink(
+    BASE_SNAPSHOT.books,
+    async () => [
+      {
+        id: 'b1_p4',
+        bookId: 'b1',
+        pageNumber: 4,
+        text: 'Airway management chapter',
+        updatedAt: 100,
+        indexVersion: 2,
+      },
+    ],
+    (chunk) => {
+      chunks.push(chunk.slice());
+    },
+    { nowMs: 1_700_000_000_000 }
+  );
+  assert.equal(stats.exportedBooks, 1);
+  assert.equal(stats.exportedPages, 1);
+
+  const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  const parsed = await parseIndexBackupInput(merged);
+  assert.equal(parsed.books.length, 1);
+  assert.equal(parsed.books[0].pages[0].t, 'Airway management chapter');
+
+  const plan = matchIndexBackupBooksToLibrary(
+    [
+      {
+        bookId: 'old_id',
+        title: 'Other Title',
+        fileName: 'compendium (2).pdf',
+        fileSizeBytes: 2_000_000,
+        totalPages: 16,
+        indexVersion: 2,
+        pages: [{ p: 1, t: 'text' }],
+      },
+    ],
+    [
+      {
+        ...BASE_SNAPSHOT.books[0],
+        id: 'wrong_edition',
+        fileName: 'compendium (1).pdf',
+        fileSizeBytes: 9_999_999,
+        totalPages: 500,
+      },
+      {
+        ...BASE_SNAPSHOT.books[0],
+        id: 'right_edition',
+        fileName: 'compendium.pdf',
+        fileSizeBytes: 2_000_000,
+        totalPages: 16,
+      },
+    ]
+  );
+  assert.equal(plan.matches[0].reason, 'normalized_filename');
+  assert.equal(plan.matches[0].targetBook?.id, 'right_edition');
+});
+
 
 

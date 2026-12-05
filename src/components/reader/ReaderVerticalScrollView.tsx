@@ -51,6 +51,8 @@ import type { ReaderTool } from './highlightPalette';
 import { ReaderTopicDivider } from './ReaderTopicDivider';
 
 const EMPTY_TOPICS: TopicSection[] = [];
+const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
+const EMPTY_SEARCH_MATCHES: InDocPageMatch[] = [];
 
 interface ReaderVerticalScrollViewProps {
   pdfDoc: PDFDocumentProxy;
@@ -279,6 +281,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
     const visibleAnnots = useMemo(() => {
       const local = annotations.filter((a) => a.pageNumber === pageNumber);
+      if (embeddedAnnots.length === 0) return local;
       return [...embeddedAnnots, ...local];
     }, [annotations, embeddedAnnots, pageNumber]);
 
@@ -1471,6 +1474,19 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     [windowCenterPage, totalPages]
   );
 
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, PdfAnnotation[]>();
+    for (const ann of annotations) {
+      let bucket = map.get(ann.pageNumber);
+      if (!bucket) {
+        bucket = [];
+        map.set(ann.pageNumber, bucket);
+      }
+      bucket.push(ann);
+    }
+    return map;
+  }, [annotations]);
+
   const visiblePageNumbers = useMemo(() => {
     const pages: number[] = [];
     for (let p = startPage; p <= endPage; p++) {
@@ -1556,8 +1572,8 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     estWidth={estWidth}
                     estHeight={estHeight}
                     paperMode={paperMode}
-                    annotations={annotations}
-                    searchMatches={searchMatchesByPage.get(p) ?? []}
+                    annotations={annotationsByPage.get(p) ?? EMPTY_ANNOTATIONS}
+                    searchMatches={searchMatchesByPage.get(p) ?? EMPTY_SEARCH_MATCHES}
                     activeSearchMatchId={activeSearchMatchId}
                     highlightColor={highlightColor}
                     penStrokeWidth={penStrokeWidth}

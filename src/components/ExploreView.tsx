@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
@@ -175,6 +175,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   const [multiBookIds, setMultiBookIds] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<ExploreTopicStatusFilter>('all');
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [randomSeed, setRandomSeed] = useState(1);
   const [excludeRandomKeys, setExcludeRandomKeys] = useState<Set<string>>(() => new Set());
@@ -225,12 +226,12 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
         scopeMode,
         bookIds: activeBookIds,
         status: statusFilter,
-        query,
+        query: deferredQuery,
         count: RANDOM_PICK_COUNT,
         seed: randomSeed,
         excludeTopicKeys: excludeRandomKeys,
       }),
-    [books, scopeMode, activeBookIds, statusFilter, query, randomSeed, excludeRandomKeys]
+    [books, scopeMode, activeBookIds, statusFilter, deferredQuery, randomSeed, excludeRandomKeys]
   );
 
   const lastRandomKeysRef = useRef<string[]>([]);
@@ -242,10 +243,10 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
         scopeMode,
         bookIds: activeBookIds,
         status: statusFilter,
-        query,
+        query: deferredQuery,
         shuffleSeed,
       }),
-    [books, scopeMode, activeBookIds, statusFilter, query, shuffleSeed]
+    [books, scopeMode, activeBookIds, statusFilter, deferredQuery, shuffleSeed]
   );
 
   const hasSearchQuery = query.trim().length > 0;
@@ -784,7 +785,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                             data-testid={`explore-unread-btn-${topic.id}`}
                             aria-label={`Mark ${topic.title} unread`}
                             onClick={() => onMarkTopicUnread(book.id, topic.id)}
-                            className="inline-flex items-center gap-1 min-h-[42px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] transition-colors whitespace-nowrap"
                           >
                             <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                             <span className="hidden sm:inline">Unread</span>
@@ -796,7 +797,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                             data-testid={`explore-complete-btn-${topic.id}`}
                             aria-label={`Mark ${topic.title} done`}
                             onClick={() => onToggleTopicComplete(book.id, topic.id)}
-                            className="inline-flex items-center gap-1 min-h-[42px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] transition-colors whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                             <span className="hidden sm:inline">Done</span>
@@ -806,7 +807,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           type="button"
                           onClick={() => onOpenBook(book.id, resumePage, topic.id)}
                           aria-label={`Open ${topic.title}`}
-                          className="min-h-[42px] px-3.5 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors whitespace-nowrap"
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors whitespace-nowrap"
                         >
                           Read
                         </button>

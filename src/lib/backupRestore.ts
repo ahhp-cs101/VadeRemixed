@@ -235,6 +235,9 @@ function sanitizeHttpSources(
  */
 export function parseAndValidateVadeBackup(rawJson: string): VadeBackupPayload {
   const cleaned = typeof rawJson === 'string' ? rawJson.replace(/^\uFEFF/, '').trim() : '';
+  if (!cleaned) {
+    throw new Error('Selected backup file is empty.');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(cleaned);
@@ -247,6 +250,11 @@ export function parseAndValidateVadeBackup(rawJson: string): VadeBackupPayload {
   }
 
   const obj = parsed as Record<string, unknown>;
+  if (obj.app === 'vade-index') {
+    throw new Error(
+      'This is a standalone Search Index Backup. Use Restore Index in Search Index & Storage instead.'
+    );
+  }
   const schemaVer = Number(obj.schemaVersion);
   if (obj.app !== 'vade' || schemaVer !== 1) {
     throw new Error('Unsupported backup format. Please select a Vade backup JSON file.');
@@ -555,7 +563,6 @@ export function mergeVadeBackup(
         .map((b) => [b.fileName.trim().toLowerCase(), b])
     );
     const preservedBooks = incoming.books.map((incBook) => {
-      if (incBook.nativeSafUri) return incBook;
       const localMatch =
         existingById.get(incBook.id) ??
         existingByFileName.get(incBook.fileName.trim().toLowerCase());
