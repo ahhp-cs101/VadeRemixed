@@ -23,6 +23,7 @@ import {
   getVerticalPageTopOffset,
   VERTICAL_TOPIC_DIVIDER_HEIGHT_PX,
 } from '../../lib/topicBreaks';
+import { findTopicForPage } from '../../lib/topicEngine';
 import {
   readEmbeddedPdfAnnotations,
   readPageInternalLinks,
@@ -35,7 +36,10 @@ import {
   type IndexedPdfWord,
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
-import type { PacerChunkSize } from '../../lib/bionicReading';
+import type {
+  BionicReadingConfig,
+  PacerChunkSize,
+} from '../../lib/bionicReading';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { sharedPdfDocumentPool } from '../../lib/pdfDocumentPool';
 import {
@@ -46,6 +50,7 @@ import {
   ReaderAnnotationLayer,
   type PageViewportMetrics,
 } from './ReaderAnnotationLayer';
+import { ReaderPdfBionicOverlay } from './ReaderPdfBionicOverlay';
 import { ReaderPdfWordGlowOverlay } from './ReaderPdfWordGlowOverlay';
 import {
   ReaderSelectionOverlay,
@@ -61,6 +66,7 @@ const EMPTY_SEARCH_MATCHES: InDocPageMatch[] = [];
 interface ReaderVerticalScrollViewProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  bookTitle?: string;
   nativeSafUri?: string;
   totalPages: number;
   currentPage: number;
@@ -77,6 +83,7 @@ interface ReaderVerticalScrollViewProps {
   tool?: ReaderTool;
   activeSelectionPage?: number | null;
   selectionClearNonce?: number;
+  bionicReading?: BionicReadingConfig;
   pacerEnabled?: boolean;
   pacerChunkSize?: PacerChunkSize;
   pacerActivePage?: number | null;
@@ -104,6 +111,8 @@ interface ReaderVerticalScrollViewProps {
 interface VerticalPageTileProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  bookTitle?: string;
+  topicTitle?: string;
   nativeSafUri?: string;
   pageNumber: number;
   distanceFromCenter: number;
@@ -122,6 +131,7 @@ interface VerticalPageTileProps {
   tool: ReaderTool;
   activeSelectionPage: number | null;
   selectionClearNonce: number;
+  bionicReading?: BionicReadingConfig;
   pacerEnabled: boolean;
   pacerChunkSize: PacerChunkSize;
   pacerActiveWordIndex: number | null;
@@ -190,6 +200,8 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
   ({
     pdfDoc,
     bookId,
+    bookTitle,
+    topicTitle,
     nativeSafUri,
     pageNumber,
     distanceFromCenter,
@@ -208,6 +220,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     tool,
     activeSelectionPage,
     selectionClearNonce,
+    bionicReading,
     pacerEnabled,
     pacerChunkSize,
     pacerActiveWordIndex,
@@ -233,6 +246,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     const [links, setLinks] = useState<PdfInternalLink[]>([]);
     const [coldPainted, setColdPainted] = useState<boolean>(false);
     const [textVersion, setTextVersion] = useState<number>(0);
+    const [bitmapRevision, setBitmapRevision] = useState<number>(0);
     const [pacerWords, setPacerWords] = useState<IndexedPdfWord[]>([]);
 
     const renderedCrispKeyRef = useRef<string | null>(null);
@@ -242,6 +256,9 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     const spatialIndexCacheRef = useRef<{
       itemsRef: PositionedPdfTextItem[];
       pdfWidth: number;
+      pdfHeight: number;
+      bookTitle?: string;
+      topicTitle?: string;
       index: PageWordSpatialIndex;
     } | null>(null);
     const longPressTimerRef = useRef<number | null>(null);
@@ -320,15 +337,34 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     const getSpatialIndex = useCallback((): PageWordSpatialIndex => {
       const vp = displayViewport ?? viewportRef.current;
       const pdfWidth = vp?.pdfWidth ?? 612;
+      const pdfHeight = vp?.pdfHeight ?? 792;
       const items = pageTextItemsRef.current;
       const cached = spatialIndexCacheRef.current;
-      if (cached && cached.itemsRef === items && cached.pdfWidth === pdfWidth) {
+      if (
+        cached &&
+        cached.itemsRef === items &&
+        cached.pdfWidth === pdfWidth &&
+        cached.pdfHeight === pdfHeight &&
+        cached.bookTitle === bookTitle &&
+        cached.topicTitle === topicTitle
+      ) {
         return cached.index;
       }
-      const index = buildPageWordSpatialIndex(items, pdfWidth);
-      spatialIndexCacheRef.current = { itemsRef: items, pdfWidth, index };
+      const index = buildPageWordSpatialIndex(items, pdfWidth, {
+        pdfHeight,
+        bookTitle,
+        topicTitle,
+      });
+      spatialIndexCacheRef.current = {
+        itemsRef: items,
+        pdfWidth,
+        pdfHeight,
+        bookTitle,
+        topicTitle,
+        index,
+      };
       return index;
-    }, [displayViewport]);
+    }, [displayViewport, bookTitle, topicTitle]);
 
     useEffect(() => {
       const geometryKey = `${targetWidth}|${zoom.toFixed(3)}`;
@@ -345,7 +381,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
       let cancelIdleHydrate: (() => void) | null = null;
       let cancelIdleWarmIndex: (() => void) | null = null;
 
-      const scheduleMetadataAndSpatialWarmup = (pdfWidthHint: number) => {
+      const scheduleMetadataAndSpatialWarmup = (pdfWidthHint: number, pdfHeightHint: number) => {
         const hydrateId = `${bookId}|${pageNumber}`;
         if (hydratedKeyRef.current === hydrateId) {
           // Still ensure spatial index is pre-warmed if needed
@@ -357,7 +393,14 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
                 spatialIndexCacheRef.current = {
                   itemsRef: items,
                   pdfWidth: pdfWidthHint,
-                  index: buildPageWordSpatialIndex(items, pdfWidthHint),
+                  pdfHeight: pdfHeightHint,
+                  bookTitle,
+                  topicTitle,
+                  index: buildPageWordSpatialIndex(items, pdfWidthHint, {
+                    pdfHeight: pdfHeightHint,
+                    bookTitle,
+                    topicTitle,
+                  }),
                 };
               }
             }, 35);
@@ -396,7 +439,14 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
                     spatialIndexCacheRef.current = {
                       itemsRef: items,
                       pdfWidth: metaBaseVp.width,
-                      index: buildPageWordSpatialIndex(items, metaBaseVp.width),
+                      pdfHeight: metaBaseVp.height,
+                      bookTitle,
+                      topicTitle,
+                      index: buildPageWordSpatialIndex(items, metaBaseVp.width, {
+                        pdfHeight: metaBaseVp.height,
+                        bookTitle,
+                        topicTitle,
+                      }),
                     };
                   }
                 }, 40);
@@ -423,6 +473,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
           liveCtx.drawImage(warmHit.canvas, 0, 0);
         }
         hasPaintedBitmapRef.current = true;
+        setBitmapRevision((v) => v + 1);
         setViewport({
           width: warmHit.viewportWidth,
           height: warmHit.viewportHeight,
@@ -434,7 +485,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
         if (!warmHit.isPreview) {
           renderedCrispKeyRef.current = crispKey;
-          scheduleMetadataAndSpatialWarmup(warmHit.pdfWidth);
+          scheduleMetadataAndSpatialWarmup(warmHit.pdfWidth, warmHit.pdfHeight);
           return () => {
             cancelled = true;
             cancelIdleHydrate?.();
@@ -545,6 +596,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             }
             const hadBitmapBefore = hasPaintedBitmapRef.current;
             hasPaintedBitmapRef.current = true;
+            setBitmapRevision((v) => v + 1);
 
             // Store offscreen bitmap inside warm pool LRU (pool now owns its GPU lifecycle)
             sharedPdfDocumentPool.putCachedBitmap(bookId, {
@@ -574,7 +626,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
             if (!previewRender) {
               renderedCrispKeyRef.current = crispKey;
-              scheduleMetadataAndSpatialWarmup(baseW);
+              scheduleMetadataAndSpatialWarmup(baseW, baseH);
               if (distanceFromCenter === 0 && nativeRendered) {
                 triggerNativePdfPrerender({
                   nativeSafUri,
@@ -822,14 +874,57 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     };
 
     useEffect(() => {
-      if (!pacerEnabled || !displayViewport) {
+      const needsWords = pacerEnabled || Boolean(bionicReading?.enabled);
+      if (!needsWords || !displayViewport) {
         setPacerWords([]);
         return;
       }
+
+      const hydrateId = `${bookId}|${pageNumber}`;
+      if (hydratedKeyRef.current !== hydrateId) {
+        let cancelled = false;
+        void (async () => {
+          let metaPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
+          try {
+            metaPage = await pdfDoc.getPage(pageNumber);
+            if (cancelled) return;
+            const metaBaseVp = metaPage.getViewport({ scale: 1 });
+            const textContent = await metaPage.getTextContent();
+            if (cancelled) return;
+            const items = extractCanonicalPositionedTextItems(metaBaseVp, textContent.items);
+            if (hydratedKeyRef.current !== hydrateId) {
+              pageTextItemsRef.current = items;
+              spatialIndexCacheRef.current = null;
+              hydratedKeyRef.current = hydrateId;
+              setTextVersion((v) => v + 1);
+            }
+          } catch {
+            // Ignore cancelled eager extraction on rapid scroll
+          } finally {
+            metaPage?.cleanup();
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }
+
       const words = getSpatialIndex().words;
       setPacerWords(words);
-      onPacerPageWordsChange?.(pageNumber, words);
-    }, [pacerEnabled, textVersion, displayViewport, pageNumber, getSpatialIndex, onPacerPageWordsChange]);
+      if (pacerEnabled || bionicReading?.enabled) {
+        onPacerPageWordsChange?.(pageNumber, words);
+      }
+    }, [
+      pacerEnabled,
+      bionicReading?.enabled,
+      textVersion,
+      displayViewport,
+      bookId,
+      pageNumber,
+      pdfDoc,
+      getSpatialIndex,
+      onPacerPageWordsChange,
+    ]);
 
     const lastPacerFocusNonceRef = useRef<number>(pacerFocusNonce);
 
@@ -945,6 +1040,19 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             coldPainted && !isEinkReader ? 'vade-page-reveal' : ''
           }`}
         />
+        {displayViewport && bionicReading?.enabled && pacerWords.length > 0 && (
+          <ReaderPdfBionicOverlay
+            pageViewport={displayViewport}
+            pdfCanvasRef={canvasRef}
+            words={pacerWords}
+            bionicConfig={bionicReading}
+            paperMode={paperMode}
+            bitmapRevision={bitmapRevision}
+            pacerEnabled={pacerEnabled}
+            pacerActiveWordIndex={pacerActiveWordIndex}
+            pacerChunkSize={pacerChunkSize}
+          />
+        )}
         {displayViewport && (
           <ReaderAnnotationLayer
             pageViewport={displayViewport}
@@ -1018,6 +1126,7 @@ VerticalPageTile.displayName = 'VerticalPageTile';
 export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> = ({
   pdfDoc,
   bookId,
+  bookTitle,
   nativeSafUri,
   totalPages,
   currentPage,
@@ -1034,6 +1143,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   tool = 'read',
   activeSelectionPage = null,
   selectionClearNonce = 0,
+  bionicReading,
   pacerEnabled = false,
   pacerChunkSize = 1,
   pacerActivePage = null,
@@ -1710,6 +1820,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         <div ref={visibleClusterRef} className="w-fit min-w-full flex flex-col items-center">
           {visiblePageNumbers.map((p) => {
             const openingTopic = topicBreaks.topicByStartPage.get(p);
+            const activeTileTopicTitle = findTopicForPage(topics, p)?.title;
             return (
               <React.Fragment key={p}>
                 {openingTopic && (
@@ -1728,6 +1839,8 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                   <VerticalPageTile
                     pdfDoc={pdfDoc}
                     bookId={bookId}
+                    bookTitle={bookTitle}
+                    topicTitle={activeTileTopicTitle}
                     nativeSafUri={nativeSafUri}
                     pageNumber={p}
                     distanceFromCenter={Math.abs(p - windowCenterPage)}
@@ -1746,6 +1859,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     tool={tool}
                     activeSelectionPage={activeSelectionPage}
                     selectionClearNonce={selectionClearNonce}
+                    bionicReading={bionicReading}
                     pacerEnabled={pacerEnabled}
                     pacerChunkSize={pacerChunkSize}
                     pacerActiveWordIndex={pacerEnabled && pacerActivePage === p ? pacerActiveWordIndex : null}

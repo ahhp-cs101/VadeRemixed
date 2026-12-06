@@ -304,32 +304,49 @@ export function splitTextIntoWordTokens(text: string): TextWordToken[] {
   });
 }
 
+export interface PacerWordTokenLike {
+  text: string;
+  isBodyContent?: boolean;
+}
+
 /**
- * Finds the first readable word index on a page, or null if scanned / empty.
+ * True when a token represents genuine page body content rather than standalone
+ * punctuation or running margin chrome (headers, footers, page numbers, watermarks).
+ */
+export function isPacerBodyWord(token: PacerWordTokenLike): boolean {
+  return token.isBodyContent !== false && isReadableWordToken(token.text);
+}
+
+/**
+ * Finds the first readable body content word index on a page, or null if scanned / margin-only.
  */
 export function findFirstReadableWordIndex(
-  tokens: ReadonlyArray<{ text: string }>
+  tokens: ReadonlyArray<PacerWordTokenLike>
 ): number | null {
   for (let i = 0; i < tokens.length; i++) {
-    if (isReadableWordToken(tokens[i].text)) return i;
+    if (isPacerBodyWord(tokens[i])) return i;
   }
   return null;
 }
 
 /**
- * Resolves up to `chunkSize` readable word indices starting at `startIndex`
- * (scanning forward past any non-readable punctuation separators).
+ * Resolves up to `chunkSize` readable body words starting at `startIndex`.
+ * If `startIndex` explicitly targets a filtered margin word via manual tap override,
+ * returns `[safeStart]` so the user sees immediate visual glow feedback there.
  */
 export function resolveReadableWordRange(
-  tokens: ReadonlyArray<{ text: string }>,
+  tokens: ReadonlyArray<PacerWordTokenLike>,
   startIndex: number,
   chunkSize: PacerChunkSize
 ): number[] {
   if (tokens.length === 0) return [];
   const safeStart = Math.max(0, Math.min(tokens.length - 1, Math.round(startIndex)));
+  if (tokens[safeStart].isBodyContent === false && isReadableWordToken(tokens[safeStart].text)) {
+    return [safeStart];
+  }
   const out: number[] = [];
   for (let i = safeStart; i < tokens.length && out.length < chunkSize; i++) {
-    if (isReadableWordToken(tokens[i].text)) {
+    if (isPacerBodyWord(tokens[i])) {
       out.push(i);
     }
   }
@@ -337,35 +354,40 @@ export function resolveReadableWordRange(
 }
 
 /**
- * Computes the next readable chunk start index in forward (+1) or backward (-1)
- * reading order, returning `null` when crossing a page boundary.
+ * Computes the next readable body chunk start index in forward (+1) or backward (-1)
+ * reading order, skipping non-readable punctuation and filtered margin chrome and
+ * returning `null` when crossing a page boundary.
  */
 export function findNextReadableWordIndex(
-  tokens: ReadonlyArray<{ text: string }>,
+  tokens: ReadonlyArray<PacerWordTokenLike>,
   currentStartIndex: number,
   direction: 1 | -1,
   chunkSize: PacerChunkSize
 ): number | null {
   if (tokens.length === 0) return null;
   if (direction === 1) {
-    const curChunk = resolveReadableWordRange(tokens, currentStartIndex, chunkSize);
+    const clampedCur = Math.max(0, Math.min(tokens.length - 1, Math.round(currentStartIndex)));
+    const curIsFilteredOverride = tokens[clampedCur]?.isBodyContent === false;
+    const curChunk = curIsFilteredOverride
+      ? [clampedCur]
+      : resolveReadableWordRange(tokens, clampedCur, chunkSize);
     const searchFrom =
       curChunk.length > 0
         ? curChunk[curChunk.length - 1] + 1
-        : Math.max(0, currentStartIndex + 1);
+        : Math.max(0, clampedCur + 1);
     for (let i = searchFrom; i < tokens.length; i++) {
-      if (isReadableWordToken(tokens[i].text)) {
+      if (isPacerBodyWord(tokens[i])) {
         return i;
       }
     }
     return null;
   }
 
-  // Backward step: collect up to `chunkSize` readable words strictly before `currentStartIndex`
+  // Backward step: collect up to `chunkSize` readable body words strictly before `currentStartIndex`
   const clampedStart = Math.min(tokens.length, Math.max(0, currentStartIndex));
   const collected: number[] = [];
   for (let i = clampedStart - 1; i >= 0 && collected.length < chunkSize; i--) {
-    if (isReadableWordToken(tokens[i].text)) {
+    if (isPacerBodyWord(tokens[i])) {
       collected.push(i);
     }
   }
@@ -374,17 +396,17 @@ export function findNextReadableWordIndex(
 }
 
 /**
- * Resolves the starting index of the final chunk on a page (used when stepping
+ * Resolves the starting index of the final body chunk on a page (used when stepping
  * backward onto the previous page).
  */
 export function findLastReadableChunkStartIndex(
-  tokens: ReadonlyArray<{ text: string }>,
+  tokens: ReadonlyArray<PacerWordTokenLike>,
   chunkSize: PacerChunkSize
 ): number | null {
   if (tokens.length === 0) return null;
   const collected: number[] = [];
   for (let i = tokens.length - 1; i >= 0 && collected.length < chunkSize; i--) {
-    if (isReadableWordToken(tokens[i].text)) {
+    if (isPacerBodyWord(tokens[i])) {
       collected.push(i);
     }
   }
@@ -470,3 +492,238 @@ export function getWordGlowThemeSpec(paperMode: ReaderPaperMode): WordGlowThemeS
     isEink: false,
   };
 }
+
+export interface PdfBionicRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  wordIndex: number;
+}
+
+export interface PdfBionicPageGeometry {
+  stemRects: PdfBionicRect[];
+  suffixRects: PdfBionicRect[];
+}
+
+export interface PdfBionicThemeSpec {
+  suffixVeilRgba: string;
+  stemAlpha: number;
+  stemOffsetsCssPx: ReadonlyArray<{ dx: number; dy: number }>;
+  blendMode: 'darken' | 'lighten';
+  isEink: boolean;
+}
+
+export interface PdfBionicWordLike {
+  text: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  isBodyContent?: boolean;
+}
+
+function estimateBionicCharWeight(ch: string): number {
+  if (ch === ' ' || ch === '\u00A0') return 0.28;
+  if (
+    ch === 'i' ||
+    ch === 'l' ||
+    ch === 'I' ||
+    ch === '.' ||
+    ch === ',' ||
+    ch === ':' ||
+    ch === ';' ||
+    ch === '\'' ||
+    ch === '!' ||
+    ch === '|'
+  ) {
+    return 0.30;
+  }
+  if (
+    ch === 'f' ||
+    ch === 'j' ||
+    ch === 'r' ||
+    ch === 't' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '-' ||
+    ch === '/'
+  ) {
+    return 0.38;
+  }
+  if (ch === 'm' || ch === 'w') return 0.80;
+  if (ch === 'M' || ch === 'W' || ch === '—' || ch === '%') return 0.92;
+  if (ch >= 'A' && ch <= 'Z') return 0.72;
+  return 0.52;
+}
+
+/**
+ * Computes proportional PDF user-space bounding rectangles for Bionic word stems
+ * and optional softened word endings across every readable word on a PDF page.
+ * Exempt word indices (e.g. active Word Glow chunk) skip suffix softening so
+ * the illuminated phrase always stays at full crispness.
+ */
+export function computePdfWordsBionicGeometry(
+  words: ReadonlyArray<PdfBionicWordLike>,
+  strength: BionicStrength,
+  dimSuffix: boolean,
+  exemptIndices?: ReadonlySet<number>
+): PdfBionicPageGeometry {
+  if (words.length === 0) {
+    return { stemRects: [], suffixRects: [] };
+  }
+
+  const stemRects: PdfBionicRect[] = [];
+  const suffixRects: PdfBionicRect[] = [];
+
+  for (let wordIdx = 0; wordIdx < words.length; wordIdx++) {
+    const w = words[wordIdx];
+    if (w.isBodyContent === false) continue;
+    const spanW = w.x2 - w.x1;
+    const spanH = w.y2 - w.y1;
+    if (!w.text || spanW <= 0.5 || spanH <= 0.5) continue;
+
+    const split = computeBionicSplit(w.text, strength);
+    if (!split.isReadable || split.segments.length === 0) continue;
+
+    const totalLen = w.text.length;
+    const cumWeights = new Float64Array(totalLen + 1);
+    for (let i = 0; i < totalLen; i++) {
+      cumWeights[i + 1] = cumWeights[i] + estimateBionicCharWeight(w.text[i]);
+    }
+    const totalWeight = cumWeights[totalLen] || 1;
+    const isExempt = Boolean(exemptIndices?.has(wordIdx));
+
+    let cursor = split.leading.length;
+    for (const seg of split.segments) {
+      if (seg.prefix.length > 0) {
+        const nextCursor = cursor + seg.prefix.length;
+        const rx1 = w.x1 + spanW * (cumWeights[cursor] / totalWeight);
+        const rx2 = w.x1 + spanW * (cumWeights[nextCursor] / totalWeight);
+        if (rx2 - rx1 > 0.4) {
+          stemRects.push({
+            x1: rx1,
+            y1: w.y1,
+            x2: rx2,
+            y2: w.y2,
+            wordIndex: wordIdx,
+          });
+        }
+        cursor = nextCursor;
+      }
+
+      if (seg.suffix.length > 0) {
+        const nextCursor = cursor + seg.suffix.length;
+        if (dimSuffix && !isExempt) {
+          const rx1 = w.x1 + spanW * (cumWeights[cursor] / totalWeight);
+          const rx2 = w.x1 + spanW * (cumWeights[nextCursor] / totalWeight);
+          if (rx2 - rx1 > 0.4) {
+            suffixRects.push({
+              x1: rx1,
+              y1: w.y1,
+              x2: rx2,
+              y2: w.y2,
+              wordIndex: wordIdx,
+            });
+          }
+        }
+        cursor = nextCursor;
+      }
+
+      if (seg.sep.length > 0) {
+        cursor += seg.sep.length;
+      }
+    }
+  }
+
+  return { stemRects, suffixRects };
+}
+
+/**
+ * Serializes axis-aligned PDF bounding rects into a single SVG `<path d="..." />`
+ * string in viewport CSS pixels so hundreds of words render in one composited node.
+ */
+export function buildPdfBionicSvgRectPath(
+  rects: ReadonlyArray<PdfBionicRect>,
+  pageViewport: { pdfHeight: number; scale: number },
+  padX = 0.4,
+  padY = 0.3
+): string {
+  if (rects.length === 0) return '';
+  const { pdfHeight, scale } = pageViewport;
+  const parts: string[] = [];
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const x = r.x1 * scale - padX;
+    const y = (pdfHeight - r.y2) * scale - padY;
+    const w = Math.max(1, (r.x2 - r.x1) * scale + padX * 2);
+    const h = Math.max(2, (r.y2 - r.y1) * scale + padY * 2);
+    parts.push(
+      `M${x.toFixed(1)},${y.toFixed(1)}h${w.toFixed(1)}v${h.toFixed(1)}h${(-w).toFixed(1)}z`
+    );
+  }
+  return parts.join('');
+}
+
+/**
+ * Theme-accurate Bionic PDF rendering spec across all 4 display themes:
+ * Daylight (`paper`), Night Call (`night`), Light E-Ink (`eink`), and Dark E-Ink (`eink-dark`).
+ */
+export function getPdfBionicThemeSpec(
+  paperMode: ReaderPaperMode,
+  strength: BionicStrength
+): PdfBionicThemeSpec {
+  const stemOffsetsCssPx =
+    strength === 'strong'
+      ? [
+          { dx: 0.62, dy: 0 },
+          { dx: 0.34, dy: 0.24 },
+          { dx: -0.18, dy: 0 },
+        ]
+      : strength === 'subtle'
+      ? [{ dx: 0.32, dy: 0 }]
+      : [
+          { dx: 0.46, dy: 0 },
+          { dx: -0.14, dy: 0.16 },
+        ];
+
+  const stemAlpha = strength === 'strong' ? 0.96 : strength === 'subtle' ? 0.72 : 0.88;
+
+  if (paperMode === 'eink') {
+    return {
+      suffixVeilRgba: 'rgba(255, 255, 255, 0.34)',
+      stemAlpha,
+      stemOffsetsCssPx,
+      blendMode: 'darken',
+      isEink: true,
+    };
+  }
+  if (paperMode === 'eink-dark') {
+    return {
+      suffixVeilRgba: 'rgba(0, 0, 0, 0.42)',
+      stemAlpha,
+      stemOffsetsCssPx,
+      blendMode: 'lighten',
+      isEink: true,
+    };
+  }
+  if (paperMode === 'night') {
+    return {
+      suffixVeilRgba: 'rgba(28, 31, 34, 0.46)',
+      stemAlpha,
+      stemOffsetsCssPx,
+      blendMode: 'lighten',
+      isEink: false,
+    };
+  }
+  return {
+    suffixVeilRgba: 'rgba(255, 255, 255, 0.44)',
+    stemAlpha,
+    stemOffsetsCssPx,
+    blendMode: 'darken',
+    isEink: false,
+  };
+}
+

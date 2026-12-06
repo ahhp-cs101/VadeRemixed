@@ -24,6 +24,7 @@ import type {
   TopicSection,
 } from '../../types/vade';
 import { buildTopicBreakIndex } from '../../lib/topicBreaks';
+import { findTopicForPage } from '../../lib/topicEngine';
 import {
   extractTextForPositionedRects,
   matchSelectedTextToPdfRects,
@@ -74,6 +75,7 @@ export interface ReflowCreateAnnotationInput {
 interface ReaderReflowViewProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  bookTitle?: string;
   totalPages: number;
   currentPage: number;
   paperMode: ReaderPaperMode;
@@ -393,6 +395,7 @@ function renderAnnotatedRuns(
 export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
   pdfDoc,
   bookId,
+  bookTitle,
   totalPages,
   currentPage,
   paperMode,
@@ -578,7 +581,11 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
       const targetDoc = pdfDoc;
       inflightRef.current.add(pageNum);
       try {
-        const res = await extractPdfPageReflowContent(targetDoc, pageNum, bookId);
+        const topicTitle = findTopicForPage(topics, pageNum)?.title;
+        const res = await extractPdfPageReflowContent(targetDoc, pageNum, bookId, {
+          bookTitle,
+          topicTitle,
+        });
         if (activeDocRef.current !== targetDoc) return;
         const cache = cacheRef.current;
         cache.set(pageNum, {
@@ -620,7 +627,7 @@ export const ReaderReflowView: React.FC<ReaderReflowViewProps> = ({
         }
       }
     },
-    [pdfDoc, bookId, totalPages, currentPage]
+    [pdfDoc, bookId, bookTitle, topics, totalPages, currentPage]
   );
 
   // Sync window when user jumps programmatically (TOC, scrubber, Next/Prev, Search)

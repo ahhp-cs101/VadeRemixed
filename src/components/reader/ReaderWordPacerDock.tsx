@@ -120,7 +120,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
               className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${playBtnClass}`}
             >
               <SkipForward className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Next Page</span>
+              <span>Skip to Text</span>
             </button>
           )}
         </div>

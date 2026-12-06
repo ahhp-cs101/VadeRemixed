@@ -13,9 +13,10 @@ import {
   type IndexedPdfWord,
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
-import type { PacerChunkSize } from '../../lib/bionicReading';
+import type { BionicReadingConfig, PacerChunkSize } from '../../lib/bionicReading';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { ReaderAnnotationLayer, type PageViewportMetrics } from './ReaderAnnotationLayer';
+import { ReaderPdfBionicOverlay } from './ReaderPdfBionicOverlay';
 import { ReaderPdfWordGlowOverlay } from './ReaderPdfWordGlowOverlay';
 import {
   ReaderSelectionOverlay,
@@ -26,6 +27,8 @@ import type { ReaderTool } from './highlightPalette';
 interface ReaderSpreadSecondaryPageProps {
   pdfDoc: PDFDocumentProxy;
   bookId: string;
+  bookTitle?: string;
+  topicTitle?: string;
   pageNumber: number;
   targetWidth: number;
   zoom: number;
@@ -40,6 +43,7 @@ interface ReaderSpreadSecondaryPageProps {
   isEinkReader: boolean;
   isDarkEink?: boolean;
   nightPaper: boolean;
+  bionicReading?: BionicReadingConfig;
   pacerEnabled?: boolean;
   pacerChunkSize?: PacerChunkSize;
   pacerActiveWordIndex?: number | null;
@@ -67,6 +71,8 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
   ({
     pdfDoc,
     bookId,
+    bookTitle,
+    topicTitle,
     pageNumber,
     targetWidth,
     zoom,
@@ -81,6 +87,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     isEinkReader,
     isDarkEink = false,
     nightPaper,
+    bionicReading,
     pacerEnabled = false,
     pacerChunkSize = 1,
     pacerActiveWordIndex = null,
@@ -104,12 +111,18 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     const [embeddedAnnots, setEmbeddedAnnots] = useState<PdfAnnotation[]>([]);
     const [links, setLinks] = useState<PdfInternalLink[]>([]);
     const [textVersion, setTextVersion] = useState(0);
+    const [bitmapRevision, setBitmapRevision] = useState(0);
     const [pacerWords, setPacerWords] = useState<IndexedPdfWord[]>([]);
+    const eagerHydrateRef = useRef(Boolean(pacerEnabled || bionicReading?.enabled));
+    eagerHydrateRef.current = Boolean(pacerEnabled || bionicReading?.enabled);
 
     const pageTextItemsRef = useRef<PositionedPdfTextItem[]>([]);
     const spatialIndexCacheRef = useRef<{
       itemsRef: PositionedPdfTextItem[];
       pdfWidth: number;
+      pdfHeight: number;
+      bookTitle?: string;
+      topicTitle?: string;
       index: PageWordSpatialIndex;
     } | null>(null);
     const longPressTimerRef = useRef<number | null>(null);
@@ -158,15 +171,34 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     const getSpatialIndex = useCallback((): PageWordSpatialIndex => {
       const vp = viewportRef.current;
       const pdfWidth = vp?.pdfWidth ?? 612;
+      const pdfHeight = vp?.pdfHeight ?? 792;
       const items = pageTextItemsRef.current;
       const cached = spatialIndexCacheRef.current;
-      if (cached && cached.itemsRef === items && cached.pdfWidth === pdfWidth) {
+      if (
+        cached &&
+        cached.itemsRef === items &&
+        cached.pdfWidth === pdfWidth &&
+        cached.pdfHeight === pdfHeight &&
+        cached.bookTitle === bookTitle &&
+        cached.topicTitle === topicTitle
+      ) {
         return cached.index;
       }
-      const index = buildPageWordSpatialIndex(items, pdfWidth);
-      spatialIndexCacheRef.current = { itemsRef: items, pdfWidth, index };
+      const index = buildPageWordSpatialIndex(items, pdfWidth, {
+        pdfHeight,
+        bookTitle,
+        topicTitle,
+      });
+      spatialIndexCacheRef.current = {
+        itemsRef: items,
+        pdfWidth,
+        pdfHeight,
+        bookTitle,
+        topicTitle,
+        index,
+      };
       return index;
-    }, []);
+    }, [bookTitle, topicTitle]);
 
     useEffect(() => {
       let cancelled = false;
@@ -174,6 +206,8 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
       let hydrateTimer: number | null = null;
       setEmbeddedAnnots([]);
       setLinks([]);
+      setTextVersion(0);
+      setPacerWords([]);
       pageTextItemsRef.current = [];
       spatialIndexCacheRef.current = null;
       selectionOverlayRef.current?.clear();
@@ -214,6 +248,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
           await renderTask.promise;
           if (cancelled) return;
 
+          setBitmapRevision((v) => v + 1);
           setViewport({
             width: vp.width,
             height: vp.height,
@@ -252,7 +287,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
                 metaPage?.cleanup();
               }
             })();
-          }, 280);
+          }, eagerHydrateRef.current ? 16 : 280);
         } catch {
           // Ignore cancelled render tasks
         } finally {
@@ -268,14 +303,26 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     }, [pdfDoc, bookId, pageNumber, targetWidth, zoom, nativeAndroid, onEmbeddedAnnotsChange]);
 
     useEffect(() => {
-      if (!pacerEnabled || !viewport) {
+      const needsWords = pacerEnabled || Boolean(bionicReading?.enabled);
+      if (!needsWords || !viewport) {
         setPacerWords([]);
         return;
       }
+      if (textVersion === 0) return;
       const words = getSpatialIndex().words;
       setPacerWords(words);
-      onPacerPageWordsChange?.(pageNumber, words);
-    }, [pacerEnabled, textVersion, viewport, pageNumber, getSpatialIndex, onPacerPageWordsChange]);
+      if (pacerEnabled || bionicReading?.enabled) {
+        onPacerPageWordsChange?.(pageNumber, words);
+      }
+    }, [
+      pacerEnabled,
+      bionicReading?.enabled,
+      textVersion,
+      viewport,
+      pageNumber,
+      getSpatialIndex,
+      onPacerPageWordsChange,
+    ]);
 
     // Non-passive touch protection while dragging selection handles or swiping highlights
     useEffect(() => {
@@ -541,6 +588,27 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
               : ''
           }`}
         />
+        {viewport && bionicReading?.enabled && pacerWords.length > 0 && (
+          <ReaderPdfBionicOverlay
+            pageViewport={viewport}
+            pdfCanvasRef={canvasRef}
+            words={pacerWords}
+            bionicConfig={bionicReading}
+            paperMode={
+              isDarkEink
+                ? 'eink-dark'
+                : isEinkReader
+                ? 'eink'
+                : nightPaper
+                ? 'night'
+                : 'paper'
+            }
+            bitmapRevision={bitmapRevision}
+            pacerEnabled={pacerEnabled}
+            pacerActiveWordIndex={pacerActiveWordIndex}
+            pacerChunkSize={pacerChunkSize}
+          />
+        )}
         {viewport && (
           <ReaderAnnotationLayer
             pageViewport={viewport}

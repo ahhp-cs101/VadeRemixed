@@ -1,6 +1,7 @@
 import type { PdfRect } from '../types/vade';
 import type { PositionedPdfTextItem } from './pdfTextExtract';
 import { normalizeHighlightRects } from './annotationGeometry';
+import { classifyPageMarginChromeLines } from './pdfMarginChrome';
 
 /**
  * A word-level token in unscaled PDF user-space coordinates (origin bottom-left),
@@ -16,6 +17,14 @@ export interface IndexedPdfWord {
   /** 0 = full-width/single-column, 1 = left column, 2 = right column */
   column: 0 | 1 | 2;
   lineIndex: number;
+  /** True for page body text/headings; false for top/bottom running headers, footers, page numbers, watermarks */
+  isBodyContent?: boolean;
+}
+
+export interface PdfWordIndexOptions {
+  pdfHeight?: number;
+  bookTitle?: string;
+  topicTitle?: string;
 }
 
 export interface SelectionHandleAnchor {
@@ -43,6 +52,7 @@ interface RawWordBox {
   x2: number;
   y2: number;
   fontHeight: number;
+  isBodyContent?: boolean;
 }
 
 interface WordLine {
@@ -60,7 +70,7 @@ interface WordLine {
  * (Times, Helvetica, Sabon, Garamond). Scaling cumulative weights onto PDF.js's exact
  * `rawItem.width` snaps per-word highlight quads tightly onto printed glyphs.
  */
-function estimateCharAdvanceWeight(ch: string): number {
+export function estimateCharAdvanceWeight(ch: string): number {
   if (ch === ' ' || ch === '\u00A0') return 0.28;
   if (ch === 'i' || ch === 'l' || ch === 'I' || ch === '.' || ch === ',' || ch === ':' || ch === ';' || ch === '\'' || ch === '!' || ch === '|') {
     return 0.30;
@@ -355,23 +365,53 @@ function groupWordsIntoLines(words: RawWordBox[], column: 0 | 1 | 2): WordLine[]
  */
 export function buildReadingOrderWords(
   items: PositionedPdfTextItem[],
-  pdfWidth: number
+  pdfWidth: number,
+  options?: PdfWordIndexOptions
 ): IndexedPdfWord[] {
   const rawWords = extractRawWordBoxes(items);
   if (rawWords.length === 0) return [];
 
-  const gutterX = detectTwoColumnGutterX(rawWords, pdfWidth);
+  // Pre-classify full-page horizontal baseline bands so split top/bottom margin lines
+  // (e.g. left running book title + right page number) are evaluated together and tagged
+  // non-destructively with `isBodyContent = false`.
+  const preBaselineLines = groupWordsIntoLines(rawWords, 0);
+  const chromeLineIndices = classifyPageMarginChromeLines(
+    preBaselineLines.map((line) => ({
+      y1: line.y1,
+      y2: line.y2,
+      text: line.words.map((w) => w.text).join(' '),
+      fontSize:
+        line.words.reduce((sum, w) => sum + w.fontHeight, 0) /
+        Math.max(1, line.words.length),
+    })),
+    {
+      pageHeight: options?.pdfHeight,
+      bookTitle: options?.bookTitle,
+      topicTitle: options?.topicTitle,
+    }
+  );
+  for (let li = 0; li < preBaselineLines.length; li++) {
+    const isChrome = chromeLineIndices.has(li);
+    for (const w of preBaselineLines[li].words) {
+      w.isBodyContent = !isChrome;
+    }
+  }
+
+  const gutterSourceWords = rawWords.filter((w) => w.isBodyContent !== false);
+  const gutterX = detectTwoColumnGutterX(
+    gutterSourceWords.length >= 16 ? gutterSourceWords : rawWords,
+    pdfWidth
+  );
   const orderedLines: WordLine[] = [];
 
   if (gutterX === null) {
-    orderedLines.push(...groupWordsIntoLines(rawWords, 0));
+    orderedLines.push(...preBaselineLines);
   } else {
-    // First group all words by horizontal baseline to identify full-width titles/banners/captions
-    const allBaselineLines = groupWordsIntoLines(rawWords, 0);
+    // Use grouped full-page horizontal baselines to identify full-width titles/banners/captions
     const fullWidthBands: WordLine[] = [];
     const columnWords: RawWordBox[] = [];
 
-    for (const line of allBaselineLines) {
+    for (const line of preBaselineLines) {
       const crossesGutterWord = line.words.some((w) => w.x1 < gutterX - 2 && w.x2 > gutterX + 2);
       const hasLeft = line.words.some((w) => (w.x1 + w.x2) / 2 < gutterX);
       const hasRight = line.words.some((w) => (w.x1 + w.x2) / 2 >= gutterX);
@@ -445,6 +485,7 @@ export function buildReadingOrderWords(
         y2: w.y2,
         column: line.column,
         lineIndex: lineIdx,
+        isBodyContent: w.isBodyContent !== false,
       });
     }
   }
@@ -623,9 +664,10 @@ export interface SelectionPreviewGeometry {
  */
 export function buildPageWordSpatialIndex(
   items: PositionedPdfTextItem[],
-  pdfWidth: number
+  pdfWidth: number,
+  options?: PdfWordIndexOptions
 ): PageWordSpatialIndex {
-  const words = buildReadingOrderWords(items, pdfWidth);
+  const words = buildReadingOrderWords(items, pdfWidth, options);
   if (words.length === 0) return { words, bands: [] };
 
   const bands: WordLineBand[] = [];

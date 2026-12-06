@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BIONIC_READING_STORAGE_KEY,
+  buildPdfBionicSvgRectPath,
   clampPacerWpm,
   computeBionicSplit,
   computeFixationLength,
   computePacerChunkDwellMs,
+  computePdfWordsBionicGeometry,
   DEFAULT_BIONIC_CONFIG,
   DEFAULT_PACER_WPM,
   DEFAULT_WORD_PACER_CONFIG,
   findFirstReadableWordIndex,
   findLastReadableChunkStartIndex,
   findNextReadableWordIndex,
+  getPdfBionicThemeSpec,
   getWordGlowThemeSpec,
   isReadableWordToken,
   loadBionicConfig,
@@ -195,4 +198,60 @@ test('wordGlowThemeSpec: uses luminous halo on Daylight/Night and blur-free high
   assert.equal(einkDark.isEink, true);
   assert.equal(einkDark.strokeColor, '#FFFFFF');
   assert.equal(einkDark.shadowCss, 'none');
+});
+
+test('pdfBionicGeometry: computes ordered stem/suffix rects, compound splits, and Word Glow suffix exemptions', () => {
+  const words = [
+    { text: '—', x1: 40, y1: 700, x2: 48, y2: 712 },
+    { text: 'myocardial', x1: 60, y1: 700, x2: 140, y2: 712 },
+    { text: 'beta-blocker', x1: 150, y1: 700, x2: 240, y2: 712 },
+  ];
+
+  // With dimSuffix = true and no exemption: 1 stem + 1 suffix for 'myocardial', 2 stems + 2 suffixes for 'beta-blocker'
+  const full = computePdfWordsBionicGeometry(words, 'balanced', true);
+  assert.equal(full.stemRects.length, 3);
+  assert.equal(full.suffixRects.length, 3);
+  assert.equal(full.stemRects[0].wordIndex, 1);
+  assert.ok(full.stemRects[0].x1 >= 60 && full.stemRects[0].x2 < full.suffixRects[0].x2);
+  assert.ok(Math.abs(full.stemRects[0].x2 - full.suffixRects[0].x1) < 0.01);
+
+  // Exempting active Word Glow index 1 ('myocardial') skips its suffix softening while keeping stems darkened
+  const exemptGlow = computePdfWordsBionicGeometry(words, 'balanced', true, new Set([1]));
+  assert.equal(exemptGlow.stemRects.length, 3);
+  assert.equal(exemptGlow.suffixRects.length, 2);
+  assert.ok(exemptGlow.suffixRects.every((r) => r.wordIndex !== 1));
+
+  // Disabling dimSuffix suppresses all suffix veils while retaining darkened stems
+  const stemsOnly = computePdfWordsBionicGeometry(words, 'strong', false);
+  assert.equal(stemsOnly.stemRects.length, 3);
+  assert.equal(stemsOnly.suffixRects.length, 0);
+
+  // SVG rect path serialization flips Y cleanly from PDF bottom-up space to top-down CSS pixels
+  const pathD = buildPdfBionicSvgRectPath(
+    [{ x1: 100, y1: 688, x2: 140, y2: 700, wordIndex: 0 }],
+    { pdfHeight: 800, scale: 2 },
+    0,
+    0
+  );
+  assert.equal(pathD, 'M200.0,200.0h80.0v24.0h-80.0z');
+});
+
+test('pdfBionicThemeSpec: adapts blend modes, suffix veils, and stem passes across all 4 themes', () => {
+  const paper = getPdfBionicThemeSpec('paper', 'balanced');
+  const night = getPdfBionicThemeSpec('night', 'balanced');
+  const eink = getPdfBionicThemeSpec('eink', 'subtle');
+  const einkDark = getPdfBionicThemeSpec('eink-dark', 'strong');
+
+  assert.equal(paper.blendMode, 'darken');
+  assert.equal(paper.isEink, false);
+  assert.equal(eink.blendMode, 'darken');
+  assert.equal(eink.isEink, true);
+  assert.equal(night.blendMode, 'lighten');
+  assert.equal(night.isEink, false);
+  assert.equal(einkDark.blendMode, 'lighten');
+  assert.equal(einkDark.isEink, true);
+
+  assert.ok(eink.stemAlpha < paper.stemAlpha);
+  assert.ok(paper.stemAlpha < einkDark.stemAlpha);
+  assert.ok(eink.stemOffsetsCssPx.length < einkDark.stemOffsetsCssPx.length);
 });

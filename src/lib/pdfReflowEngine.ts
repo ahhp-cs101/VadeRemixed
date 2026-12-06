@@ -1,4 +1,10 @@
 import type { HighlightColor } from '../types/vade';
+import { classifyPageMarginChromeLines } from './pdfMarginChrome';
+
+export interface ReflowExtractionOptions {
+  bookTitle?: string;
+  topicTitle?: string;
+}
 
 /** Positioned text span extracted from a PDF page (origin bottom-left in PDF points). */
 export interface PositionedSpan {
@@ -876,12 +882,6 @@ function buildLinesFromSpans(
     const xRight = Math.max(...group.map((g) => g.x + getEffectiveSpanWidth(g)));
     const yFraction = pageHeight > 0 ? Math.max(0, Math.min(1, 1 - lineBaseY / pageHeight)) : 0;
 
-    // Filter out tiny isolated running headers/footers and bare page numbers
-    const isEdgeBand = yFraction < 0.055 || yFraction > 0.945;
-    if (isEdgeBand && (/^\d{1,4}$/.test(trimmed) || trimmed.length <= 42)) {
-      continue;
-    }
-
     let dominantFontKey: string | undefined;
     let bestFkCount = 0;
     for (const [fk, count] of fontKeyCounts.entries()) {
@@ -1018,19 +1018,46 @@ function detectTwoColumnLayout(
 function buildOrderedLinesForPage(
   validSpans: PositionedSpan[],
   pageWidth: number,
-  pageHeight: number
+  pageHeight: number,
+  options?: ReflowExtractionOptions
 ): ReflowLine[] {
   if (validSpans.length === 0) return [];
-  const medianSpanFont = computeMedianSpanFont(validSpans);
-  const layout = detectTwoColumnLayout(validSpans, pageWidth, pageHeight);
+  const fullPageRows = groupSpansIntoRows(validSpans);
+  const chromeRowIndices = classifyPageMarginChromeLines(
+    fullPageRows.map((row) => ({
+      y1: row.yMin,
+      y2: row.yMax,
+      text: row.text,
+      fontSize: row.maxFont,
+    })),
+    {
+      pageHeight,
+      bookTitle: options?.bookTitle,
+      topicTitle: options?.topicTitle,
+    }
+  );
+  const chromeSpans = new Set<PositionedSpan>();
+  for (const rowIdx of chromeRowIndices) {
+    const row = fullPageRows[rowIdx];
+    if (!row) continue;
+    for (const sp of row.spans) {
+      chromeSpans.add(sp);
+    }
+  }
+  const bodySpans =
+    chromeSpans.size > 0 ? validSpans.filter((sp) => !chromeSpans.has(sp)) : validSpans;
+  if (bodySpans.length === 0) return [];
+
+  const medianSpanFont = computeMedianSpanFont(bodySpans);
+  const layout = detectTwoColumnLayout(bodySpans, pageWidth, pageHeight);
 
   if (!layout.isTwoColumn) {
-    return buildLinesFromSpans(validSpans, pageHeight, 'full', medianSpanFont);
+    return buildLinesFromSpans(bodySpans, pageHeight, 'full', medianSpanFont);
   }
 
   // Split row-by-row using the verified vertical gutter so full-width headers/banners stay intact
   // while left & right columns read cleanly top-to-bottom.
-  const rows = groupSpansIntoRows(validSpans);
+  const rows = groupSpansIntoRows(bodySpans);
   const minGutterWidth = Math.max(11, pageWidth * 0.018);
   const topFullSpans: PositionedSpan[] = [];
   const bottomFullSpans: PositionedSpan[] = [];
@@ -1125,7 +1152,8 @@ function isCalloutPrefix(text: string): boolean {
  */
 export function buildReflowBlocksFromPositionedPage(
   page: PositionedPageInput,
-  figures: ReflowFigureInput[] = []
+  figures: ReflowFigureInput[] = [],
+  options?: ReflowExtractionOptions
 ): ReflowBlock[] {
   const { pageNumber, pageWidth, pageHeight, spans } = page;
   const suppressedRects = figures
@@ -1140,7 +1168,7 @@ export function buildReflowBlocksFromPositionedPage(
     return true;
   });
 
-  const orderedLines = buildOrderedLinesForPage(validSpans, pageWidth, pageHeight);
+  const orderedLines = buildOrderedLinesForPage(validSpans, pageWidth, pageHeight, options);
 
   // Compute median body font size, dominant body font key, body right edge, and typical line leading
   const bodyLines = orderedLines.filter((l) => l.text.length >= 24);

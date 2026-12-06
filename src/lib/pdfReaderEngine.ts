@@ -2003,7 +2003,8 @@ function transformRectWithMatrix(
 export async function extractPdfPageReflowContent(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
-  bookId?: string
+  bookId?: string,
+  options?: { bookTitle?: string; topicTitle?: string }
 ): Promise<{
   pageNumber: number;
   blocks: ReflowBlock[];
@@ -2246,7 +2247,7 @@ export async function extractPdfPageReflowContent(
     page.cleanup();
   }
 
-  const blocks = buildReflowBlocksFromPositionedPage(positioned, figures);
+  const blocks = buildReflowBlocksFromPositionedPage(positioned, figures, options);
   return {
     pageNumber,
     blocks,

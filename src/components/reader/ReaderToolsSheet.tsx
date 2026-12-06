@@ -581,27 +581,12 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
               </div>
             )}
 
-            {/* Inline Bionic Reading Configuration Strip (Reflow Mode typography) */}
+            {/* Inline Bionic Reading Configuration Strip (PDF Views & Reflow Mode) */}
             {bionicReading.enabled && (
               <div
                 data-testid="tools-bionic-panel"
                 className="rounded-xl border border-slate-200/90 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/80 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-2.5 space-y-2"
               >
-                {!reflowMode && (
-                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/70 dark:border-[#222B36] eink:border-black/25 eink-dark:border-white/25">
-                    <span className="text-[11px] text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
-                      Bionic text shapes live Reflow prose
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="tools-bionic-open-reflow"
-                      onClick={() => onSelectReadingMode('reflow')}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold whitespace-nowrap shrink-0"
-                    >
-                      Open Reflow
-                    </button>
-                  </div>
-                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">

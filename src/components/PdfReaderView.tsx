@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { PDFPageProxy } from 'pdfjs-dist';
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
   FilePlus2,
   Minimize2,
+  SkipForward,
   Undo2,
   X,
 } from 'lucide-react';
@@ -67,6 +69,7 @@ import {
   stepPdfZoom,
 } from '../lib/pdfZoom';
 import { evaluatePageSwipe } from '../lib/pdfSwipe';
+import { extractCanonicalPositionedTextItems } from '../lib/pdfCoordinateTransform';
 import {
   extractTextForPdfRects,
   type PositionedPdfTextItem,
@@ -134,6 +137,7 @@ import { ReaderVerticalScrollView } from './reader/ReaderVerticalScrollView';
 import { ReaderTopicDivider } from './reader/ReaderTopicDivider';
 import { ReaderCrossLookupDrawer } from './reader/ReaderCrossLookupDrawer';
 import { ReaderFocusRuler } from './reader/ReaderFocusRuler';
+import { ReaderPdfBionicOverlay } from './reader/ReaderPdfBionicOverlay';
 import { ReaderPdfWordGlowOverlay } from './reader/ReaderPdfWordGlowOverlay';
 import { ReaderWordPacerDock } from './reader/ReaderWordPacerDock';
 import {
@@ -503,6 +507,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const spatialIndexCacheRef = useRef<{
     itemsRef: PositionedPdfTextItem[];
     pdfWidth: number;
+    pdfHeight: number;
+    bookTitle?: string;
+    topicTitle?: string;
     index: PageWordSpatialIndex;
   } | null>(null);
   const activeSwipeHighlightPointerRef = useRef<number | null>(null);
@@ -539,18 +546,48 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     }
   }, []);
 
+  const bookTitleRef = useRef<string>(book.title);
+  bookTitleRef.current = book.title;
+  const bookTopicsRef = useRef<TopicSection[]>(book.topics);
+  bookTopicsRef.current = book.topics;
+
   const getPageSpatialIndex = useCallback((): PageWordSpatialIndex => {
     const vp = pageViewportRef.current;
     const pdfWidth = vp?.pdfWidth ?? 612;
+    const pdfHeight = vp?.pdfHeight ?? 792;
+    const bookTitle = bookTitleRef.current;
+    const topicTitle = findTopicForPage(
+      bookTopicsRef.current,
+      pageNumberRef.current,
+      activeTopicId
+    )?.title;
     const items = pageTextItemsRef.current;
     const cached = spatialIndexCacheRef.current;
-    if (cached && cached.itemsRef === items && cached.pdfWidth === pdfWidth) {
+    if (
+      cached &&
+      cached.itemsRef === items &&
+      cached.pdfWidth === pdfWidth &&
+      cached.pdfHeight === pdfHeight &&
+      cached.bookTitle === bookTitle &&
+      cached.topicTitle === topicTitle
+    ) {
       return cached.index;
     }
-    const index = buildPageWordSpatialIndex(items, pdfWidth);
-    spatialIndexCacheRef.current = { itemsRef: items, pdfWidth, index };
+    const index = buildPageWordSpatialIndex(items, pdfWidth, {
+      pdfHeight,
+      bookTitle,
+      topicTitle,
+    });
+    spatialIndexCacheRef.current = {
+      itemsRef: items,
+      pdfWidth,
+      pdfHeight,
+      bookTitle,
+      topicTitle,
+      index,
+    };
     return index;
-  }, []);
+  }, [activeTopicId]);
 
   // Drawers & Modals
   const [showToc, setShowToc] = useState(false);
@@ -733,6 +770,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     handleStepDocSearchMatch,
     textItemsVersion,
     textHydratedPage,
+    bitmapVersion,
   } = usePdfDocumentLifecycle({
     book,
     initialPage,
@@ -760,6 +798,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     lastAutoScrolledKeyRef,
     activeLinkLandingRef,
     setActiveLinkLanding,
+    eagerTextHydration: wordPacer.enabled || bionicReading.enabled,
     onPassivePageIndexed,
   });
 
@@ -1194,16 +1233,67 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     setPacerWordsVersion((v) => v + 1);
   }, [book.id]);
 
-  // Clear cached page words & re-anchor pacer when switching reading surface (Reflow / Vertical / Horizontal)
-  useEffect(() => {
+  // Synchronously clear stale page word maps BEFORE child surfaces mount when switching
+  // reading surface (Reflow / Vertical / Horizontal), never wiping child maps when toggling pacer.
+  const readingSurfaceKey = reflowMode ? 'reflow' : scrollMode;
+  const prevReadingSurfaceKeyRef = useRef<string>(readingSurfaceKey);
+  if (prevReadingSurfaceKeyRef.current !== readingSurfaceKey) {
+    prevReadingSurfaceKeyRef.current = readingSurfaceKey;
     pacerPageWordsRef.current.clear();
+    if (wordPacer.enabled) {
+      pacerPendingTargetRef.current = { page: pageNumberRef.current, edge: 'first' };
+    }
+  }
+
+  useEffect(() => {
     setPacerWordsVersion((v) => v + 1);
     if (!wordPacer.enabled) return;
     const anchorPage = pageNumberRef.current;
-    pacerPendingTargetRef.current = { page: anchorPage, edge: 'first' };
     setPacerActivePage(anchorPage);
-    setPacerActiveWordIndex(null);
-  }, [reflowMode, scrollMode, wordPacer.enabled]);
+    const existing = pacerPageWordsRef.current.get(anchorPage);
+    if (existing) {
+      pacerPendingTargetRef.current = null;
+      setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+    } else {
+      pacerPendingTargetRef.current = { page: anchorPage, edge: 'first' };
+      setPacerActiveWordIndex(null);
+    }
+  }, [readingSurfaceKey]);
+
+  // Re-anchor Word Glow onto the newly visible page when manually scrolling or flipping while paused
+  useEffect(() => {
+    if (!wordPacer.enabled || pacerIsPlaying) return;
+    const isVisible =
+      !reflowMode && scrollMode !== 'vertical'
+        ? effectiveTwoPageSpread && spreadPair.rightPage !== null
+          ? pacerActivePage === spreadPair.leftPage || pacerActivePage === spreadPair.rightPage
+          : pacerActivePage === primaryDisplayPage
+        : pacerActivePage === pageNumber;
+    if (isVisible) return;
+
+    const anchorPage =
+      !reflowMode && scrollMode !== 'vertical' ? primaryDisplayPage : pageNumber;
+    setPacerActivePage(anchorPage);
+    const existing = pacerPageWordsRef.current.get(anchorPage);
+    if (existing) {
+      pacerPendingTargetRef.current = null;
+      setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+    } else {
+      pacerPendingTargetRef.current = { page: anchorPage, edge: 'first' };
+      setPacerActiveWordIndex(null);
+    }
+  }, [
+    wordPacer.enabled,
+    pacerIsPlaying,
+    pacerActivePage,
+    pageNumber,
+    primaryDisplayPage,
+    effectiveTwoPageSpread,
+    spreadPair.leftPage,
+    spreadPair.rightPage,
+    reflowMode,
+    scrollMode,
+  ]);
 
   // Pause auto-pace timer cleanly while overlays, editors, search, or drawing tools are active
   useEffect(() => {
@@ -1244,11 +1334,13 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     []
   );
 
-  // Horizontal Page Flip primary page indexed words for Word Glow Pacer
+  // Horizontal Page Flip primary page indexed words for Bionic Reading & Word Glow Pacer
   const primaryPageWords = useMemo(() => {
     void textItemsVersion;
+    void book.title;
+    void currentTopic?.title;
     if (
-      !wordPacer.enabled ||
+      (!wordPacer.enabled && !bionicReading.enabled) ||
       reflowMode ||
       scrollMode === 'vertical' ||
       !displayPageViewport ||
@@ -1263,16 +1355,19 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     textItemsVersion,
     textHydratedPage,
     wordPacer.enabled,
+    bionicReading.enabled,
     reflowMode,
     scrollMode,
     displayPageViewport,
     primaryDisplayPage,
+    book.title,
+    currentTopic?.title,
     getPageSpatialIndex,
   ]);
 
   useEffect(() => {
     if (
-      !wordPacer.enabled ||
+      (!wordPacer.enabled && !bionicReading.enabled) ||
       reflowMode ||
       scrollMode === 'vertical' ||
       !displayPageViewport ||
@@ -1283,6 +1378,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     handlePacerPageWordsChange(primaryDisplayPage, primaryPageWords);
   }, [
     wordPacer.enabled,
+    bionicReading.enabled,
     reflowMode,
     scrollMode,
     displayPageViewport,
@@ -1626,6 +1722,83 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     updateWordPacer((prev) => ({ ...prev, enabled: false }));
   }, [updateWordPacer]);
 
+  const skipScanTokenRef = useRef<number>(0);
+  const handleSkipToNextReadablePage = useCallback(async () => {
+    if (!wordPacer.enabled && !bionicReading.enabled) return;
+    const maxPages = Math.max(1, totalPagesRef.current);
+    const anchorPage = wordPacer.enabled ? pacerActivePage : pageNumberRef.current;
+    const startFrom = Math.max(1, Math.min(maxPages, anchorPage + 1));
+    if (startFrom > maxPages) {
+      flashNotice('Reached end of book');
+      return;
+    }
+    const token = ++skipScanTokenRef.current;
+    let foundPage: number | null = null;
+
+    if (pdfDoc) {
+      for (let p = startFrom; p <= maxPages; p++) {
+        if (skipScanTokenRef.current !== token) return;
+        const cachedWords = pacerPageWordsRef.current.get(p);
+        if (cachedWords) {
+          if (findFirstReadableWordIndex(cachedWords) !== null) {
+            foundPage = p;
+            break;
+          }
+          continue;
+        }
+        let pdfPage: PDFPageProxy | null = null;
+        try {
+          pdfPage = await pdfDoc.getPage(p);
+          if (skipScanTokenRef.current !== token) return;
+          const baseVp = pdfPage.getViewport({ scale: 1 });
+          const tc = await pdfPage.getTextContent();
+          if (skipScanTokenRef.current !== token) return;
+          const positioned = extractCanonicalPositionedTextItems(baseVp, tc.items);
+          const pageTopicTitle = findTopicForPage(bookTopicsRef.current, p, activeTopicId)?.title;
+          const spatial = buildPageWordSpatialIndex(positioned, baseVp.width, {
+            pdfHeight: baseVp.height,
+            bookTitle: bookTitleRef.current,
+            topicTitle: pageTopicTitle,
+          });
+          const hasReadable = findFirstReadableWordIndex(spatial.words) !== null;
+          if (hasReadable) {
+            foundPage = p;
+            break;
+          }
+        } catch {
+          // Ignore unreadable page and keep scanning
+        } finally {
+          pdfPage?.cleanup();
+        }
+      }
+    } else {
+      foundPage = startFrom;
+    }
+
+    if (skipScanTokenRef.current !== token) return;
+    if (foundPage === null) {
+      flashNotice('No further pages with selectable text');
+      return;
+    }
+
+    if (wordPacer.enabled) {
+      setPacerActivePage(foundPage);
+      const existing = pacerPageWordsRef.current.get(foundPage);
+      if (existing) {
+        pacerPendingTargetRef.current = null;
+        setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+      } else {
+        pacerPendingTargetRef.current = { page: foundPage, edge: 'first' };
+        setPacerActiveWordIndex(null);
+      }
+      setPacerFocusNonce((n) => n + 1);
+    }
+    if (foundPage !== pageNumberRef.current) {
+      setPageNumber(foundPage);
+    }
+    flashNotice(`Skipped to p. ${foundPage} with selectable text`);
+  }, [wordPacer.enabled, bionicReading.enabled, pacerActivePage, pdfDoc, flashNotice]);
+
   const stepPacerRef = useRef(stepPacer);
   stepPacerRef.current = stepPacer;
   const togglePacerPlayRef = useRef(handleTogglePacerPlay);
@@ -1675,6 +1848,35 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     wordPacer.enabled &&
     Array.isArray(pacerActivePageWords) &&
     findFirstReadableWordIndex(pacerActivePageWords) === null;
+
+  const bionicHasScannedNoWords = useMemo(() => {
+    void pacerWordsVersion;
+    if (!bionicReading.enabled || wordPacer.enabled) return false;
+    if (!reflowMode && scrollMode !== 'vertical' && effectiveTwoPageSpread && spreadPair.rightPage !== null) {
+      const leftWords = pacerPageWordsRef.current.get(spreadPair.leftPage);
+      const rightWords = pacerPageWordsRef.current.get(spreadPair.rightPage);
+      return (
+        Array.isArray(leftWords) &&
+        findFirstReadableWordIndex(leftWords) === null &&
+        Array.isArray(rightWords) &&
+        findFirstReadableWordIndex(rightWords) === null
+      );
+    }
+    const targetPg = !reflowMode && scrollMode !== 'vertical' ? primaryDisplayPage : pageNumber;
+    const words = pacerPageWordsRef.current.get(targetPg);
+    return Array.isArray(words) && findFirstReadableWordIndex(words) === null;
+  }, [
+    bionicReading.enabled,
+    wordPacer.enabled,
+    reflowMode,
+    scrollMode,
+    effectiveTwoPageSpread,
+    spreadPair.leftPage,
+    spreadPair.rightPage,
+    primaryDisplayPage,
+    pageNumber,
+    pacerWordsVersion,
+  ]);
 
   // Sync pageNumber when parent jumps to a specific location (e.g. from Global Search),
   // ignoring echoes caused by our own debounced persistence flush
@@ -3908,6 +4110,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             <ReaderReflowView
               pdfDoc={pdfDoc}
               bookId={book.id}
+              bookTitle={book.title}
               totalPages={totalPages}
               currentPage={pageNumber}
               paperMode={paperMode}
@@ -4010,6 +4213,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             <ReaderVerticalScrollView
               pdfDoc={pdfDoc}
               bookId={book.id}
+              bookTitle={book.title}
               nativeSafUri={book.nativeSafUri}
               totalPages={totalPages}
               currentPage={pageNumber}
@@ -4026,6 +4230,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               tool={tool}
               activeSelectionPage={selectionDraft?.pageNumber ?? null}
               selectionClearNonce={selectionClearNonce}
+              bionicReading={bionicReading}
               pacerEnabled={wordPacer.enabled}
               pacerChunkSize={wordPacer.chunkSize}
               pacerActivePage={pacerActivePage}
@@ -4205,6 +4410,27 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               } ${tool !== 'read' ? 'pointer-events-none' : ''}`}
             />
 
+            {/* Bionic Reading Overlay (Darkened Stems + Softened Endings) on Horizontal Flip Primary Page */}
+            {displayPageViewport &&
+              bionicReading.enabled &&
+              primaryPageWords.length > 0 && (
+                <ReaderPdfBionicOverlay
+                  pageViewport={displayPageViewport}
+                  pdfCanvasRef={canvasRef}
+                  words={primaryPageWords}
+                  bionicConfig={bionicReading}
+                  paperMode={paperMode}
+                  bitmapRevision={bitmapVersion}
+                  pacerEnabled={wordPacer.enabled}
+                  pacerActiveWordIndex={
+                    wordPacer.enabled && pacerActivePage === primaryDisplayPage
+                      ? pacerActiveWordIndex
+                      : null
+                  }
+                  pacerChunkSize={wordPacer.chunkSize}
+                />
+              )}
+
             {/* Non-occluding mid-page passage / internal link / section start bookmark */}
             {headingMarkerFrac !== null && !markerDismissed && displayPageViewport && (() => {
               const isLinkLanding =
@@ -4342,6 +4568,10 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             <ReaderSpreadSecondaryPage
               pdfDoc={pdfDoc}
               bookId={book.id}
+              bookTitle={book.title}
+              topicTitle={
+                findTopicForPage(book.topics, spreadPair.rightPage, activeTopicId)?.title
+              }
               pageNumber={spreadPair.rightPage}
               targetWidth={Math.max(260, Math.min(Math.floor((containerWidth - 40) / 2), 680))}
               zoom={zoom}
@@ -4356,6 +4586,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               isEinkReader={isEinkReader}
               isDarkEink={isEinkDark}
               nightPaper={nightPaper}
+              bionicReading={bionicReading}
               pacerEnabled={wordPacer.enabled}
               pacerChunkSize={wordPacer.chunkSize}
               pacerActiveWordIndex={
@@ -4662,13 +4893,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         onToggleBionicReading={() => {
           updateBionicReading((prev) => {
             const nextEnabled = !prev.enabled;
-            flashNotice(
-              nextEnabled
-                ? reflowMode
-                  ? 'Bionic Reading ON'
-                  : 'Bionic Reading ON — open Reflow to read with bold fixation anchors'
-                : 'Bionic Reading OFF'
-            );
+            flashNotice(nextEnabled ? 'Bionic Reading ON' : 'Bionic Reading OFF');
             return { ...prev, enabled: nextEnabled };
           });
           keepChromeAwake();
@@ -4823,6 +5048,62 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }}
       />
 
+      {/* Scanned PDF Page Notice with One-Tap Skip when Bionic Reading is Active (without Word Glow Dock) */}
+      {!loadError &&
+        pdfDoc &&
+        bionicHasScannedNoWords &&
+        !showOverflowMenu &&
+        !selectionDraft &&
+        !activeAnnotNoteId &&
+        !reflowSelectionActive && (
+          <div
+            role="status"
+            data-testid="bionic-no-text-banner"
+            onClick={(e) => e.stopPropagation()}
+            className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] ${
+              effectiveChromeVisible
+                ? 'bottom-[calc(64px+max(0.45rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'bottom-[max(0.65rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]'
+            }`}
+          >
+            <div
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium ${
+                isEinkDark
+                  ? 'bg-black text-white border-[1.5px] border-white'
+                  : isEinkLight
+                  ? 'bg-white text-black border-[1.5px] border-black'
+                  : nightPaper
+                  ? 'bg-[#14191F]/95 text-slate-100 border border-[#2B3540] shadow-xl backdrop-blur-md'
+                  : 'bg-white/95 text-slate-900 border border-slate-200 shadow-xl backdrop-blur-md'
+              }`}
+            >
+              <span className="whitespace-nowrap">
+                No selectable text on page {pageNumber}
+              </span>
+              {pageNumber < totalPages && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleSkipToNextReadablePage();
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${
+                    isEinkDark
+                      ? 'bg-white text-black border border-white'
+                      : isEinkLight
+                      ? 'bg-black text-white border border-black'
+                      : nightPaper
+                      ? 'bg-[#4DA897] text-[#0B0E11] hover:bg-[#5DBBA9]'
+                      : 'bg-[#1E4D45] text-white hover:bg-[#173D37]'
+                  }`}
+                >
+                  <SkipForward className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Skip to Text</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
       {/* Thumb-Zone Floating Word Glow Pacer Transport Dock */}
       {!loadError && pdfDoc && (
         <ReaderWordPacerDock
@@ -4846,7 +5127,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               chunkSize: prev.chunkSize === 1 ? 2 : prev.chunkSize === 2 ? 3 : 1,
             }))
           }
-          onSkipToNextReadablePage={() => stepPacer(1)}
+          onSkipToNextReadablePage={() => {
+            void handleSkipToNextReadablePage();
+          }}
           onClose={handleCloseWordPacer}
         />
       )}

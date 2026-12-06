@@ -123,6 +123,7 @@ export interface UsePdfDocumentLifecycleOptions {
   lastAutoScrolledKeyRef: React.MutableRefObject<string | null>;
   activeLinkLandingRef: React.MutableRefObject<ActiveLinkLanding | null>;
   setActiveLinkLanding: React.Dispatch<React.SetStateAction<ActiveLinkLanding | null>>;
+  eagerTextHydration?: boolean;
   onPassivePageIndexed?: (bookId: string, pageNumber: number) => void;
 }
 
@@ -157,6 +158,7 @@ export function usePdfDocumentLifecycle({
   lastAutoScrolledKeyRef,
   activeLinkLandingRef,
   setActiveLinkLanding,
+  eagerTextHydration = false,
   onPassivePageIndexed,
 }: UsePdfDocumentLifecycleOptions) {
   const sourceKey = `${book.nativeSafUri ?? 'idb'}|${book.fileSizeBytes}`;
@@ -182,11 +184,15 @@ export function usePdfDocumentLifecycle({
   const currentTopicRef = useRef<TopicSection | undefined>(currentTopic);
   currentTopicRef.current = currentTopic;
 
+  const eagerTextHydrationRef = useRef<boolean>(eagerTextHydration);
+  eagerTextHydrationRef.current = eagerTextHydration;
+
   // Bounded LRU adjacent-page pre-render cache: max 3 pages on Android WebView, 5 on desktop
   const [lastRenderCacheHit, setLastRenderCacheHit] = useState<boolean>(false);
   const [cachedPagesList, setCachedPagesList] = useState<number[]>([]);
   const [textItemsVersion, setTextItemsVersion] = useState<number>(0);
   const [textHydratedPage, setTextHydratedPage] = useState<number | null>(null);
+  const [bitmapVersion, setBitmapVersion] = useState<number>(0);
   const prerenderCacheRef = useRef<PagePrerenderCache<CachedPdfPage> | null>(null);
   if (!prerenderCacheRef.current) {
     prerenderCacheRef.current = new PagePrerenderCache<CachedPdfPage>({
@@ -321,6 +327,7 @@ export function usePdfDocumentLifecycle({
     const isStale = () => signal.aborted || renderGenerationRef.current !== myGen;
 
     const populateTextLayerDom = (
+      hydratedPg: number,
       items: PositionedPdfTextItem[],
       viewportHeight: number,
       effectiveScale: number
@@ -328,7 +335,7 @@ export function usePdfDocumentLifecycle({
       const textLayer = textLayerRef.current;
       pageTextItemsRef.current = items;
       setTextItemsVersion((v) => v + 1);
-      setTextHydratedPage(lastRenderedPageRef.current);
+      setTextHydratedPage(hydratedPg);
       if (!textLayer) return;
       textLayer.replaceChildren();
       if (items.length === 0) return;
@@ -364,6 +371,7 @@ export function usePdfDocumentLifecycle({
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(entry.canvas, 0, 0);
+      setBitmapVersion((v) => v + 1);
     };
 
     /**
@@ -549,7 +557,7 @@ export function usePdfDocumentLifecycle({
       // Apply hydrated metadata to DOM & React state
       setEmbeddedPageAnnots(entry.embeddedAnnots);
       setPageLinks(entry.links);
-      populateTextLayerDom(entry.positionedItems, entry.viewportHeight, entry.scale);
+      populateTextLayerDom(safePage, entry.positionedItems, entry.viewportHeight, entry.scale);
       setCachedPagesList(prerenderCacheRef.current?.getCachedPages(renderKey) ?? []);
 
       return nowPerfMs() - tText0;
@@ -790,7 +798,12 @@ export function usePdfDocumentLifecycle({
 
         // Defer all non-visual work (crisp DPR upgrade if preview, text layer, links, embedded annots)
         // AND background prerendering behind a settle timer tied to AbortController + generation token
-        const settleDelay = paintedEntry.hydrated && !isRapidFlip ? 60 : NON_VISUAL_SETTLE_DELAY_MS;
+        const settleDelay =
+          paintedEntry.hydrated && !isRapidFlip
+            ? 16
+            : eagerTextHydrationRef.current && !isRapidFlip
+            ? 16
+            : NON_VISUAL_SETTLE_DELAY_MS;
         settleTimer = window.setTimeout(() => {
           void (async () => {
             if (isStale()) return;
@@ -1090,5 +1103,6 @@ export function usePdfDocumentLifecycle({
     handleStepDocSearchMatch,
     textItemsVersion,
     textHydratedPage,
+    bitmapVersion,
   };
 }
