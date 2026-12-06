@@ -45,7 +45,6 @@ import {
   saveCard,
   saveCardsBatch,
   saveLog,
-  savePdfBlob,
 } from '../lib/vadeStorage';
 import type { StorageHealthSummary } from '../lib/storageHygiene';
 import type { NotebookEntry } from '../lib/clinicalNotebook';
@@ -64,6 +63,11 @@ import {
   type UiTextScale,
 } from '../lib/ergonomicsPreferences';
 import {
+  loadFirstRunSetupCompleted,
+  saveFirstRunSetupCompleted,
+  shouldShowFirstRunSetup,
+} from '../lib/firstRunSetup';
+import {
   checkNativeSafUriAccessible,
   isNativeAndroid,
   syncNativeStudyWidget,
@@ -72,7 +76,6 @@ import {
 import type { CrossBookReturnEntry } from '../components/PdfReaderView';
 import { sharedPdfDocumentPool, type OpenReaderTab } from '../lib/pdfDocumentPool';
 
-const STARTER_BOOK_ID = 'vade_starter_anesthesia_v1';
 const MAX_OPEN_READER_TABS = 6;
 
 export interface ReaderSessionState {
@@ -126,6 +129,7 @@ export function useStudyWorkspace() {
   const [cards, setCards] = useState<StudyCard[]>([]);
   const [logs, setLogs] = useState<ReadingSessionLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [needsFirstRunSetup, setNeedsFirstRunSetup] = useState(false);
 
   const [uiTextScale, setUiTextScale] = useState<UiTextScale>(() => loadUiTextScale());
   const [readerHandedness, setReaderHandedness] = useState<ReaderHandedness>(() =>
@@ -220,7 +224,7 @@ export function useStudyWorkspace() {
     saveReaderHandedness(next);
   }, []);
 
-  // Bootstrap offline IndexedDB library & seed Anesthesia starter PDF on first launch
+  // Bootstrap offline IndexedDB library & evaluate first-run setup state
   useEffect(() => {
     let cancelled = false;
 
@@ -238,89 +242,28 @@ export function useStudyWorkspace() {
         if (cancelled) return;
         setStorageInfo(storage);
 
-        if (existingBooks.length === 0) {
-          const [{ buildStarterAnesthesiaPdf }, { analyzePdfStructure }] = await Promise.all([
-            import('../lib/pdfAnnotationWriter'),
-            import('../lib/pdfReaderEngine'),
-          ]);
-          const starterBytes = await buildStarterAnesthesiaPdf();
-          const starterBlob = new Blob([new Uint8Array(starterBytes)], {
-            type: 'application/pdf',
-          });
-          await savePdfBlob(STARTER_BOOK_ID, starterBlob);
+        const setupCompletedFlag = loadFirstRunSetupCompleted();
+        const hasExistingWorkspaceData =
+          existingBooks.length > 0 ||
+          existingCards.length > 0 ||
+          existingAnnots.length > 0;
 
-          const parsed = await analyzePdfStructure(STARTER_BOOK_ID, starterBlob);
-          const starterBook: TextbookMeta = {
-            id: STARTER_BOOK_ID,
-            title: 'Clinical Compendium of Anesthesia & Critical Care',
-            fileName: 'Anesthesia_Critical_Care_Compendium.pdf',
-            fileSizeBytes: starterBlob.size,
-            totalPages: parsed.totalPages,
-            addedAt: Date.now(),
-            isStarterBook: true,
-            detectionMethod: parsed.detectionMethod,
-            coreStartPage: parsed.coreStartPage,
-            coreEndPage: parsed.coreEndPage,
-            topics: parsed.topics,
-            unsavedAnnotationCount: 0,
-          };
-          await saveBookMeta(starterBook);
-
-          const now = Date.now();
-          const seedCards: StudyCard[] = [
-            {
-              id: 'seed_card_nmba',
-              bookId: STARTER_BOOK_ID,
-              bookTitle: starterBook.title,
-              topicId:
-                starterBook.topics.find((t) => !t.excluded)?.id ?? `${STARTER_BOOK_ID}_t_4`,
-              topicTitle: '1. Neuromuscular Blockade & Sugammadex Reversal',
-              pageNumber: 4,
-              front:
-                'What quantitative train-of-four (TOF) ratio defines adequate recovery from neuromuscular blockade, and why is tactile fade unreliable?',
-              back: 'Quantitative TOF ratio >= 0.90 at the adductor pollicis is required. Visual and tactile fade detection fails once the TOF ratio rises above ~0.40.',
-              createdAt: now - 86_400_000,
-              stabilityDays: 1,
-              difficulty: 4.5,
-              reps: 0,
-              lapses: 0,
-              dueAt: now - 1000,
-            },
-            {
-              id: 'seed_card_mh',
-              bookId: STARTER_BOOK_ID,
-              bookTitle: starterBook.title,
-              topicId: `${STARTER_BOOK_ID}_t_8`,
-              topicTitle: '5. Malignant Hyperthermia Crisis Protocol',
-              pageNumber: 12,
-              front:
-                'What is the earliest sensitive intraoperative sign of malignant hyperthermia and the initial IV dantrolene bolus?',
-              back: 'Unexplained steep rise in EtCO2 despite increased minute ventilation (do not wait for fever). Initial bolus: dantrolene 2.5 mg/kg IV rapid push.',
-              createdAt: now - 43_200_000,
-              stabilityDays: 1,
-              difficulty: 5.0,
-              reps: 0,
-              lapses: 0,
-              dueAt: now - 500,
-            },
-          ];
-
-          for (const c of seedCards) {
-            await saveCard(c);
-          }
-
-          if (!cancelled) {
-            setBooks([starterBook]);
-            setAllAnnotations(existingAnnots);
-            setCards(seedCards);
-            setLogs(existingLogs);
-          }
-        } else if (!cancelled) {
-          setBooks(existingBooks);
-          setAllAnnotations(existingAnnots);
-          setCards(existingCards);
-          setLogs(existingLogs);
+        if (hasExistingWorkspaceData && !setupCompletedFlag) {
+          saveFirstRunSetupCompleted(true);
         }
+
+        const showSetup = shouldShowFirstRunSetup({
+          existingBooksCount: existingBooks.length,
+          existingCardsCount: existingCards.length,
+          existingAnnotationsCount: existingAnnots.length,
+          setupCompletedFlag,
+        });
+
+        setBooks(existingBooks);
+        setAllAnnotations(existingAnnots);
+        setCards(existingCards);
+        setLogs(existingLogs);
+        setNeedsFirstRunSetup(showSetup);
       } catch (err) {
         console.error('Vade initialization error:', err);
       } finally {
@@ -334,6 +277,22 @@ export function useStudyWorkspace() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  const completeFirstRunSetup = useCallback(() => {
+    saveFirstRunSetupCompleted(true);
+    setNeedsFirstRunSetup(false);
+  }, []);
+
+  const reopenFirstRunSetup = useCallback(() => {
+    setReaderState(null);
+    setNeedsFirstRunSetup(true);
+  }, []);
+
+  const grantPersistentStorage = useCallback(async (): Promise<StorageQuotaInfo> => {
+    const info = await requestPersistentStorage();
+    setStorageInfo(info);
+    return info;
   }, []);
 
   // Storage hygiene, missing-PDF detection, and offline search index diagnostics.
@@ -1229,6 +1188,10 @@ export function useStudyWorkspace() {
     setLogs,
     logsRef,
     loading,
+    needsFirstRunSetup,
+    completeFirstRunSetup,
+    reopenFirstRunSetup,
+    grantPersistentStorage,
 
     // Display & Ergonomics
     displayTheme,

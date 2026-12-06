@@ -235,6 +235,7 @@ export function useRelinkAndRestore({
   const batchRelinkFolderInputRef = useRef<HTMLInputElement>(null);
   const batchRelinkResolveRef = useRef<((files: File[]) => void) | null>(null);
   const relinkTargetBookIdRef = useRef<string | null>(null);
+  const webTextbookDirHandleRef = useRef<BrowserDirectoryHandle | null>(null);
   const webBackupDirHandleRef = useRef<BrowserDirectoryHandle | null>(null);
   const startupAutoBackupAttemptedRef = useRef(false);
 
@@ -311,11 +312,14 @@ export function useRelinkAndRestore({
   );
 
   const handleImportFiles = useCallback(
-    async (fileList: FileList | File[]) => {
+    async (
+      fileList: FileList | File[],
+      options?: { suppressMetadataReview?: boolean }
+    ): Promise<number> => {
       const files = Array.from(fileList).filter(
         (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
       );
-      if (files.length === 0) return;
+      if (files.length === 0) return 0;
 
       const importedQueue: Array<{
         bookId: string;
@@ -406,14 +410,17 @@ export function useRelinkAndRestore({
 
       setImportingStatus(null);
       if (importedQueue.length > 0) {
-        const normalized = importedQueue.map((item, idx) => ({
-          ...item,
-          queueTotal: importedQueue.length,
-          queueIndex: idx + 1,
-        }));
-        setMetadataReviewQueue((prev) => [...prev, ...normalized]);
+        if (!options?.suppressMetadataReview) {
+          const normalized = importedQueue.map((item, idx) => ({
+            ...item,
+            queueTotal: importedQueue.length,
+            queueIndex: idx + 1,
+          }));
+          setMetadataReviewQueue((prev) => [...prev, ...normalized]);
+        }
         enqueueAutoIndexBooks?.(importedQueue.map((item) => item.bookId));
       }
+      return importedQueue.length;
     },
     [enqueueAutoIndexBooks, setBooks, setJobAlert, setStorageInfo]
   );
@@ -422,14 +429,15 @@ export function useRelinkAndRestore({
     async (
       picked: SafPickedPdf,
       autoOpen: boolean,
-      queueMeta?: { queueIndex: number; queueTotal: number }
+      queueMeta?: { queueIndex: number; queueTotal: number },
+      options?: { suppressMetadataReview?: boolean; suppressTabSwitch?: boolean }
     ): Promise<TextbookMeta | null> => {
       const existing = booksRef.current.find((b) => b.nativeSafUri === picked.uri);
       if (existing) {
         if (autoOpen) {
           const targetPage = existing.lastViewedPage ?? existing.coreStartPage;
           setReaderState({ bookId: existing.id, pageNumber: targetPage });
-        } else {
+        } else if (!options?.suppressTabSwitch) {
           setActiveTab('library');
         }
         return existing;
@@ -493,53 +501,71 @@ export function useRelinkAndRestore({
       setBooks((prev) => [newBook, ...prev]);
       enqueueAutoIndexBooks?.([newBook.id]);
 
-      setActiveTab('library');
-      setMetadataReviewQueue((prev) => [
-        ...prev,
-        {
-          bookId: newBook.id,
-          embeddedMetadata: analyzed.embeddedMetadata,
-          autoOpenAfterSave: autoOpen,
-          queueTotal: queueMeta?.queueTotal ?? 1,
-          queueIndex: queueMeta?.queueIndex ?? 1,
-        },
-      ]);
+      if (!options?.suppressTabSwitch) {
+        setActiveTab('library');
+      }
+      if (!options?.suppressMetadataReview) {
+        setMetadataReviewQueue((prev) => [
+          ...prev,
+          {
+            bookId: newBook.id,
+            embeddedMetadata: analyzed.embeddedMetadata,
+            autoOpenAfterSave: autoOpen,
+            queueTotal: queueMeta?.queueTotal ?? 1,
+            queueIndex: queueMeta?.queueIndex ?? 1,
+          },
+        ]);
+      }
       return newBook;
     },
     [booksRef, enqueueAutoIndexBooks, setActiveTab, setBooks, setReaderState]
   );
 
-  const handleNativeSafPick = useCallback(async () => {
-    try {
-      setImportingStatus('Opening Android document picker...');
-      const pickedList = await pickPdfsViaNativeSaf();
-      const total = pickedList.length;
-      for (let i = 0; i < total; i++) {
-        const item = pickedList[i];
-        setImportingStatus(
-          total > 1
-            ? `Importing ${i + 1}/${total}: ${item.fileName}...`
-            : `Importing ${item.fileName}...`
-        );
-        await importNativeSafPickedPdf(item, false, { queueIndex: i + 1, queueTotal: total });
+  const handleNativeSafPick = useCallback(
+    async (options?: {
+      suppressMetadataReview?: boolean;
+      suppressTabSwitch?: boolean;
+    }): Promise<number> => {
+      let importedCount = 0;
+      try {
+        setImportingStatus('Opening Android document picker...');
+        const pickedList = await pickPdfsViaNativeSaf();
+        const total = pickedList.length;
+        for (let i = 0; i < total; i++) {
+          const item = pickedList[i];
+          setImportingStatus(
+            total > 1
+              ? `Importing ${i + 1}/${total}: ${item.fileName}...`
+              : `Importing ${item.fileName}...`
+          );
+          const imported = await importNativeSafPickedPdf(
+            item,
+            false,
+            { queueIndex: i + 1, queueTotal: total },
+            options
+          );
+          if (imported) importedCount += 1;
+        }
+        void refreshStorageDiagnostics();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (!isUserCancelledSafError(err) && !/cancel/i.test(msg)) {
+          setJobAlert({
+            id: `saf-import-err-${Date.now()}`,
+            title: 'Android PDF Import Halted',
+            severity: 'error',
+            summary:
+              'Could not open one or more selected PDF files via Android Storage Access Framework.',
+            details: [msg || 'Permission denied or unreadable PDF'],
+          });
+        }
+      } finally {
+        setImportingStatus(null);
       }
-      void refreshStorageDiagnostics();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!isUserCancelledSafError(err) && !/cancel/i.test(msg)) {
-        setJobAlert({
-          id: `saf-import-err-${Date.now()}`,
-          title: 'Android PDF Import Halted',
-          severity: 'error',
-          summary:
-            'Could not open one or more selected PDF files via Android Storage Access Framework.',
-          details: [msg || 'Permission denied or unreadable PDF'],
-        });
-      }
-    } finally {
-      setImportingStatus(null);
-    }
-  }, [importNativeSafPickedPdf, refreshStorageDiagnostics, setJobAlert]);
+      return importedCount;
+    },
+    [importNativeSafPickedPdf, refreshStorageDiagnostics, setJobAlert]
+  );
 
   // Android Open-With / Share PDF Intent + Home-Screen Widget deep-link hooks
   useEffect(() => {
@@ -836,7 +862,11 @@ export function useRelinkAndRestore({
       try {
         if (isNativeAndroid()) {
           let scanned: { treeUri: string; folderName: string; files: SafPickedPdf[] } | null = null;
-          if (mode === 'saved_or_pick' && savedTextbookFolder?.treeUri) {
+          if (
+            mode === 'saved_or_pick' &&
+            savedTextbookFolder?.treeUri &&
+            !savedTextbookFolder.treeUri.startsWith('web-session://')
+          ) {
             try {
               setImportingStatus(`Scanning saved folder "${savedTextbookFolder.folderName}"…`);
               scanned = await scanSavedTextbookFolderViaNativeSaf(savedTextbookFolder.treeUri);
@@ -867,8 +897,20 @@ export function useRelinkAndRestore({
         }
 
         if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
-          setImportingStatus('Select your PDF textbooks folder…');
-          const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+          let dirHandle =
+            mode === 'saved_or_pick' ? webTextbookDirHandleRef.current : null;
+          if (!dirHandle) {
+            setImportingStatus('Select your PDF textbooks folder…');
+            dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+            webTextbookDirHandleRef.current = dirHandle;
+            const nextFolder: SavedTextbookFolder = {
+              treeUri: `web-session://${dirHandle.name}`,
+              folderName: dirHandle.name,
+              savedAt: Date.now(),
+            };
+            setSavedTextbookFolder(nextFolder);
+            saveSavedTextbookFolder(nextFolder);
+          }
           setImportingStatus(`Scanning "${dirHandle.name}" for PDFs…`);
           const candidates = await collectPdfsFromBrowserDirectory(dirHandle);
           return await runBatchRelinkWithCandidates(candidates);
@@ -926,6 +968,202 @@ export function useRelinkAndRestore({
       }
     },
     [missingPdfBookIds.size, runBatchRelinkWithCandidates, savedTextbookFolder, setJobAlert]
+  );
+
+  const handleGrantAndScanTextbookFolder = useCallback(async (): Promise<{
+    cancelled?: boolean;
+    folderName: string;
+    candidates: RelinkCandidateFile[];
+    autoRelinkedCount: number;
+    message: string;
+  }> => {
+    try {
+      let folderName = '';
+      let candidates: RelinkCandidateFile[] = [];
+
+      if (isNativeAndroid()) {
+        setImportingStatus('Grant access to your textbooks folder…');
+        const scanned = await pickTextbookFolderAndScanViaNativeSaf();
+        folderName = scanned.folderName;
+        const nextFolder: SavedTextbookFolder = {
+          treeUri: scanned.treeUri,
+          folderName: scanned.folderName,
+          savedAt: Date.now(),
+        };
+        setSavedTextbookFolder(nextFolder);
+        saveSavedTextbookFolder(nextFolder);
+        candidates = scanned.files.map((f) => ({
+          id: f.uri,
+          fileName: f.fileName,
+          fileSizeBytes: f.fileSizeBytes,
+          uri: f.uri,
+          writable: f.writable,
+        }));
+      } else if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
+        setImportingStatus('Select your PDF textbooks folder…');
+        const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        webTextbookDirHandleRef.current = dirHandle;
+        folderName = dirHandle.name;
+        const nextFolder: SavedTextbookFolder = {
+          treeUri: `web-session://${dirHandle.name}`,
+          folderName: dirHandle.name,
+          savedAt: Date.now(),
+        };
+        setSavedTextbookFolder(nextFolder);
+        saveSavedTextbookFolder(nextFolder);
+        setImportingStatus(`Scanning "${dirHandle.name}" for PDFs…`);
+        candidates = await collectPdfsFromBrowserDirectory(dirHandle);
+      } else {
+        const pickedFiles = await new Promise<File[]>((resolve) => {
+          batchRelinkResolveRef.current = resolve;
+          const input = batchRelinkFolderInputRef.current;
+          if (!input) {
+            batchRelinkResolveRef.current = null;
+            resolve([]);
+            return;
+          }
+          const handleCancel = () => {
+            window.setTimeout(() => {
+              if (batchRelinkResolveRef.current === resolve) {
+                batchRelinkResolveRef.current = null;
+                resolve([]);
+              }
+            }, 350);
+          };
+          window.addEventListener('focus', handleCancel, { once: true });
+          input.click();
+        });
+
+        if (pickedFiles.length === 0) {
+          return {
+            cancelled: true,
+            folderName: savedTextbookFolder?.folderName ?? '',
+            candidates: [],
+            autoRelinkedCount: 0,
+            message: '',
+          };
+        }
+        folderName = 'Selected PDFs';
+        candidates = pickedFiles
+          .filter((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
+          .map((f, idx) => ({
+            id: `${f.name}_${f.size}_${idx}`,
+            fileName: f.name,
+            fileSizeBytes: f.size,
+            file: f,
+          }));
+      }
+
+      let autoRelinkedCount = 0;
+      if (booksRef.current.length > 0 && missingPdfBookIds.size > 0 && candidates.length > 0) {
+        const relinkRes = await runBatchRelinkWithCandidates(candidates, {
+          silentIfEmpty: true,
+        });
+        autoRelinkedCount = relinkRes.matchedCount;
+      }
+
+      const msg =
+        autoRelinkedCount > 0
+          ? `Linked "${folderName}" (${candidates.length} PDF${candidates.length === 1 ? '' : 's'}) and auto-relinked ${autoRelinkedCount} restored textbook${autoRelinkedCount === 1 ? '' : 's'}.`
+          : `Linked "${folderName}" — found ${candidates.length} PDF${candidates.length === 1 ? '' : 's'}.`;
+
+      return {
+        folderName,
+        candidates,
+        autoRelinkedCount,
+        message: msg,
+      };
+    } catch (err) {
+      if (isUserCancelledSafError(err)) {
+        return {
+          cancelled: true,
+          folderName: savedTextbookFolder?.folderName ?? '',
+          candidates: [],
+          autoRelinkedCount: 0,
+          message: '',
+        };
+      }
+      const errMsg = err instanceof Error ? err.message : 'Could not access folder.';
+      return {
+        folderName: savedTextbookFolder?.folderName ?? '',
+        candidates: [],
+        autoRelinkedCount: 0,
+        message: errMsg,
+      };
+    } finally {
+      setImportingStatus(null);
+    }
+  }, [
+    booksRef,
+    missingPdfBookIds.size,
+    runBatchRelinkWithCandidates,
+    savedTextbookFolder,
+  ]);
+
+  const handleImportFolderCandidates = useCallback(
+    async (candidates: RelinkCandidateFile[]): Promise<{ importedCount: number }> => {
+      if (candidates.length === 0) return { importedCount: 0 };
+
+      const existingKeys = new Set(
+        booksRef.current.map((b) => `${b.fileName.toLowerCase()}::${b.fileSizeBytes}`)
+      );
+      const existingUris = new Set(
+        booksRef.current.map((b) => b.nativeSafUri).filter((u): u is string => Boolean(u))
+      );
+
+      const toImport = candidates.filter((c) => {
+        if (c.uri && existingUris.has(c.uri)) return false;
+        if (existingKeys.has(`${c.fileName.toLowerCase()}::${c.fileSizeBytes}`)) return false;
+        return true;
+      });
+
+      if (toImport.length === 0) return { importedCount: 0 };
+
+      let importedCount = 0;
+      const webFiles = toImport.map((c) => c.file).filter((f): f is File => Boolean(f));
+      if (webFiles.length > 0) {
+        importedCount += await handleImportFiles(webFiles, { suppressMetadataReview: true });
+      }
+
+      const safItems = toImport.filter((c) => Boolean(c.uri));
+      for (let i = 0; i < safItems.length; i++) {
+        const item = safItems[i];
+        if (!item.uri) continue;
+        setImportingStatus(
+          safItems.length > 1
+            ? `Importing ${i + 1}/${safItems.length}: ${item.fileName}...`
+            : `Importing ${item.fileName}...`
+        );
+        try {
+          const imported = await importNativeSafPickedPdf(
+            {
+              uri: item.uri,
+              fileName: item.fileName,
+              fileSizeBytes: item.fileSizeBytes,
+              writable: Boolean(item.writable),
+            },
+            false,
+            { queueIndex: i + 1, queueTotal: safItems.length },
+            { suppressMetadataReview: true, suppressTabSwitch: true }
+          );
+          if (imported) importedCount += 1;
+        } catch (err) {
+          console.error('Failed to import SAF folder PDF:', item.fileName, err);
+        }
+      }
+
+      setImportingStatus(null);
+      if (importedCount > 0) {
+        void refreshStorageDiagnostics();
+      }
+      return { importedCount };
+    },
+    [
+      booksRef,
+      handleImportFiles,
+      importNativeSafPickedPdf,
+      refreshStorageDiagnostics,
+    ]
   );
 
   const handlePickAutoBackupFolder = useCallback(async (): Promise<{
@@ -1615,6 +1853,8 @@ export function useRelinkAndRestore({
     handleRelinkBookPdf,
     runBatchRelinkWithCandidates,
     handleAutoRelinkMissingPdfs,
+    handleGrantAndScanTextbookFolder,
+    handleImportFolderCandidates,
     handlePickAutoBackupFolder,
     handleRunAutoBackupNow,
     maybeRunSessionCompleteAutoBackup,

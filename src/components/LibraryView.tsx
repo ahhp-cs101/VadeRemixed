@@ -60,6 +60,7 @@ interface LibraryViewProps {
   onUpdateBook: (updated: TextbookMeta) => void;
   onDeleteBook: (bookId: string) => void;
   onOpenBackup: () => void;
+  onOpenSetup?: () => void;
 }
 
 const LIBRARY_PAGE_STEP = 24;
@@ -87,6 +88,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onUpdateBook,
   onDeleteBook,
   onOpenBackup,
+  onOpenSetup,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const actionSheetRef = useRef<HTMLDivElement>(null);
@@ -401,15 +403,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300 max-w-md mx-auto">
             Import clinical PDFs to browse chapter topics, highlight offline, and generate FSRS flashcards locally on your device.
           </p>
-          <button
-            type="button"
-            disabled={Boolean(importingStatus)}
-            onClick={() => (onNativeImport ? onNativeImport() : fileInputRef.current?.click())}
-            className="mt-4 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors disabled:opacity-50"
-          >
-            <FilePlus2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Import PDF Textbooks</span>
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={Boolean(importingStatus)}
+              onClick={() => (onNativeImport ? onNativeImport() : fileInputRef.current?.click())}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <FilePlus2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Import PDF Textbooks</span>
+            </button>
+            {onOpenSetup && (
+              <button
+                type="button"
+                data-testid="library-empty-setup-btn"
+                onClick={onOpenSetup}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] transition-colors"
+              >
+                <span>Folder Setup &amp; Restore</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : filteredBooks.length === 0 ? (
         <div className="mt-6 rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-8 text-center space-y-3">

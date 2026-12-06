@@ -76,6 +76,11 @@ const SmartClozeComposerModal = lazy(() =>
     default: m.SmartClozeComposerModal,
   }))
 );
+const FirstRunSetupView = lazy(() =>
+  import('./components/FirstRunSetupView').then((m) => ({
+    default: m.FirstRunSetupView,
+  }))
+);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
@@ -222,11 +227,12 @@ export default function App() {
       }
       return false;
     },
-    !workspace.readerState
+    !workspace.readerState && !workspace.needsFirstRunSetup
   );
 
-  // Cmd/Ctrl + K opens Global Search from anywhere in the app
+  // Cmd/Ctrl + K opens Global Search from anywhere in the main app
   useEffect(() => {
+    if (workspace.needsFirstRunSetup) return;
     const handleGlobalShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -235,7 +241,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalShortcut);
     return () => window.removeEventListener('keydown', handleGlobalShortcut);
-  }, []);
+  }, [workspace.needsFirstRunSetup]);
 
   const openBackupModal = useCallback((tab: 'sync' | 'health' = 'sync') => {
     setBackupModalInitialTab(tab);
@@ -308,6 +314,29 @@ export default function App() {
   const handleImportFilesCallback = useCallback(
     (files: FileList | File[]) => void relink.handleImportFiles(files),
     [relink.handleImportFiles]
+  );
+  const handleSetupImportFilesCallback = useCallback(
+    (files: FileList | File[]) =>
+      relink.handleImportFiles(files, { suppressMetadataReview: true }),
+    [relink.handleImportFiles]
+  );
+  const handleSetupNativeImportCallback = useMemo(
+    () =>
+      isNativeAndroid()
+        ? () =>
+            relink.handleNativeSafPick({
+              suppressMetadataReview: true,
+              suppressTabSwitch: true,
+            })
+        : undefined,
+    [relink.handleNativeSafPick]
+  );
+  const handleCompleteSetup = useCallback(
+    (destination?: 'today' | 'library') => {
+      workspace.completeFirstRunSetup();
+      if (destination) setActiveTab(destination);
+    },
+    [workspace.completeFirstRunSetup]
   );
   const handleNativeImportCallback = useMemo(
     () => (isNativeAndroid() ? () => void relink.handleNativeSafPick() : undefined),
@@ -507,275 +536,320 @@ export default function App() {
         }}
       />
 
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 pt-safe bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md rounded-b-2xl border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white overflow-hidden">
-        <div className="mx-auto min-h-[56px] md:min-h-[60px] py-1.5 max-w-6xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-6">
-          {/* Brand */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('today')}
-            className="flex items-center gap-2.5 min-h-[44px] text-left min-w-0 group rounded-xl px-1 -ml-1"
-          >
-            <img
-              src={getAppIconSrc(workspace.displayTheme)}
-              alt=""
-              aria-hidden="true"
-              data-testid="app-brand-icon"
-              className="w-8 h-8 md:w-9 md:h-9 rounded-xl shrink-0 object-cover shadow-xs ring-1 ring-black/10 dark:ring-white/15 eink:ring-0 eink:border-[1.5px] eink:border-black eink-dark:ring-0 eink-dark:border-[1.5px] eink-dark:border-white eink-monochrome-media"
+      {workspace.loading ? (
+        <main id="main-content" tabIndex={-1} className="flex-1 pt-safe touch-manipulation focus:outline-hidden">
+          <WorkspaceBootstrapSkeleton />
+        </main>
+      ) : workspace.needsFirstRunSetup ? (
+        <ScopedErrorBoundary
+          scopeLabel="Workspace Setup"
+          fullScreen
+          resetKey="first-run-setup"
+          exitLabel="Enter Workspace"
+          onExit={() => handleCompleteSetup('today')}
+        >
+          <Suspense fallback={<WorkspaceBootstrapSkeleton />}>
+            <FirstRunSetupView
+              displayTheme={workspace.displayTheme}
+              onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
+              books={workspace.books}
+              annotations={workspace.allAnnotations}
+              cards={workspace.cards}
+              missingPdfBookIds={workspace.missingPdfBookIds}
+              indexedCountsByBook={workspace.indexedCountsByBook}
+              storageInfo={workspace.storageInfo}
+              savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
+              autoBackupSettings={workspace.autoBackupSettings}
+              importingStatus={relink.importingStatus}
+              onGrantPersistentStorage={workspace.grantPersistentStorage}
+              onGrantAndScanTextbookFolder={relink.handleGrantAndScanTextbookFolder}
+              onImportFolderCandidates={relink.handleImportFolderCandidates}
+              onImportIndividualFiles={handleSetupImportFilesCallback}
+              onNativeImportIndividual={handleSetupNativeImportCallback}
+              onAutoRelinkMissingPdfs={relink.handleAutoRelinkMissingPdfs}
+              onRestoreBackup={relink.handleRestoreBackup}
+              onRestoreIndexBackup={relink.handleRestoreIndexBackup}
+              onPickAutoBackupFolder={relink.handlePickAutoBackupFolder}
+              onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
+              onCompleteSetup={handleCompleteSetup}
             />
-            <span className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white leading-none">
-              Vade
-            </span>
-          </button>
+          </Suspense>
+        </ScopedErrorBoundary>
+      ) : (
+        <>
+          {/* Top Bar */}
+          <header className="sticky top-0 z-30 pt-safe bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md rounded-b-2xl border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white overflow-hidden">
+            <div className="mx-auto min-h-[56px] md:min-h-[60px] py-1.5 max-w-6xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-6">
+              {/* Brand */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('today')}
+                className="flex items-center gap-2.5 min-h-[44px] text-left min-w-0 group rounded-xl px-1 -ml-1"
+              >
+                <img
+                  src={getAppIconSrc(workspace.displayTheme)}
+                  alt=""
+                  aria-hidden="true"
+                  data-testid="app-brand-icon"
+                  className="w-8 h-8 md:w-9 md:h-9 rounded-xl shrink-0 object-cover shadow-xs ring-1 ring-black/10 dark:ring-white/15 eink:ring-0 eink:border-[1.5px] eink:border-black eink-dark:ring-0 eink-dark:border-[1.5px] eink-dark:border-white eink-monochrome-media"
+                />
+                <span className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white leading-none">
+                  Vade
+                </span>
+              </button>
 
-          {/* Desktop Navigation */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-2 text-sm font-medium"
-          >
-            {(
-              [
-                { id: 'today', label: 'Explore' },
-                { id: 'library', label: 'Library' },
-                { id: 'notebook', label: 'Notebook' },
-                { id: 'review', label: `Review (${workspace.dueCards.length})` },
-              ] as const
-            ).map((item) => {
-              const active = activeTab === item.id;
-              return (
+              {/* Desktop Navigation */}
+              <nav
+                aria-label="Primary navigation"
+                className="hidden md:flex items-center gap-2 text-sm font-medium"
+              >
+                {(
+                  [
+                    { id: 'today', label: 'Explore' },
+                    { id: 'library', label: 'Library' },
+                    { id: 'notebook', label: 'Notebook' },
+                    { id: 'review', label: `Review (${workspace.dueCards.length})` },
+                  ] as const
+                ).map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`min-h-[40px] px-3.5 py-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'border-[#1E4D45]/35 dark:border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-white eink:text-white eink-dark:text-black font-semibold'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:bg-slate-100/80 dark:hover:bg-[#192029] hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Search + Display/Settings Trigger */}
+              <div className="flex items-center gap-2 shrink-0">
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-[#1E4D45]/35 dark:border-[#4DA897]/45 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-white eink:text-white eink-dark:text-black font-semibold'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 hover:bg-slate-100/80 dark:hover:bg-[#192029] hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
+                  onClick={() => setShowGlobalSearch(true)}
+                  aria-label="Global search"
+                  title="Search textbooks, highlights & flashcards (Ctrl+K)"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
                 >
-                  {item.label}
+                  <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">Search</span>
                 </button>
-              );
-            })}
-          </nav>
+                <button
+                  type="button"
+                  data-testid="preferences-drawer-trigger"
+                  onClick={() => setShowPreferencesDrawer(true)}
+                  aria-label="Display and settings"
+                  title="Display themes, ergonomics & backups"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
+                >
+                  <SlidersHorizontal
+                    className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                    aria-hidden="true"
+                  />
+                  <span className="hidden sm:inline">Display</span>
+                </button>
+              </div>
+            </div>
+          </header>
 
-          {/* Search + Display/Settings Trigger */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowGlobalSearch(true)}
-              aria-label="Global search"
-              title="Search textbooks, highlights & flashcards (Ctrl+K)"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
-            >
-              <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Search</span>
-            </button>
-            <button
-              type="button"
-              data-testid="preferences-drawer-trigger"
-              onClick={() => setShowPreferencesDrawer(true)}
-              aria-label="Display and settings"
-              title="Display themes, ergonomics & backups"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-slate-200 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] text-xs font-medium transition-colors shrink-0"
-            >
-              <SlidersHorizontal
-                className="w-4 h-4 shrink-0 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+          {/* Non-intrusive offline indicator */}
+          {!isOnline && (
+            <div className="mx-3 sm:mx-6 mt-2 rounded-2xl border border-slate-700/60 dark:border-[#252E38] bg-slate-800 dark:bg-[#1B232C] eink:bg-white eink:text-black eink:border-[1.5px] eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-[1.5px] eink-dark:border-white text-slate-100 px-4 py-1.5 text-center text-xs flex items-center justify-center gap-2">
+              <WifiOff
+                className="w-3.5 h-3.5 text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
                 aria-hidden="true"
               />
-              <span className="hidden sm:inline">Display</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Non-intrusive offline indicator */}
-      {!isOnline && (
-        <div className="mx-3 sm:mx-6 mt-2 rounded-2xl border border-slate-700/60 dark:border-[#252E38] bg-slate-800 dark:bg-[#1B232C] eink:bg-white eink:text-black eink:border-[1.5px] eink:border-black eink-dark:bg-black eink-dark:text-white eink-dark:border-[1.5px] eink-dark:border-white text-slate-100 px-4 py-1.5 text-center text-xs flex items-center justify-center gap-2">
-          <WifiOff
-            className="w-3.5 h-3.5 text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
-            aria-hidden="true"
-          />
-          <span className="break-words">
-            Offline Mode — All textbooks, highlights, and flashcards remain available locally.
-          </span>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main id="main-content" tabIndex={-1} className="flex-1 touch-manipulation focus:outline-hidden">
-        {workspace.loading ? (
-          <WorkspaceBootstrapSkeleton />
-        ) : (
-          <div key={activeTab} className="vade-view-enter">
-            {activeTab === 'today' ? (
-              <ScopedErrorBoundary scopeLabel="Explore" resetKey={activeTab}>
-                <ExploreView
-                  books={workspace.books}
-                  dueCards={workspace.dueCards}
-                  allCards={workspace.cards}
-                  allAnnotations={workspace.allAnnotations}
-                  indexedPagesByBook={indexing.indexedPagesByBook}
-                  onOpenBook={workspace.handleOpenBook}
-                  onOpenReview={handleOpenReview}
-                  onOpenLibrary={handleOpenLibrary}
-                  onImportPdf={handleTriggerQuickImport}
-                  onRequestLoadIndexedPages={handleRequestLoadIndexedPages}
-                  onToggleTopicComplete={handleToggleTopicComplete}
-                  onMarkTopicUnread={workspace.markTopicUnreadCore}
-                />
-              </ScopedErrorBoundary>
-            ) : activeTab === 'library' ? (
-              <ScopedErrorBoundary
-                scopeLabel="Library"
-                resetKey={activeTab}
-                exitLabel="Back to Explore"
-                onExit={handleOpenToday}
-              >
-                <Suspense fallback={<TabPanelSkeleton label="Loading library…" />}>
-                  <LibraryView
-                    books={workspace.books}
-                    importingStatus={relink.importingStatus}
-                    storageInfo={workspace.storageInfo}
-                    scanBusyBookId={relink.scanBusyBookId}
-                    libraryStatusMessage={libraryStatusMessage}
-                    missingPdfBookIds={workspace.missingPdfBookIds}
-                    savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
-                    indexedCountsByBook={workspace.indexedCountsByBook}
-                    indexingBookId={indexing.indexingBookId}
-                    indexingProgressLabel={indexing.indexingProgressLabel}
-                    onEditBookInfo={handleEditBookInfo}
-                    onDeepScanStructure={handleDeepScanStructure}
-                    onRelinkPdf={handleRelinkPdf}
-                    onAutoRelinkMissingPdfs={handleAutoRelinkMissingPdfs}
-                    onIndexBookOffline={handleIndexBookOffline}
-                    onCancelIndexing={indexing.handleCancelIndexing}
-                    onImportFiles={handleImportFilesCallback}
-                    onNativeImport={handleNativeImportCallback}
-                    onOpenBook={workspace.handleOpenBook}
-                    onUpdateBook={workspace.handleUpdateBook}
-                    onDeleteBook={relink.handleDeleteBook}
-                    onOpenBackup={handleOpenBackupSync}
-                  />
-                </Suspense>
-              </ScopedErrorBoundary>
-            ) : activeTab === 'notebook' ? (
-              <ScopedErrorBoundary
-                scopeLabel="Notebook"
-                resetKey={activeTab}
-                exitLabel="Back to Explore"
-                onExit={handleOpenToday}
-              >
-                <Suspense fallback={<TabPanelSkeleton label="Loading clinical notebook…" />}>
-                  <NotebookView
-                    books={workspace.books}
-                    annotations={workspace.allAnnotations}
-                    onOpenLocation={workspace.handleOpenBook}
-                    onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
-                    onOpenSmartClozeFromEntry={handleOpenSmartClozeFromEntry}
-                    onDeleteAnnotation={workspace.handleDeleteAnnotation}
-                    onNotify={addToast}
-                  />
-                </Suspense>
-              </ScopedErrorBoundary>
-            ) : (
-              <ScopedErrorBoundary
-                scopeLabel="Spaced Recall"
-                resetKey={activeTab}
-                exitLabel="Back to Explore"
-                onExit={handleOpenToday}
-              >
-                <Suspense fallback={<TabPanelSkeleton label="Loading review deck…" />}>
-                  <ReviewView
-                    cards={workspace.cards}
-                    nowMs={workspace.reviewClockNow}
-                    canUndoGrade={workspace.canUndoGrade}
-                    lastGradedRating={workspace.lastGradedRating}
-                    onUndoGrade={workspace.handleUndoLastGrade}
-                    onNotify={addToast}
-                    shortcutsDisabled={
-                      Boolean(workspace.activeReaderBook) ||
-                      showGlobalSearch ||
-                      showBackupModal ||
-                      Boolean(smartClozeSeed) ||
-                      Boolean(relink.deletingBookId) ||
-                      Boolean(relink.activeMetadataModalBook) ||
-                      showPreferencesDrawer ||
-                      Boolean(jobAlert)
-                    }
-                    onGradeCard={workspace.handleGradeCard}
-                    onDeleteCard={workspace.handleDeleteCard}
-                    onJumpToSource={handleJumpToSourceFromReview}
-                    onAddManualCard={workspace.handleAddManualCard}
-                    onOpenSmartCloze={handleOpenManualSmartCloze}
-                  />
-                </Suspense>
-              </ScopedErrorBoundary>
-            )}
-          </div>
-        )}
-      </main>
-
-      {/* Mobile Bottom Tab Bar */}
-      {!workspace.activeReaderBook && (
-        <nav
-          aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 rounded-t-2xl bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-x border-slate-200 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-x-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-x-[1.5px] eink-dark:border-white pb-safe overflow-hidden"
-        >
-          <div className="grid grid-cols-4 gap-1 px-1.5 py-1 h-[60px]">
-            <button
-              type="button"
-              onClick={() => setActiveTab('today')}
-              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === 'today'
-                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
-                  : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
-              }`}
-            >
-              <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full px-1">Explore</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('library')}
-              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === 'library'
-                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
-                  : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
-              }`}
-            >
-              <BookMarked className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full px-1">Library</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('notebook')}
-              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === 'notebook'
-                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
-                  : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
-              }`}
-            >
-              <BookText className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full px-1">Notebook</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('review')}
-              className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === 'review'
-                  ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
-                  : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
-              }`}
-            >
-              <Layers className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full px-1">
-                Review ({workspace.dueCards.length})
+              <span className="break-words">
+                Offline Mode — All textbooks, highlights, and flashcards remain available locally.
               </span>
-            </button>
-          </div>
-        </nav>
+            </div>
+          )}
+
+          {/* Main Content */}
+          <main id="main-content" tabIndex={-1} className="flex-1 touch-manipulation focus:outline-hidden">
+            {workspace.loading ? (
+              <WorkspaceBootstrapSkeleton />
+            ) : (
+              <div key={activeTab} className="vade-view-enter">
+                {activeTab === 'today' ? (
+                  <ScopedErrorBoundary scopeLabel="Explore" resetKey={activeTab}>
+                    <ExploreView
+                      books={workspace.books}
+                      dueCards={workspace.dueCards}
+                      allCards={workspace.cards}
+                      allAnnotations={workspace.allAnnotations}
+                      indexedPagesByBook={indexing.indexedPagesByBook}
+                      onOpenBook={workspace.handleOpenBook}
+                      onOpenReview={handleOpenReview}
+                      onOpenLibrary={handleOpenLibrary}
+                      onImportPdf={handleTriggerQuickImport}
+                      onOpenSetup={workspace.reopenFirstRunSetup}
+                      onRequestLoadIndexedPages={handleRequestLoadIndexedPages}
+                      onToggleTopicComplete={handleToggleTopicComplete}
+                      onMarkTopicUnread={workspace.markTopicUnreadCore}
+                    />
+                  </ScopedErrorBoundary>
+                ) : activeTab === 'library' ? (
+                  <ScopedErrorBoundary
+                    scopeLabel="Library"
+                    resetKey={activeTab}
+                    exitLabel="Back to Explore"
+                    onExit={handleOpenToday}
+                  >
+                    <Suspense fallback={<TabPanelSkeleton label="Loading library…" />}>
+                      <LibraryView
+                        books={workspace.books}
+                        importingStatus={relink.importingStatus}
+                        storageInfo={workspace.storageInfo}
+                        scanBusyBookId={relink.scanBusyBookId}
+                        libraryStatusMessage={libraryStatusMessage}
+                        missingPdfBookIds={workspace.missingPdfBookIds}
+                        savedTextbookFolderName={relink.savedTextbookFolder?.folderName ?? null}
+                        indexedCountsByBook={workspace.indexedCountsByBook}
+                        indexingBookId={indexing.indexingBookId}
+                        indexingProgressLabel={indexing.indexingProgressLabel}
+                        onEditBookInfo={handleEditBookInfo}
+                        onDeepScanStructure={handleDeepScanStructure}
+                        onRelinkPdf={handleRelinkPdf}
+                        onAutoRelinkMissingPdfs={handleAutoRelinkMissingPdfs}
+                        onIndexBookOffline={handleIndexBookOffline}
+                        onCancelIndexing={indexing.handleCancelIndexing}
+                        onImportFiles={handleImportFilesCallback}
+                        onNativeImport={handleNativeImportCallback}
+                        onOpenBook={workspace.handleOpenBook}
+                        onUpdateBook={workspace.handleUpdateBook}
+                        onDeleteBook={relink.handleDeleteBook}
+                        onOpenBackup={handleOpenBackupSync}
+                        onOpenSetup={workspace.reopenFirstRunSetup}
+                      />
+                    </Suspense>
+                  </ScopedErrorBoundary>
+                ) : activeTab === 'notebook' ? (
+                  <ScopedErrorBoundary
+                    scopeLabel="Notebook"
+                    resetKey={activeTab}
+                    exitLabel="Back to Explore"
+                    onExit={handleOpenToday}
+                  >
+                    <Suspense fallback={<TabPanelSkeleton label="Loading clinical notebook…" />}>
+                      <NotebookView
+                        books={workspace.books}
+                        annotations={workspace.allAnnotations}
+                        onOpenLocation={workspace.handleOpenBook}
+                        onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
+                        onOpenSmartClozeFromEntry={handleOpenSmartClozeFromEntry}
+                        onDeleteAnnotation={workspace.handleDeleteAnnotation}
+                        onNotify={addToast}
+                      />
+                    </Suspense>
+                  </ScopedErrorBoundary>
+                ) : (
+                  <ScopedErrorBoundary
+                    scopeLabel="Spaced Recall"
+                    resetKey={activeTab}
+                    exitLabel="Back to Explore"
+                    onExit={handleOpenToday}
+                  >
+                    <Suspense fallback={<TabPanelSkeleton label="Loading review deck…" />}>
+                      <ReviewView
+                        cards={workspace.cards}
+                        nowMs={workspace.reviewClockNow}
+                        canUndoGrade={workspace.canUndoGrade}
+                        lastGradedRating={workspace.lastGradedRating}
+                        onUndoGrade={workspace.handleUndoLastGrade}
+                        onNotify={addToast}
+                        shortcutsDisabled={
+                          Boolean(workspace.activeReaderBook) ||
+                          showGlobalSearch ||
+                          showBackupModal ||
+                          Boolean(smartClozeSeed) ||
+                          Boolean(relink.deletingBookId) ||
+                          Boolean(relink.activeMetadataModalBook) ||
+                          showPreferencesDrawer ||
+                          Boolean(jobAlert)
+                        }
+                        onGradeCard={workspace.handleGradeCard}
+                        onDeleteCard={workspace.handleDeleteCard}
+                        onJumpToSource={handleJumpToSourceFromReview}
+                        onAddManualCard={workspace.handleAddManualCard}
+                        onOpenSmartCloze={handleOpenManualSmartCloze}
+                      />
+                    </Suspense>
+                  </ScopedErrorBoundary>
+                )}
+              </div>
+            )}
+          </main>
+
+          {/* Mobile Bottom Tab Bar */}
+          {!workspace.activeReaderBook && (
+            <nav
+              aria-label="Mobile navigation"
+              className="md:hidden fixed bottom-0 left-0 right-0 z-30 rounded-t-2xl bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-x border-slate-200 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-x-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-x-[1.5px] eink-dark:border-white pb-safe overflow-hidden"
+            >
+              <div className="grid grid-cols-4 gap-1 px-1.5 py-1 h-[60px]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('today')}
+                  className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    activeTab === 'today'
+                      ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
+                  }`}
+                >
+                  <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-full px-1">Explore</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('library')}
+                  className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    activeTab === 'library'
+                      ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
+                  }`}
+                >
+                  <BookMarked className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-full px-1">Library</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('notebook')}
+                  className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    activeTab === 'notebook'
+                      ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
+                  }`}
+                >
+                  <BookText className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-full px-1">Notebook</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('review')}
+                  className={`min-w-0 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    activeTab === 'review'
+                      ? 'bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#66BFAF] eink:text-white eink-dark:text-black font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-400'
+                  }`}
+                >
+                  <Layers className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-full px-1">
+                    Review ({workspace.dueCards.length})
+                  </span>
+                </button>
+              </div>
+            </nav>
+          )}
+        </>
       )}
 
       {/* Full-Viewport PDF Reader */}
@@ -979,12 +1053,14 @@ export default function App() {
             autoBackupDue={workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)}
             onOpenBackup={handleOpenBackupSync}
             onOpenStorageHealth={handleOpenBackupHealth}
+            onOpenSetup={workspace.reopenFirstRunSetup}
           />
         </Suspense>
       )}
 
       {/* Quiet Dismissible Background Auto-Indexing Indicator */}
       {!workspace.activeReaderBook &&
+        !workspace.needsFirstRunSetup &&
         !indexing.autoIndexDismissed &&
         (indexing.autoIndexActiveBookId || indexing.autoIndexQueue.length > 0) && (
           <div
@@ -1041,7 +1117,7 @@ export default function App() {
         <ToastRegion
           toasts={toasts}
           onDismiss={dismissToast}
-          hasBottomNav={!workspace.activeReaderBook}
+          hasBottomNav={!workspace.activeReaderBook && !workspace.needsFirstRunSetup && !workspace.loading}
         />
       )}
 

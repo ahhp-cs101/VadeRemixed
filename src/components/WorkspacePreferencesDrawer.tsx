@@ -3,6 +3,7 @@ import {
   Contrast,
   Database,
   FileText,
+  FolderOpen,
   Hand,
   Moon,
   ShieldCheck,
@@ -33,6 +34,7 @@ interface WorkspacePreferencesDrawerProps {
   autoBackupDue: boolean;
   onOpenBackup: () => void;
   onOpenStorageHealth: () => void;
+  onOpenSetup?: () => void;
 }
 
 export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProps> = ({
@@ -47,6 +49,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   autoBackupDue,
   onOpenBackup,
   onOpenStorageHealth,
+  onOpenSetup,
 }) => {
   const drawerRef = useRef<HTMLDivElement>(null);
   useScrollLock(open);
@@ -338,6 +341,31 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                 </span>
               </span>
             </button>
+
+            {onOpenSetup && (
+              <button
+                type="button"
+                data-testid="pref-open-setup-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenSetup();
+                }}
+                className="w-full min-h-[48px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black hover:bg-slate-50 dark:hover:bg-[#192029] flex items-center gap-2.5 text-left transition-colors"
+              >
+                <FolderOpen
+                  className="w-4 h-4 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white truncate">
+                    Setup &amp; Folder Permissions
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
+                    Persistent storage, textbook folder, alerts &amp; initial restore
+                  </span>
+                </span>
+              </button>
+            )}
           </section>
         </div>
       </div>

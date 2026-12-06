@@ -46,6 +46,7 @@ interface ExploreViewProps {
   onOpenReview: () => void;
   onOpenLibrary: () => void;
   onImportPdf: () => void;
+  onOpenSetup?: () => void;
   onRequestLoadIndexedPages?: () => void;
   onToggleTopicComplete?: (bookId: string, topicId: string) => void;
   onMarkTopicUnread?: (bookId: string, topicId: string) => void;
@@ -166,6 +167,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   onOpenReview,
   onOpenLibrary,
   onImportPdf,
+  onOpenSetup,
   onRequestLoadIndexedPages,
   onToggleTopicComplete,
   onMarkTopicUnread,
@@ -360,6 +362,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               <FilePlus2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Import PDF Textbooks</span>
             </button>
+            {onOpenSetup && (
+              <button
+                type="button"
+                data-testid="explore-empty-setup-btn"
+                onClick={onOpenSetup}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-sm font-medium text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] transition-colors"
+              >
+                <span>Setup, Folders &amp; Restore</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
