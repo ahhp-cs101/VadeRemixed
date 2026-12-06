@@ -69,15 +69,39 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
     ? 'bg-white text-black border-[1.5px] border-black'
     : isNight
     ? 'bg-[#14191F]/95 text-slate-100 border border-[#2B3540] shadow-xl backdrop-blur-md'
-    : 'bg-white/95 text-slate-900 border border-slate-200 shadow-xl backdrop-blur-md';
+    : 'bg-white/95 text-slate-900 border border-slate-200/90 shadow-xl backdrop-blur-md';
 
-  const subtleBtnClass = isEinkDark
-    ? 'text-white hover:bg-white/15 border border-white/70'
+  const ghostBtnClass = isEinkDark
+    ? 'text-white hover:bg-white/15 active:bg-white/25'
     : isEinkLight
-    ? 'text-black hover:bg-black/10 border border-black/70'
+    ? 'text-black hover:bg-black/10 active:bg-black/15'
     : isNight
-    ? 'text-slate-200 hover:bg-[#212A34] border border-[#2B3540]'
-    : 'text-slate-700 hover:bg-slate-100 border border-slate-200/90';
+    ? 'text-slate-200 hover:bg-[#212A34] active:bg-[#28333F]'
+    : 'text-slate-700 hover:bg-slate-100 active:bg-slate-200/80';
+
+  const subtlePillClass = isEinkDark
+    ? 'text-white border border-white/75 bg-black hover:bg-white/15'
+    : isEinkLight
+    ? 'text-black border border-black/75 bg-white hover:bg-black/10'
+    : isNight
+    ? 'text-slate-200 border border-[#2B3540] bg-[#1B222B]/80 hover:bg-[#232C37]'
+    : 'text-slate-700 border border-slate-200/90 bg-slate-50/90 hover:bg-slate-100';
+
+  const segmentTrackClass = isEinkDark
+    ? 'border border-white/75 bg-black text-white'
+    : isEinkLight
+    ? 'border border-black/75 bg-white text-black'
+    : isNight
+    ? 'border border-[#2B3540] bg-[#1B222B]/85 text-slate-100'
+    : 'border border-slate-200/90 bg-slate-50/95 text-slate-800';
+
+  const dividerClass = isEinkDark
+    ? 'bg-white/35'
+    : isEinkLight
+    ? 'bg-black/25'
+    : isNight
+    ? 'bg-[#2B3540]'
+    : 'bg-slate-200';
 
   const playBtnClass = isEinkDark
     ? 'bg-white text-black border border-white'
@@ -88,8 +112,8 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
     : 'bg-[#1E4D45] text-white hover:bg-[#173D37]';
 
   const bottomOffsetClass = chromeVisible
-    ? 'bottom-[calc(62px+max(0.45rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
-    : 'bottom-[max(0.65rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]';
+    ? 'bottom-[calc(64px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+    : 'bottom-[max(0.75rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]';
 
   const chunkLabel: Record<PacerChunkSize, string> = {
     1: '1W',
@@ -103,21 +127,21 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
       aria-label="Word glow reading pacer controls"
       data-testid="reader-word-pacer-dock"
       onClick={(e) => e.stopPropagation()}
-      className={`fixed left-1/2 -translate-x-1/2 ${bottomOffsetClass} z-40 max-w-[calc(100vw-16px)] flex flex-col items-center gap-1.5`}
+      className={`pointer-events-none fixed inset-x-2 sm:inset-x-4 ${bottomOffsetClass} z-40 flex flex-col items-center gap-2`}
     >
       {hasScannedNoWords && (
         <div
           data-testid="pacer-no-text-banner"
-          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium ${surfaceClass}`}
+          className={`pointer-events-auto max-w-full inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium ${surfaceClass}`}
         >
-          <span className="whitespace-nowrap">
+          <span className="truncate">
             No selectable text on page {activePage}
           </span>
           {activePage < totalPages && (
             <button
               type="button"
               onClick={onSkipToNextReadablePage}
-              className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${playBtnClass}`}
+              className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${playBtnClass}`}
             >
               <SkipForward className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Skip to Text</span>
@@ -127,66 +151,79 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
       )}
 
       <div
-        className={`inline-flex items-center gap-1 p-1 rounded-2xl ${surfaceClass} ${
+        className={`pointer-events-auto w-fit max-w-full overflow-x-auto vade-no-scrollbar flex items-center gap-1.5 sm:gap-2 px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-2xl ${surfaceClass} ${
           isEinkLight || isEinkDark ? '' : 'vade-popover-in'
         }`}
       >
-        <button
-          type="button"
-          data-testid="pacer-step-prev-btn"
-          aria-label="Previous word"
-          onClick={onStepPrev}
-          disabled={activePage <= 1 && activePageWordCount === 0}
-          className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 ${subtleBtnClass}`}
-        >
-          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-        </button>
+        {/* Transport Controls: Prev / Play-Pause / Next */}
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="pacer-step-prev-btn"
+            aria-label="Previous word"
+            onClick={onStepPrev}
+            disabled={activePage <= 1 && activePageWordCount === 0}
+            className={`h-11 min-w-[34px] sm:min-w-[40px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-35 whitespace-nowrap shrink-0 ${ghostBtnClass}`}
+          >
+            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+          </button>
 
-        <button
-          type="button"
-          data-testid="pacer-play-pause-btn"
-          aria-label={isPlaying ? 'Pause word pacer' : 'Play word pacer'}
-          aria-pressed={isPlaying}
-          onClick={onTogglePlay}
-          className={`min-h-[44px] min-w-[46px] px-3 flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${playBtnClass}`}
-        >
-          {isPlaying ? (
-            <Pause className="w-4 h-4 shrink-0" aria-hidden="true" />
-          ) : (
-            <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
-          )}
-          <span className="hidden sm:inline">{isPlaying ? 'Pause' : 'Read'}</span>
-        </button>
+          <button
+            type="button"
+            data-testid="pacer-play-pause-btn"
+            aria-label={isPlaying ? 'Pause word pacer' : 'Play word pacer'}
+            aria-pressed={isPlaying}
+            onClick={onTogglePlay}
+            className={`h-11 min-w-[42px] sm:min-w-[46px] px-2.5 sm:px-3.5 flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${playBtnClass}`}
+          >
+            {isPlaying ? (
+              <Pause className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{isPlaying ? 'Pause' : 'Read'}</span>
+          </button>
 
-        <button
-          type="button"
-          data-testid="pacer-step-next-btn"
-          aria-label="Next word"
-          onClick={onStepNext}
-          disabled={activePage >= totalPages && activePageWordCount === 0}
-          className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 ${subtleBtnClass}`}
-        >
-          <ChevronRight className="w-4 h-4" aria-hidden="true" />
-        </button>
+          <button
+            type="button"
+            data-testid="pacer-step-next-btn"
+            aria-label="Next word"
+            onClick={onStepNext}
+            disabled={activePage >= totalPages && activePageWordCount === 0}
+            className={`h-11 min-w-[34px] sm:min-w-[40px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-35 whitespace-nowrap shrink-0 ${ghostBtnClass}`}
+          >
+            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
 
-        <div className="flex items-center gap-0.5 pl-0.5">
+        <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerClass}`} />
+
+        {/* Unified Speed Segmented Control */}
+        <div
+          className={`h-11 flex items-center rounded-xl overflow-hidden shrink-0 ${segmentTrackClass}`}
+        >
           <button
             type="button"
             data-testid="pacer-wpm-down-btn"
             aria-label="Decrease reading speed"
             disabled={config.wpm <= MIN_PACER_WPM}
             onClick={() => onAdjustWpm(-25)}
-            className={`min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-35 shrink-0 ${subtleBtnClass}`}
+            className={`h-full min-w-[32px] sm:min-w-[38px] px-1.5 flex items-center justify-center transition-colors disabled:opacity-30 shrink-0 ${ghostBtnClass}`}
           >
             <Minus className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
 
-          <span
+          <div
             data-testid="pacer-wpm-readout"
-            className="px-1.5 text-center font-mono-num text-xs font-semibold whitespace-nowrap shrink-0"
+            className="px-1 sm:px-2 flex flex-col items-center justify-center leading-none select-none shrink-0 min-w-[34px] sm:min-w-[42px]"
           >
-            {config.wpm} <span className="text-[10px] font-normal opacity-75">WPM</span>
-          </span>
+            <span className="font-mono-num text-[11px] sm:text-xs font-bold leading-none">
+              {config.wpm}
+            </span>
+            <span className="text-[8px] sm:text-[9px] font-medium uppercase tracking-wider opacity-65 leading-none mt-0.5">
+              WPM
+            </span>
+          </div>
 
           <button
             type="button"
@@ -194,31 +231,36 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
             aria-label="Increase reading speed"
             disabled={config.wpm >= MAX_PACER_WPM}
             onClick={() => onAdjustWpm(25)}
-            className={`min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors disabled:opacity-35 shrink-0 ${subtleBtnClass}`}
+            className={`h-full min-w-[32px] sm:min-w-[38px] px-1.5 flex items-center justify-center transition-colors disabled:opacity-30 shrink-0 ${ghostBtnClass}`}
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
 
-        <button
-          type="button"
-          data-testid="pacer-chunk-cycle-btn"
-          aria-label={`Words per step: ${config.chunkSize}. Tap to change`}
-          onClick={onCycleChunkSize}
-          className={`min-h-[44px] min-w-[44px] px-2 flex items-center justify-center rounded-xl font-mono-num text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${subtleBtnClass}`}
-        >
-          {chunkLabel[config.chunkSize]}
-        </button>
+        <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerClass}`} />
 
-        <button
-          type="button"
-          data-testid="pacer-close-btn"
-          aria-label="Turn off word glow pacer"
-          onClick={onClose}
-          className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${subtleBtnClass}`}
-        >
-          <X className="w-4 h-4" aria-hidden="true" />
-        </button>
+        {/* Chunk Toggle & Dismiss */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="pacer-chunk-cycle-btn"
+            aria-label={`Words per step: ${config.chunkSize}. Tap to change`}
+            onClick={onCycleChunkSize}
+            className={`h-11 min-w-[36px] sm:min-w-[42px] px-2 flex items-center justify-center rounded-xl font-mono-num text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${subtlePillClass}`}
+          >
+            {chunkLabel[config.chunkSize]}
+          </button>
+
+          <button
+            type="button"
+            data-testid="pacer-close-btn"
+            aria-label="Turn off word glow pacer"
+            onClick={onClose}
+            className={`h-11 min-w-[34px] sm:min-w-[40px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${ghostBtnClass}`}
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </div>
   );
