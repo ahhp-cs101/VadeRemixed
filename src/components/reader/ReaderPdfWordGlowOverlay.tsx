@@ -6,12 +6,19 @@ import {
   resolveReadableWordRange,
   type PacerChunkSize,
 } from '../../lib/bionicReading';
+import {
+  usePacerPageWordIndex,
+  type PacerCursorStore,
+} from '../../lib/pacerCursorStore';
 import type { PageViewportMetrics } from './ReaderAnnotationLayer';
 
 interface ReaderPdfWordGlowOverlayProps {
   pageViewport: PageViewportMetrics;
   words: IndexedPdfWord[];
-  activeWordIndex: number | null;
+  activeWordIndex?: number | null;
+  pacerCursorStore?: PacerCursorStore;
+  pageNumber?: number;
+  enabled?: boolean;
   chunkSize: PacerChunkSize;
   paperMode: ReaderPaperMode;
 }
@@ -23,10 +30,26 @@ interface ReaderPdfWordGlowOverlayProps {
  * glow cleanly without covering underlying bitmap glyphs.
  */
 export const ReaderPdfWordGlowOverlay: React.FC<ReaderPdfWordGlowOverlayProps> = React.memo(
-  ({ pageViewport, words, activeWordIndex, chunkSize, paperMode }) => {
+  ({
+    pageViewport,
+    words,
+    activeWordIndex: activeWordIndexProp = null,
+    pacerCursorStore,
+    pageNumber,
+    enabled = true,
+    chunkSize,
+    paperMode,
+  }) => {
+    const resolvedActiveWordIndex = usePacerPageWordIndex(
+      pacerCursorStore,
+      pageNumber,
+      enabled,
+      activeWordIndexProp
+    );
+
     const glowBoxes = useMemo(() => {
-      if (activeWordIndex === null || words.length === 0) return [];
-      const activeIndices = resolveReadableWordRange(words, activeWordIndex, chunkSize);
+      if (!enabled || resolvedActiveWordIndex === null || words.length === 0) return [];
+      const activeIndices = resolveReadableWordRange(words, resolvedActiveWordIndex, chunkSize);
       if (activeIndices.length === 0) return [];
 
       const boxes: Array<{
@@ -59,7 +82,7 @@ export const ReaderPdfWordGlowOverlay: React.FC<ReaderPdfWordGlowOverlayProps> =
         }
       }
       return boxes;
-    }, [words, activeWordIndex, chunkSize]);
+    }, [enabled, words, resolvedActiveWordIndex, chunkSize]);
 
     if (glowBoxes.length === 0) return null;
 

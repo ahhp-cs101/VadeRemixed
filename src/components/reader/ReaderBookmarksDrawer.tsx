@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import type { BookBookmark, BookBookmarkCategory } from '../../types/vade';
 import { BOOKMARK_CATEGORY_META, findBookmarkForPage } from '../../lib/readerBookmarks';
+import { useBackHandler } from '../../lib/backNavigation';
+import { useDialogFocus } from '../../lib/focusManagement';
 import { useScrollLock } from '../../lib/scrollLock';
 
 interface ReaderBookmarksDrawerProps {
@@ -46,8 +48,21 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
     const [labelDraft, setLabelDraft] = useState('');
     const [categoryDraft, setCategoryDraft] = useState<BookBookmarkCategory>('dosing');
     const [filterCategory, setFilterCategory] = useState<'all' | BookBookmarkCategory>('all');
+    const drawerRef = useRef<HTMLDivElement>(null);
 
     useScrollLock(open);
+    useDialogFocus(open, { containerRef: drawerRef });
+    useBackHandler(
+      () => {
+        if (open) {
+          onClose();
+          return true;
+        }
+        return false;
+      },
+      open,
+      { dismissOnEscape: true }
+    );
 
     useEffect(() => {
       if (!open) return;
@@ -100,25 +115,30 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
         }}
         className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs overscroll-none vade-backdrop-in"
       >
-        <div className="w-full max-w-sm h-full rounded-l-2xl overflow-hidden bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white flex flex-col vade-drawer-right">
+        <div
+          ref={drawerRef}
+          className="w-full max-w-sm h-full rounded-l-2xl overflow-hidden bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l border-slate-200 dark:border-[#232B35] eink:border-l-[1.5px] eink:border-black eink-dark:border-l-[1.5px] eink-dark:border-white flex flex-col vade-drawer-right"
+        >
           {/* Header */}
-          <div className="pt-safe px-5 py-4 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="font-display text-base font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate">
-                Pinned Protocols &amp; Bookmarks
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-                {bookTitle} · 1-tap recall for dosing tables &amp; crisis pages
-              </p>
+          <div className="pt-safe border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white">
+            <div className="px-5 py-4 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate">
+                  Pinned Protocols &amp; Bookmarks
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
+                  {bookTitle} · 1-tap recall for dosing tables &amp; crisis pages
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close pinned bookmarks"
+                onClick={onClose}
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              aria-label="Close pinned bookmarks"
-              onClick={onClose}
-              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
 
           {/* Pin Current Page Form */}
@@ -147,7 +167,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setCategoryDraft(cat)}
-                    className={`min-h-[36px] px-1.5 rounded-xl text-[11px] font-medium border flex items-center justify-center gap-1 transition-colors ${
+                    className={`min-h-[40px] px-1.5 rounded-xl text-[11px] font-medium border flex items-center justify-center gap-1 transition-colors ${
                       selected
                         ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black border-transparent'
                         : 'bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white'
@@ -187,7 +207,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
               <button
                 type="button"
                 onClick={() => setFilterCategory('all')}
-                className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
+                className={`min-h-[40px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
                   filterCategory === 'all'
                     ? 'bg-slate-900 dark:bg-slate-100 eink:bg-black eink-dark:bg-white text-white dark:text-slate-900 eink:text-white eink-dark:text-black'
                     : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900'
@@ -203,7 +223,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                     key={cat}
                     type="button"
                     onClick={() => setFilterCategory(cat)}
-                    className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-[40px] px-2.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-colors ${
                       filterCategory === cat
                         ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
                         : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900'
@@ -273,7 +293,7 @@ export const ReaderBookmarksDrawer: React.FC<ReaderBookmarksDrawerProps> = React
                       type="button"
                       aria-label={`Remove bookmark ${bm.label}`}
                       onClick={() => onDeleteBookmark(bm.id)}
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
+                      className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900 shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

@@ -40,6 +40,7 @@ import type {
   BionicReadingConfig,
   PacerChunkSize,
 } from '../../lib/bionicReading';
+import type { PacerCursorStore } from '../../lib/pacerCursorStore';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { sharedPdfDocumentPool } from '../../lib/pdfDocumentPool';
 import {
@@ -89,6 +90,8 @@ interface ReaderVerticalScrollViewProps {
   pacerActivePage?: number | null;
   pacerActiveWordIndex?: number | null;
   pacerFocusNonce?: number;
+  pacerCursorStore?: PacerCursorStore;
+  topChromeOffsetPx?: number | null;
   onVisiblePageChange: (pageNumber: number) => void;
   onScrollTopChange?: (scrollTop: number) => void;
   onScrollChromeIntent?: (intent: 'hide' | 'show') => void;
@@ -115,7 +118,7 @@ interface VerticalPageTileProps {
   topicTitle?: string;
   nativeSafUri?: string;
   pageNumber: number;
-  distanceFromCenter: number;
+  windowCenterPageRef: React.MutableRefObject<number>;
   isFastScrollingRef: React.MutableRefObject<boolean>;
   settleTick: number;
   targetWidth: number;
@@ -136,6 +139,7 @@ interface VerticalPageTileProps {
   pacerChunkSize: PacerChunkSize;
   pacerActiveWordIndex: number | null;
   pacerFocusNonce: number;
+  pacerCursorStore?: PacerCursorStore;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onPacerPageWordsChange?: (pageNumber: number, words: IndexedPdfWord[]) => void;
@@ -155,6 +159,7 @@ interface VerticalPageTileProps {
   ) => void;
   onSelectionDraggingChange?: (dragging: boolean) => void;
   onSuppressContainerTap: (ms?: number) => void;
+  onPreviewPendingChange: (pageNumber: number, pending: boolean) => void;
 }
 
 /**
@@ -204,7 +209,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     topicTitle,
     nativeSafUri,
     pageNumber,
-    distanceFromCenter,
+    windowCenterPageRef,
     isFastScrollingRef,
     settleTick,
     targetWidth,
@@ -225,6 +230,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     pacerChunkSize,
     pacerActiveWordIndex,
     pacerFocusNonce,
+    pacerCursorStore,
     onSelectAnnotation,
     onActivatePdfLink,
     onPacerPageWordsChange,
@@ -234,6 +240,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     onSwipeAnnotationCommit,
     onSelectionDraggingChange,
     onSuppressContainerTap,
+    onPreviewPendingChange,
   }) => {
     const tileRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -295,6 +302,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     // Release live tile canvas GPU backing store immediately when this tile leaves the virtual window
     useEffect(() => {
       return () => {
+        onPreviewPendingChange(pageNumber, false);
         cancelPendingLongPress();
         pageTextItemsRef.current = [];
         spatialIndexCacheRef.current = null;
@@ -304,7 +312,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
           liveCanvas.height = 0;
         }
       };
-    }, [cancelPendingLongPress]);
+    }, [cancelPendingLongPress, onPreviewPendingChange, pageNumber]);
 
     // Clear this tile's handles whenever another page owns selection or parent clears
     useEffect(() => {
@@ -329,10 +337,9 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     }, [viewport, targetWidth, zoom]);
 
     const visibleAnnots = useMemo(() => {
-      const local = annotations.filter((a) => a.pageNumber === pageNumber);
-      if (embeddedAnnots.length === 0) return local;
-      return [...embeddedAnnots, ...local];
-    }, [annotations, embeddedAnnots, pageNumber]);
+      if (embeddedAnnots.length === 0) return annotations;
+      return [...embeddedAnnots, ...annotations];
+    }, [annotations, embeddedAnnots]);
 
     const getSpatialIndex = useCallback((): PageWordSpatialIndex => {
       const vp = displayViewport ?? viewportRef.current;
@@ -372,9 +379,11 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
       // Already rendered crisply for this exact geometry -> ZERO work on scroll settle!
       if (renderedCrispKeyRef.current === crispKey) {
+        onPreviewPendingChange(pageNumber, false);
         return;
       }
 
+      const initialDistanceFromCenter = Math.abs(pageNumber - windowCenterPageRef.current);
       let cancelled = false;
       let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
       let startTimer: number | null = null;
@@ -408,7 +417,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
           return;
         }
 
-        const hydrateDelay = distanceFromCenter === 0 ? 35 : 110;
+        const hydrateDelay = initialDistanceFromCenter === 0 ? 35 : 110;
         cancelIdleHydrate = scheduleIdleWork(() => {
           void (async () => {
             if (cancelled) return;
@@ -432,7 +441,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
               setTextVersion((v) => v + 1);
 
               // Pre-warm spatial word index during idle for the visible page so first click/drag is 0ms
-              if (distanceFromCenter <= 1 && items.length > 0) {
+              if (Math.abs(pageNumber - windowCenterPageRef.current) <= 1 && items.length > 0) {
                 cancelIdleWarmIndex = scheduleIdleWork(() => {
                   if (cancelled) return;
                   if (pageTextItemsRef.current === items) {
@@ -485,6 +494,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
 
         if (!warmHit.isPreview) {
           renderedCrispKeyRef.current = crispKey;
+          onPreviewPendingChange(pageNumber, false);
           scheduleMetadataAndSpatialWarmup(warmHit.pdfWidth, warmHit.pdfHeight);
           return () => {
             cancelled = true;
@@ -492,6 +502,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             cancelIdleWarmIndex?.();
           };
         }
+        onPreviewPendingChange(pageNumber, true);
         // If warmHit was a fast-scroll preview and scroll hasn't settled yet, hold until settleTick
         if (isFastScrollingRef.current) {
           return () => {
@@ -503,7 +514,7 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
       // 2. Priority-scheduled cold PDF.js / NativePdf canvas render (center = 0ms, ±1 = 65ms, ±2 = 150ms)
       // Staggering ±1/±2 keeps Android NativePdfPlugin from encoding 5 simultaneous bitmaps on zoom commits.
       const priorityDelayMs =
-        distanceFromCenter === 0 ? 0 : distanceFromCenter === 1 ? 65 : 150;
+        initialDistanceFromCenter === 0 ? 0 : initialDistanceFromCenter === 1 ? 65 : 150;
 
       const executeRender = () => {
         void (async () => {
@@ -624,10 +635,13 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
               setColdPainted(true);
             }
 
-            if (!previewRender) {
+            if (previewRender) {
+              onPreviewPendingChange(pageNumber, true);
+            } else {
               renderedCrispKeyRef.current = crispKey;
+              onPreviewPendingChange(pageNumber, false);
               scheduleMetadataAndSpatialWarmup(baseW, baseH);
-              if (distanceFromCenter === 0 && nativeRendered) {
+              if (pageNumber === windowCenterPageRef.current && nativeRendered) {
                 triggerNativePdfPrerender({
                   nativeSafUri,
                   centerPage: pageNumber,
@@ -667,7 +681,8 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
       bookId,
       nativeSafUri,
       pageNumber,
-      distanceFromCenter,
+      windowCenterPageRef,
+      onPreviewPendingChange,
       settleTick,
       targetWidth,
       zoom,
@@ -675,6 +690,8 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
       estHeight,
       nativeAndroid,
       isFastScrollingRef,
+      bookTitle,
+      topicTitle,
     ]);
 
     useEffect(() => {
@@ -929,21 +946,39 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
     const lastPacerFocusNonceRef = useRef<number>(pacerFocusNonce);
 
     useEffect(() => {
-      if (!pacerEnabled || pacerActiveWordIndex === null || !displayViewport || !tileRef.current) {
+      if (!pacerEnabled || !displayViewport || !tileRef.current || !onRequestEnsureWordVisible) {
         return;
       }
-      const w = pacerWords[pacerActiveWordIndex];
-      if (!w || !onRequestEnsureWordVisible) return;
-      const forceCenter = pacerFocusNonce !== lastPacerFocusNonceRef.current;
-      lastPacerFocusNonceRef.current = pacerFocusNonce;
-      const topOffsetPx = (displayViewport.pdfHeight - w.y2) * displayViewport.scale;
-      const bottomOffsetPx = (displayViewport.pdfHeight - w.y1) * displayViewport.scale;
-      onRequestEnsureWordVisible(pageNumber, topOffsetPx, bottomOffsetPx, forceCenter);
+
+      const syncEnsureVisible = () => {
+        if (!tileRef.current || !displayViewport) return;
+        const snap = pacerCursorStore?.getSnapshot();
+        const wordIdx = pacerCursorStore
+          ? snap && snap.activePage === pageNumber
+            ? snap.wordIndex
+            : null
+          : pacerActiveWordIndex;
+        const curFocusNonce = snap ? snap.focusNonce : pacerFocusNonce;
+        if (wordIdx === null) return;
+
+        const w = pacerWords[wordIdx];
+        if (!w) return;
+        const forceCenter = curFocusNonce !== lastPacerFocusNonceRef.current;
+        lastPacerFocusNonceRef.current = curFocusNonce;
+        const topOffsetPx = (displayViewport.pdfHeight - w.y2) * displayViewport.scale;
+        const bottomOffsetPx = (displayViewport.pdfHeight - w.y1) * displayViewport.scale;
+        onRequestEnsureWordVisible(pageNumber, topOffsetPx, bottomOffsetPx, forceCenter);
+      };
+
+      syncEnsureVisible();
+      if (!pacerCursorStore) return;
+      return pacerCursorStore.subscribe(syncEnsureVisible);
     }, [
       pageNumber,
       pacerEnabled,
       pacerActiveWordIndex,
       pacerFocusNonce,
+      pacerCursorStore,
       pacerWords,
       displayViewport,
       onRequestEnsureWordVisible,
@@ -1050,6 +1085,8 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             bitmapRevision={bitmapRevision}
             pacerEnabled={pacerEnabled}
             pacerActiveWordIndex={pacerActiveWordIndex}
+            pacerCursorStore={pacerCursorStore}
+            pageNumber={pageNumber}
             pacerChunkSize={pacerChunkSize}
           />
         )}
@@ -1071,11 +1108,14 @@ const VerticalPageTile: React.FC<VerticalPageTileProps> = React.memo(
             onActivatePdfLink={onActivatePdfLink}
           />
         )}
-        {displayViewport && pacerEnabled && pacerActiveWordIndex !== null && pacerWords.length > 0 && (
+        {displayViewport && pacerEnabled && pacerWords.length > 0 && (
           <ReaderPdfWordGlowOverlay
             pageViewport={displayViewport}
             words={pacerWords}
             activeWordIndex={pacerActiveWordIndex}
+            pacerCursorStore={pacerCursorStore}
+            pageNumber={pageNumber}
+            enabled={pacerEnabled}
             chunkSize={pacerChunkSize}
             paperMode={paperMode}
           />
@@ -1123,7 +1163,7 @@ VerticalPageTile.displayName = 'VerticalPageTile';
  * - Supports 2-finger GPU pinch-to-zoom preview, scroll-direction chrome auto-hide,
  *   exact scrollTop tab restoration, direct mouse drag-to-select, and 200ms touch word-snap.
  */
-export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> = ({
+export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> = React.memo(({
   pdfDoc,
   bookId,
   bookTitle,
@@ -1149,6 +1189,8 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
   pacerActivePage = null,
   pacerActiveWordIndex = null,
   pacerFocusNonce = 0,
+  pacerCursorStore,
+  topChromeOffsetPx = null,
   onVisiblePageChange,
   onScrollTopChange,
   onScrollChromeIntent,
@@ -1195,7 +1237,18 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     () => sharedPdfDocumentPool.getBookAspectRatio(bookId) ?? 1.32
   );
   const [windowCenterPage, setWindowCenterPage] = useState<number>(currentPage);
+  const windowCenterPageRef = useRef<number>(windowCenterPage);
+  windowCenterPageRef.current = windowCenterPage;
+  const previewTilePagesRef = useRef<Set<number>>(new Set());
   const [settleTick, setSettleTick] = useState<number>(0);
+
+  const handlePreviewPendingChange = useCallback((pageNum: number, pending: boolean) => {
+    if (pending) {
+      previewTilePagesRef.current.add(pageNum);
+    } else {
+      previewTilePagesRef.current.delete(pageNum);
+    }
+  }, []);
 
   const estWidth = Math.max(240, Math.floor(targetWidth * zoom));
   const estHeight = Math.max(320, Math.floor(estWidth * defaultAspectRatio));
@@ -1698,8 +1751,10 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       scrollSettleTimerRef.current = window.setTimeout(() => {
         scrollSettleTimerRef.current = null;
         isFastScrollingRef.current = false;
-        // Bump settleTick once so any preview-DPR tiles upgrade to crisp DPR (crisp tiles no-op!)
-        setSettleTick((t) => t + 1);
+        // Bump settleTick ONLY if at least one mounted tile painted at preview DPR
+        if (previewTilePagesRef.current.size > 0) {
+          setSettleTick((t) => t + 1);
+        }
       }, SCROLL_SETTLE_DELAY_MS);
     }
 
@@ -1771,6 +1826,14 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
     return pages;
   }, [startPage, endPage]);
 
+  const visibleTopicTitleByPage = useMemo(() => {
+    const map = new Map<number, string | undefined>();
+    for (const p of visiblePageNumbers) {
+      map.set(p, findTopicForPage(topics, p)?.title);
+    }
+    return map;
+  }, [topics, visiblePageNumbers]);
+
   const topSpacerHeight = getVerticalPageTopOffset(
     startPage,
     slotHeight,
@@ -1810,8 +1873,17 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       <div
         ref={pinchBadgeRef}
         aria-live="polite"
-        style={{ opacity: 0 }}
-        className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[calc(64px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md transition-opacity duration-100"
+        style={{
+          opacity: 0,
+          ...(topChromeOffsetPx && topChromeOffsetPx > 0
+            ? { top: `${topChromeOffsetPx + 8}px` }
+            : {}),
+        }}
+        className={`pointer-events-none fixed left-1/2 -translate-x-1/2 ${
+          topChromeOffsetPx && topChromeOffsetPx > 0
+            ? ''
+            : 'top-[calc(16px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+        } z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md transition-opacity duration-100`}
       />
       <div className="w-fit min-w-full flex flex-col">
         {topSpacerHeight > 0 && (
@@ -1820,7 +1892,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
         <div ref={visibleClusterRef} className="w-fit min-w-full flex flex-col items-center">
           {visiblePageNumbers.map((p) => {
             const openingTopic = topicBreaks.topicByStartPage.get(p);
-            const activeTileTopicTitle = findTopicForPage(topics, p)?.title;
+            const activeTileTopicTitle = visibleTopicTitleByPage.get(p);
             return (
               <React.Fragment key={p}>
                 {openingTopic && (
@@ -1843,7 +1915,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     topicTitle={activeTileTopicTitle}
                     nativeSafUri={nativeSafUri}
                     pageNumber={p}
-                    distanceFromCenter={Math.abs(p - windowCenterPage)}
+                    windowCenterPageRef={windowCenterPageRef}
                     isFastScrollingRef={isFastScrollingRef}
                     settleTick={settleTick}
                     targetWidth={targetWidth}
@@ -1862,8 +1934,9 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     bionicReading={bionicReading}
                     pacerEnabled={pacerEnabled}
                     pacerChunkSize={pacerChunkSize}
-                    pacerActiveWordIndex={pacerEnabled && pacerActivePage === p ? pacerActiveWordIndex : null}
+                    pacerActiveWordIndex={pacerActivePage === p ? pacerActiveWordIndex : null}
                     pacerFocusNonce={pacerFocusNonce}
+                    pacerCursorStore={pacerCursorStore}
                     onSelectAnnotation={onSelectAnnotation}
                     onActivatePdfLink={onActivatePdfLink}
                     onPacerPageWordsChange={onPacerPageWordsChange}
@@ -1873,6 +1946,7 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
                     onSwipeAnnotationCommit={onSwipeAnnotationCommit}
                     onSelectionDraggingChange={handleTileDraggingChange}
                     onSuppressContainerTap={suppressContainerTap}
+                    onPreviewPendingChange={handlePreviewPendingChange}
                   />
                   <span className="text-[10px] font-mono-num opacity-55">
                     p. {p} / {totalPages}
@@ -1888,4 +1962,6 @@ export const ReaderVerticalScrollView: React.FC<ReaderVerticalScrollViewProps> =
       </div>
     </div>
   );
-};
+});
+
+ReaderVerticalScrollView.displayName = 'ReaderVerticalScrollView';

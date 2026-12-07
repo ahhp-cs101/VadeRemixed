@@ -14,6 +14,11 @@ import {
   CURRENT_INDEX_VERSION,
   type IndexedPageTextEntry,
 } from './searchIndexEngine';
+import {
+  mergeCustomPronunciationLists,
+  sanitizeCustomPronunciationRules,
+  type CustomPronunciationRule,
+} from './speechPreferences';
 
 export interface VadeWorkspaceSnapshot {
   books: TextbookMeta[];
@@ -24,6 +29,8 @@ export interface VadeWorkspaceSnapshot {
   cardImages?: Record<string, string>;
   /** Optional portable offline search index books (opt-in on full backups; omitted from lightweight sync packages). */
   searchIndex?: VadeIndexBackupBook[];
+  /** Optional custom medical pronunciation overrides from Voice & Read Aloud preferences. */
+  speechCustomRules?: CustomPronunciationRule[];
 }
 
 export interface VadeBackupPayload extends VadeWorkspaceSnapshot {
@@ -51,6 +58,9 @@ export function buildVadeBackupPayload(
       : {}),
     ...(snapshot.searchIndex && snapshot.searchIndex.length > 0
       ? { searchIndex: snapshot.searchIndex }
+      : {}),
+    ...(snapshot.speechCustomRules && snapshot.speechCustomRules.length > 0
+      ? { speechCustomRules: sanitizeCustomPronunciationRules(snapshot.speechCustomRules) }
       : {}),
   };
 }
@@ -114,6 +124,10 @@ export async function streamSerializeVadeBackupToSink(
   await emit(JSON.stringify(snapshot.cards));
   await emit(',"logs":');
   await emit(JSON.stringify(snapshot.logs));
+  if (snapshot.speechCustomRules && snapshot.speechCustomRules.length > 0) {
+    await emit(',"speechCustomRules":');
+    await emit(JSON.stringify(sanitizeCustomPronunciationRules(snapshot.speechCustomRules)));
+  }
 
   // Stream diagram cardImages one entry at a time so base64 payloads never accumulate in a single string
   if (options?.streamCardImages) {
@@ -347,6 +361,8 @@ export function parseAndValidateVadeBackup(rawJson: string): VadeBackupPayload {
     searchIndex = validateIndexBackupBooks(obj.searchIndex);
   }
 
+  const speechCustomRules = sanitizeCustomPronunciationRules(obj.speechCustomRules);
+
   return {
     app: 'vade',
     schemaVersion: 1,
@@ -357,6 +373,7 @@ export function parseAndValidateVadeBackup(rawJson: string): VadeBackupPayload {
     logs: rawLogs as ReadingSessionLog[],
     ...(cardImages ? { cardImages } : {}),
     ...(searchIndex ? { searchIndex } : {}),
+    ...(speechCustomRules.length > 0 ? { speechCustomRules } : {}),
   };
 }
 
@@ -576,12 +593,14 @@ export function mergeVadeBackup(
       return incBook;
     });
     const replacedAnnots = [...incoming.annotations];
+    const replacedSpeechRules = sanitizeCustomPronunciationRules(incoming.speechCustomRules ?? []);
     return {
       books: reconcileBookUnsavedCounts(preservedBooks, replacedAnnots),
       annotations: replacedAnnots,
       cards: [...incoming.cards],
       logs: [...incoming.logs],
       cardImages: incoming.cardImages ? { ...incoming.cardImages } : undefined,
+      ...(replacedSpeechRules.length > 0 ? { speechCustomRules: replacedSpeechRules } : {}),
     };
   }
 
@@ -637,12 +656,18 @@ export function mergeVadeBackup(
     mergedAnnotations
   );
 
+  const mergedSpeechRules = mergeCustomPronunciationLists(
+    current.speechCustomRules ?? [],
+    incoming.speechCustomRules ?? []
+  );
+
   return {
     books: mergedBooks,
     annotations: mergedAnnotations,
     cards: Array.from(cardMap.values()).sort((a, b) => a.dueAt - b.dueAt),
     logs: Array.from(logMap.values()).sort((a, b) => b.completedAt - a.completedAt),
     ...(Object.keys(mergedImages).length > 0 ? { cardImages: mergedImages } : {}),
+    ...(mergedSpeechRules.length > 0 ? { speechCustomRules: mergedSpeechRules } : {}),
   };
 }
 
@@ -666,6 +691,7 @@ export function serializeLightweightSyncPackage(
       cards: snapshot.cards,
       logs: snapshot.logs,
       cardImages: snapshot.cardImages,
+      speechCustomRules: snapshot.speechCustomRules,
     },
     nowMs
   );

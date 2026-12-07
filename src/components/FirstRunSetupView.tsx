@@ -523,7 +523,7 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
     <div
       data-testid="first-run-setup-view"
       data-display-theme={displayTheme}
-      className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#14191F] dark:bg-[#0B0E11] dark:text-[#E8EDF2] eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white touch-manipulation"
+      className="min-h-dvh flex flex-col bg-[#F7F8FA] text-[#14191F] dark:bg-[#0B0E11] dark:text-[#E8EDF2] eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white touch-manipulation"
     >
       {/* Hidden inputs for Web file selection */}
       <input
@@ -1135,7 +1135,7 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
                     4. Auto-Backup Folder
                   </h2>
                 </div>
-                <label className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
+                <label className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
                   <input
                     type="checkbox"
                     checked={autoBackupSettings.enabled}
@@ -1168,7 +1168,7 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
                           frequency: opt.id,
                         })
                       }
-                      className={`min-h-[38px] px-2 rounded-xl text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      className={`min-h-[42px] px-2 rounded-xl text-[11px] font-medium transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-slate-900 dark:text-white eink:text-white eink-dark:text-black shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white'

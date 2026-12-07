@@ -76,7 +76,7 @@ export const ReaderBottomDock: React.FC<ReaderBottomDockProps> = React.memo(
         {isEinkReader && !visible && (
           <div
             data-testid="eink-minimal-folio"
-            className={`pointer-events-none fixed bottom-2 right-3 z-20 px-2.5 py-0.5 rounded-xl text-[11px] font-mono-num border ${
+            className={`pointer-events-none fixed bottom-[calc(0.5rem+max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] right-3 z-20 px-2.5 py-0.5 rounded-xl text-[11px] font-mono-num border ${
               isDarkEink
                 ? 'bg-black border-white text-white'
                 : 'bg-white border-black text-black'
@@ -91,7 +91,7 @@ export const ReaderBottomDock: React.FC<ReaderBottomDockProps> = React.memo(
           aria-hidden={!visible}
           data-testid="pdf-bottom-toolbar"
           data-handedness={readerHandedness}
-          className={`absolute bottom-0 inset-x-0 z-30 px-2.5 sm:px-4 py-1.5 pb-safe rounded-t-2xl bg-white/95 dark:bg-[#11161C]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-slate-200/90 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-white overflow-hidden transition-transform duration-200 ease-out ${
+          className={`absolute bottom-0 inset-x-0 z-30 px-2.5 sm:px-4 pt-1.5 pb-safe rounded-t-2xl bg-white/95 dark:bg-[#11161C]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md border-t border-slate-200/90 dark:border-[#1E252D] eink:border-t-[1.5px] eink:border-black eink-dark:border-t-[1.5px] eink-dark:border-white overflow-hidden transition-transform duration-200 ease-out ${
             visible ? 'translate-y-0' : 'translate-y-full pointer-events-none'
           }`}
         >

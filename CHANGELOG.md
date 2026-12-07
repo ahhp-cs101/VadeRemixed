@@ -1,5 +1,16 @@
 # Vade Changelog
 
+## v5.3.1 (Android `versionCode 18`)
+
+### Bionic Reading & Word Glow Pacer
+- **Direct On-Page Bionic Reading & Word Glow Across All Layouts:** Added darkened word-stem emphasis with softened endings and a live Word Glow reading pacer across Horizontal Page Flip, Continuous Vertical Scroll, 2-Page Landscape Spread, and Distraction-Free Reflow modes—with automatic re-anchoring to newly visible pages when paused and a scanned-page notice with 1-tap **Skip to Text**.
+- **Smart Content-Only Filtering & Ergonomic Dock Controls:** Filters out running headers, footers, and page numbers from both Bionic Reading and Word Glow pacing (with manual tap override to jump straight to any word), paired with compact, thumb-friendly pacer dock spacing and padding.
+
+### UI, Accessibility & Performance Polish
+- **Safe-Area, Viewport & Overlay Clearance:** Switched modal, sheet, and reader skeleton heights to dynamic viewport (`dvh`) sizing, fixed CSS cascade conflicts with safe-area bottom insets, and aligned floating toasts, notices, and pacer docks above bottom bars without overlap.
+- **Touch Targets, Modal Focus Trapping & LIFO Escape Dismissal:** Upgraded small controls, highlight color swatches, tab close buttons, and dismiss triggers to comfortable touch targets; unified LIFO `Escape` dismissal across overlays; and added focus trapping and restoration to modals, drawers, and the media lightbox.
+- **Reader, Library & Search Optimization:** Memoized reader callbacks to prevent unnecessary child view rebinds, keyed global workspace search on book identity to avoid restarting searches on page-progress updates, aligned Explore deferred search state, and moved Library topic counting to single-pass memoized calculations.
+
 ## v5.0.0 (Android `versionCode 17`)
 
 ### Stage 1 Native Android PDF Rendering Engine

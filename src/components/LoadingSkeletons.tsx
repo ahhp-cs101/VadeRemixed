@@ -97,20 +97,22 @@ export const ReaderViewportSkeleton: React.FC = () => (
     aria-label="Opening PDF reader"
     className="fixed inset-0 z-40 flex flex-col bg-[#F1F3F6] dark:bg-[#0B0E11] eink:bg-white eink-dark:bg-black"
   >
-    <div className="pt-safe px-4 py-3 border-b border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black flex items-center justify-between gap-3">
-      <div
-        className={`h-9 w-24 rounded-xl bg-slate-200/80 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
-      />
-      <div
-        className={`h-5 w-48 max-w-[45vw] rounded-lg bg-slate-200/70 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
-      />
-      <div
-        className={`h-9 w-20 rounded-xl bg-slate-200/80 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
-      />
+    <div className="pt-safe border-b border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white bg-white/95 dark:bg-[#0E1217]/95 eink:bg-white eink-dark:bg-black">
+      <div className="px-4 py-3 flex items-center justify-between gap-3">
+        <div
+          className={`h-9 w-24 rounded-xl bg-slate-200/80 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
+        />
+        <div
+          className={`h-5 w-48 max-w-[45vw] rounded-lg bg-slate-200/70 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
+        />
+        <div
+          className={`h-9 w-20 rounded-xl bg-slate-200/80 dark:bg-[#1D252F] eink:bg-neutral-200 eink-dark:bg-neutral-800 ${PULSE_CLASS}`}
+        />
+      </div>
     </div>
     <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
       <div
-        className={`w-full max-w-2xl h-[70vh] rounded-2xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black shadow-sm flex items-center justify-center ${PULSE_CLASS}`}
+        className={`w-full max-w-2xl h-[70dvh] rounded-2xl border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black shadow-sm flex items-center justify-center ${PULSE_CLASS}`}
       >
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white">
           Preparing reader workspace…

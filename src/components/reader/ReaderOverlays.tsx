@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import type {
   ConfidenceLevel,
@@ -8,6 +8,7 @@ import type {
 } from '../../types/vade';
 import type { OcclusionCardMode } from '../../lib/imageOcclusion';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
+import { useDialogFocus } from '../../lib/focusManagement';
 import { useScrollLock } from '../../lib/scrollLock';
 import { VirtualizedTocList } from '../VirtualizedTocList';
 import { ImageOcclusionEditor } from '../ImageOcclusionEditor';
@@ -62,13 +63,16 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
   onNotice,
 }) => {
   const isCompactViewport = useIsCompactViewport();
+  const panelRef = useRef<HTMLDivElement>(null);
   useScrollLock(open && isCompactViewport);
+  useDialogFocus(open && isCompactViewport, { containerRef: panelRef });
 
   if (!open) return null;
 
   return (
     <div
       role="dialog"
+      aria-modal={isCompactViewport ? 'true' : undefined}
       aria-label="Textbook Table of Contents"
       data-testid="reader-toc-panel"
       onClick={(e) => {
@@ -76,7 +80,10 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
       }}
       className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs overscroll-none lg:static lg:inset-auto lg:z-20 lg:w-80 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:block vade-backdrop-in lg:animate-none"
     >
-      <div className="w-full max-w-sm lg:max-w-none h-full rounded-l-2xl lg:rounded-l-none lg:rounded-r-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l lg:border-l-0 lg:border-r border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex flex-col overflow-hidden vade-drawer-right lg:vade-drawer-left">
+      <div
+        ref={panelRef}
+        className="w-full max-w-sm lg:max-w-none h-full rounded-l-2xl lg:rounded-l-none lg:rounded-r-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-l lg:border-l-0 lg:border-r border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex flex-col overflow-hidden vade-drawer-right lg:vade-drawer-left"
+      >
         <div className="pt-safe border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white">
           <div className="px-5 py-4 flex items-center justify-between">
             <h2 className="font-display text-base font-medium text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white truncate pr-2">
@@ -131,7 +138,7 @@ export const ReaderTocPanel: React.FC<ReaderTocPanelProps> = ({
           }}
         />
         {currentTopic && !currentTopic.excluded && (
-          <div className="p-4 pb-safe border-t border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white">
+          <div className="p-4 pb-[calc(1rem+max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] border-t border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white">
             <button
               type="button"
               onClick={() => {
@@ -194,20 +201,27 @@ export const ReaderCardComposerModal: React.FC<ReaderCardComposerModalProps> = (
   onSubmit,
 }) => {
   const isCompactViewport = useIsCompactViewport();
+  const formRef = useRef<HTMLFormElement>(null);
   useScrollLock(open && isCompactViewport);
+  useDialogFocus(open && isCompactViewport, { containerRef: formRef });
 
   if (!open) return null;
 
   return (
     <div
       role="dialog"
+      aria-modal={isCompactViewport ? 'true' : undefined}
       aria-labelledby="create-card-title"
       data-testid="reader-card-composer"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isCompactViewport) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4 lg:static lg:inset-auto lg:z-20 lg:w-96 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none lg:p-0 lg:block lg:h-full vade-backdrop-in lg:animate-none"
     >
       <form
+        ref={formRef}
         onSubmit={onSubmit}
-        className="w-full sm:max-w-lg lg:max-w-none lg:h-full lg:max-h-none rounded-t-3xl sm:rounded-2xl lg:rounded-r-none lg:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white lg:border-0 lg:border-l p-6 pb-safe-sheet lg:pb-6 space-y-4 shadow-2xl lg:shadow-none max-h-[90vh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in lg:vade-drawer-right"
+        className="w-full sm:max-w-lg lg:max-w-none lg:h-full lg:max-h-none rounded-t-3xl sm:rounded-2xl lg:rounded-r-none lg:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white lg:border-0 lg:border-l px-6 pt-6 pb-safe-sheet lg:pb-6 space-y-4 shadow-2xl lg:shadow-none max-h-[90dvh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in lg:vade-drawer-right"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
@@ -372,7 +386,9 @@ export const ReaderCompleteSectionModal: React.FC<ReaderCompleteSectionModalProp
   onClose,
   onConfirm,
 }) => {
+  const panelRef = useRef<HTMLDivElement>(null);
   useScrollLock(Boolean(open && currentTopic));
+  useDialogFocus(Boolean(open && currentTopic), { containerRef: panelRef });
 
   if (!open || !currentTopic) return null;
 
@@ -385,8 +401,9 @@ export const ReaderCompleteSectionModal: React.FC<ReaderCompleteSectionModalProp
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4 vade-backdrop-in"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in"
+        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white px-6 pt-6 pb-safe-sheet space-y-5 shadow-2xl max-h-[90dvh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />
@@ -531,7 +548,9 @@ export const ReaderSavePdfModal: React.FC<ReaderSavePdfModalProps> = ({
   onEmbedAndExportPdf,
   onExportXfdf,
 }) => {
+  const panelRef = useRef<HTMLDivElement>(null);
   useScrollLock(open);
+  useDialogFocus(open, { containerRef: panelRef });
 
   if (!open) return null;
 
@@ -544,8 +563,9 @@ export const ReaderSavePdfModal: React.FC<ReaderSavePdfModalProps> = ({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-none p-0 sm:p-4 vade-backdrop-in"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white p-6 pb-safe-sheet space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in"
+        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white px-6 pt-6 pb-safe-sheet space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto overscroll-contain vade-sheet-up sm:vade-modal-in"
       >
         <div className="sm:hidden flex justify-center -mt-3 pb-1" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 eink:bg-black eink-dark:bg-white" />

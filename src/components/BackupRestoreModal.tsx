@@ -43,6 +43,7 @@ import type { StorageHealthSummary } from '../lib/storageHygiene';
 import { formatFileSize } from '../lib/topicEngine';
 import { getAllCardImageBlobs, getIndexedPagesForBook } from '../lib/vadeStorage';
 import { blobToDataUrl } from '../lib/cardImageCodec';
+import { loadSpeechPreferences } from '../lib/speechPreferences';
 import { useBackHandler } from '../lib/backNavigation';
 import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
@@ -267,7 +268,14 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           : {}),
       };
 
-      const snapshotCore = { books, annotations, cards, logs };
+      const speechCustomRules = loadSpeechPreferences().customPronunciations;
+      const snapshotCore = {
+        books,
+        annotations,
+        cards,
+        logs,
+        speechCustomRules,
+      };
       let savedLabel = fileName;
       let stats: { bytesWritten: number; exportedIndexPages: number; exportedIndexBooks: number };
 
@@ -667,7 +675,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     >
       <div
         ref={dialogRef}
-        className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in"
+        className="w-full sm:max-w-xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up sm:vade-modal-in"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5" aria-hidden="true">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 eink:bg-black eink-dark:bg-white" />
@@ -836,7 +844,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                   (including diagram occlusion images). Original PDF files stay on your device.
                 </p>
 
-                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white cursor-pointer">
+                <label className="flex items-center gap-2 min-h-[40px] text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white cursor-pointer">
                   <input
                     type="checkbox"
                     checked={includeSearchIndex}
@@ -942,7 +950,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                       Scheduled Auto-Backup
                     </h3>
                   </div>
-                  <label className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={autoBackupSettings.enabled}
@@ -1165,7 +1173,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                               onClick={() =>
                                 void onIndexSingleBook(book.id, { forceReindex: pct >= 100 })
                               }
-                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
+                              className="min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-45 shrink-0"
                             >
                               {pct >= 100 ? 'Rebuild' : indexed > 0 ? 'Resume' : 'Index'}
                             </button>

@@ -468,7 +468,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                     aria-label={`${lineCount} ${lineCount === 1 ? 'line' : 'lines'} focus window`}
                     data-testid={`ruler-lines-${lineCount}`}
                     onClick={() => onChangeConfig((prev) => ({ ...prev, lines: lineCount }))}
-                    className={`min-h-[38px] min-w-[34px] px-1.5 rounded-xl text-[11px] font-mono-num shrink-0 ${
+                    className={`min-h-[40px] min-w-[38px] px-1.5 rounded-xl text-[11px] font-mono-num shrink-0 ${
                       active ? activeChipClass : idleChipClass
                     }`}
                   >
@@ -492,7 +492,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                     dimLevel: cycleRulerDimLevel(prev.dimLevel),
                   }))
                 }
-                className={`min-h-[38px] px-2.5 rounded-xl inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 ${idleChipClass}`}
+                className={`min-h-[40px] px-2.5 rounded-xl inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 ${idleChipClass}`}
               >
                 <SunMedium className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{RULER_DIM_LABELS[config.dimLevel]}</span>
@@ -504,7 +504,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                 aria-label={config.locked ? 'Unlock ruler position' : 'Lock ruler position'}
                 data-testid="ruler-lock-toggle"
                 onClick={() => onChangeConfig((prev) => ({ ...prev, locked: !prev.locked }))}
-                className={`min-h-[38px] min-w-[38px] rounded-xl inline-flex items-center justify-center shrink-0 ${
+                className={`min-h-[40px] min-w-[40px] rounded-xl inline-flex items-center justify-center shrink-0 ${
                   config.locked ? activeChipClass : idleChipClass
                 }`}
               >
@@ -520,7 +520,7 @@ export const ReaderFocusRuler: React.FC<ReaderFocusRulerProps> = ({
                 aria-label="Turn off reading ruler"
                 data-testid="ruler-close-btn"
                 onClick={() => onChangeConfig((prev) => ({ ...prev, enabled: false }))}
-                className={`min-h-[38px] min-w-[38px] rounded-xl inline-flex items-center justify-center shrink-0 ${idleChipClass}`}
+                className={`min-h-[40px] min-w-[40px] rounded-xl inline-flex items-center justify-center shrink-0 ${idleChipClass}`}
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

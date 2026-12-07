@@ -1,4 +1,5 @@
 import type { HighlightColor } from '../types/vade';
+import { splitTextIntoWordTokens } from './bionicReading';
 import { classifyPageMarginChromeLines } from './pdfMarginChrome';
 
 export interface ReflowExtractionOptions {
@@ -1730,3 +1731,30 @@ export function segmentRunsWithAnnotations(
 
   return segments;
 }
+
+/**
+ * Extracts the exact sequence of visible Reflow word tokens matching `ReaderReflowView`
+ * so Read Aloud & Word Glow stay aligned even for prefetched or off-window Reflow pages.
+ */
+export function extractReflowPageWordTokens(
+  blocks: ReadonlyArray<ReflowBlock>
+): Array<{ text: string }> {
+  const words: Array<{ text: string }> = [];
+  for (const block of blocks) {
+    if ((block.kind === 'figure' || block.kind === 'table') && block.figure) {
+      continue;
+    }
+    const runs =
+      block.runs && block.runs.length > 0 ? block.runs : [{ text: block.text }];
+    const fullText = runs.map((r) => r.text).join('');
+    if (!fullText) continue;
+    const tokens = splitTextIntoWordTokens(fullText);
+    for (const tok of tokens) {
+      if (!tok.isSpace) {
+        words.push({ text: tok.text });
+      }
+    }
+  }
+  return words;
+}
+

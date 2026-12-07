@@ -69,9 +69,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const [scanningPages, setScanningPages] = useState(false);
   const [scanProgressLabel, setScanProgressLabel] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useScrollLock(open);
-  useDialogFocus(open, { initialFocusRef: inputRef });
+  useDialogFocus(open, { initialFocusRef: inputRef, containerRef: dialogRef });
 
   useBackHandler(
     () => {
@@ -85,9 +86,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     { dismissOnEscape: true }
   );
 
-  const compactBooks = useMemo(
-    () => books.map((b) => ({ id: b.id, title: b.title })),
+  const booksRef = useRef(books);
+  booksRef.current = books;
+  const booksIdentityKey = useMemo(
+    () => books.map((b) => `${b.id}\0${b.title}`).join('\n'),
     [books]
+  );
+  const compactBooks = useMemo(
+    () => booksRef.current.map((b) => ({ id: b.id, title: b.title })),
+    [booksIdentityKey]
   );
 
   const effectiveIndexedCounts = useMemo(() => {
@@ -161,7 +168,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       }
 
       const countsSnapshot = effectiveIndexedCountsRef.current;
-      const unindexedBooks = books.filter(
+      const unindexedBooks = booksRef.current.filter(
         (b) => (countsSnapshot[b.id] ?? 0) === 0 && !matchedBookIds.has(b.id)
       );
       if (unindexedBooks.length === 0) {
@@ -220,7 +227,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, query, filter, includeReferences, books, compactBooks]);
+  }, [open, query, filter, includeReferences, compactBooks]);
 
   const results = useMemo(() => {
     const baseResults = searchWorkspace({
@@ -332,9 +339,12 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs pt-safe px-3 sm:px-4 pt-3 sm:pt-12 pb-6 overscroll-none vade-backdrop-in"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs px-3 sm:px-4 pt-[calc(0.75rem+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] sm:pt-[calc(3rem+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] pb-[calc(1.5rem+max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] overscroll-none vade-backdrop-in"
     >
-      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden vade-modal-in">
+      <div
+        ref={dialogRef}
+        className="w-full max-w-2xl max-h-[86dvh] flex flex-col rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden vade-modal-in"
+      >
         {/* Search Input Header */}
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center gap-2.5">
           <Search
@@ -426,7 +436,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 key={`${sug.kind}_${sug.label}`}
                 type="button"
                 onClick={() => setQuery(sug.label)}
-                className="min-h-[32px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B232C] whitespace-nowrap shrink-0"
+                className="min-h-[40px] sm:min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B232C] whitespace-nowrap shrink-0"
               >
                 {sug.label}
               </button>

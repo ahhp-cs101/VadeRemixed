@@ -14,6 +14,7 @@ import {
   type PageWordSpatialIndex,
 } from '../../lib/pdfWordSelection';
 import type { BionicReadingConfig, PacerChunkSize } from '../../lib/bionicReading';
+import type { PacerCursorStore } from '../../lib/pacerCursorStore';
 import { isNativeAndroid } from '../../lib/nativeSafBridge';
 import { ReaderAnnotationLayer, type PageViewportMetrics } from './ReaderAnnotationLayer';
 import { ReaderPdfBionicOverlay } from './ReaderPdfBionicOverlay';
@@ -47,6 +48,7 @@ interface ReaderSpreadSecondaryPageProps {
   pacerEnabled?: boolean;
   pacerChunkSize?: PacerChunkSize;
   pacerActiveWordIndex?: number | null;
+  pacerCursorStore?: PacerCursorStore;
   onSelectAnnotation: (annotationId: string) => void;
   onActivatePdfLink: (link: PdfInternalLink) => void;
   onFocusPage: (pageNumber: number) => void;
@@ -91,6 +93,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
     pacerEnabled = false,
     pacerChunkSize = 1,
     pacerActiveWordIndex = null,
+    pacerCursorStore,
     onSelectAnnotation,
     onActivatePdfLink,
     onFocusPage,
@@ -573,7 +576,7 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
         style={
           viewport
             ? { width: `${viewport.width}px`, height: `${viewport.height}px` }
-            : { minHeight: '72vh', width: `${Math.max(320, Math.floor(targetWidth))}px` }
+            : { minHeight: '72dvh', width: `${Math.max(320, Math.floor(targetWidth))}px` }
         }
       >
         <canvas
@@ -606,6 +609,8 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
             bitmapRevision={bitmapRevision}
             pacerEnabled={pacerEnabled}
             pacerActiveWordIndex={pacerActiveWordIndex}
+            pacerCursorStore={pacerCursorStore}
+            pageNumber={pageNumber}
             pacerChunkSize={pacerChunkSize}
           />
         )}
@@ -627,11 +632,14 @@ export const ReaderSpreadSecondaryPage: React.FC<ReaderSpreadSecondaryPageProps>
             onActivatePdfLink={onActivatePdfLink}
           />
         )}
-        {viewport && pacerEnabled && pacerActiveWordIndex !== null && pacerWords.length > 0 && (
+        {viewport && pacerEnabled && pacerWords.length > 0 && (
           <ReaderPdfWordGlowOverlay
             pageViewport={viewport}
             words={pacerWords}
             activeWordIndex={pacerActiveWordIndex}
+            pacerCursorStore={pacerCursorStore}
+            pageNumber={pageNumber}
+            enabled={pacerEnabled}
             chunkSize={pacerChunkSize}
             paperMode={
               isDarkEink

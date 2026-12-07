@@ -9,6 +9,10 @@ import {
   type BionicReadingConfig,
   type PacerChunkSize,
 } from '../../lib/bionicReading';
+import {
+  usePacerPageWordIndex,
+  type PacerCursorStore,
+} from '../../lib/pacerCursorStore';
 import type { PageViewportMetrics } from './ReaderAnnotationLayer';
 
 interface ReaderPdfBionicOverlayProps {
@@ -20,6 +24,8 @@ interface ReaderPdfBionicOverlayProps {
   bitmapRevision?: number;
   pacerEnabled?: boolean;
   pacerActiveWordIndex?: number | null;
+  pacerCursorStore?: PacerCursorStore;
+  pageNumber?: number;
   pacerChunkSize?: PacerChunkSize;
 }
 
@@ -41,36 +47,55 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
     bitmapRevision = 0,
     pacerEnabled = false,
     pacerActiveWordIndex = null,
+    pacerCursorStore,
+    pageNumber,
     pacerChunkSize = 1,
   }) => {
     const stemCanvasRef = useRef<HTMLCanvasElement>(null);
 
+    const activeWordIndex = usePacerPageWordIndex(
+      pacerCursorStore,
+      pageNumber,
+      Boolean(bionicConfig.enabled && bionicConfig.dimSuffix && pacerEnabled),
+      pacerActiveWordIndex
+    );
+
     const exemptIndices = useMemo(() => {
-      if (!pacerEnabled || pacerActiveWordIndex === null || words.length === 0) {
+      if (!pacerEnabled || activeWordIndex === null || words.length === 0) {
         return undefined;
       }
-      const indices = resolveReadableWordRange(words, pacerActiveWordIndex, pacerChunkSize);
+      const indices = resolveReadableWordRange(words, activeWordIndex, pacerChunkSize);
       return indices.length > 0 ? new Set<number>(indices) : undefined;
-    }, [pacerEnabled, pacerActiveWordIndex, pacerChunkSize, words]);
+    }, [pacerEnabled, activeWordIndex, pacerChunkSize, words]);
 
-    const geometry = useMemo(() => {
+    // Static page-level bionic geometry (stemRects NEVER change on WPM pacer ticks)
+    const baseGeometry = useMemo(() => {
       if (!bionicConfig.enabled || words.length === 0) {
         return { stemRects: [], suffixRects: [] };
       }
       return computePdfWordsBionicGeometry(
         words,
         bionicConfig.strength,
-        bionicConfig.dimSuffix,
-        exemptIndices
+        bionicConfig.dimSuffix
       );
-    }, [bionicConfig.enabled, bionicConfig.strength, bionicConfig.dimSuffix, words, exemptIndices]);
+    }, [bionicConfig.enabled, bionicConfig.strength, bionicConfig.dimSuffix, words]);
+
+    const activeSuffixRects = useMemo(() => {
+      if (!bionicConfig.enabled || !bionicConfig.dimSuffix || baseGeometry.suffixRects.length === 0) {
+        return [];
+      }
+      if (!exemptIndices) {
+        return baseGeometry.suffixRects;
+      }
+      return baseGeometry.suffixRects.filter((r) => !exemptIndices.has(r.wordIndex));
+    }, [bionicConfig.enabled, bionicConfig.dimSuffix, baseGeometry.suffixRects, exemptIndices]);
 
     const suffixPathD = useMemo(() => {
-      if (!bionicConfig.enabled || !bionicConfig.dimSuffix || geometry.suffixRects.length === 0) {
+      if (activeSuffixRects.length === 0) {
         return '';
       }
-      return buildPdfBionicSvgRectPath(geometry.suffixRects, pageViewport, 0.35, 0.35);
-    }, [bionicConfig.enabled, bionicConfig.dimSuffix, geometry.suffixRects, pageViewport]);
+      return buildPdfBionicSvgRectPath(activeSuffixRects, pageViewport, 0.35, 0.35);
+    }, [activeSuffixRects, pageViewport]);
 
     const themeSpec = useMemo(
       () => getPdfBionicThemeSpec(paperMode, bionicConfig.strength),
@@ -91,7 +116,7 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
     useEffect(() => {
       const overlay = stemCanvasRef.current;
       if (!overlay) return;
-      if (!bionicConfig.enabled || geometry.stemRects.length === 0) {
+      if (!bionicConfig.enabled || baseGeometry.stemRects.length === 0) {
         overlay.width = 0;
         overlay.height = 0;
         return;
@@ -122,8 +147,8 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
       ctx.save();
       if (typeof Path2D !== 'undefined') {
         const clipPath = new Path2D();
-        for (let i = 0; i < geometry.stemRects.length; i++) {
-          const r = geometry.stemRects[i];
+        for (let i = 0; i < baseGeometry.stemRects.length; i++) {
+          const r = baseGeometry.stemRects[i];
           const px = r.x1 * scaleX - 0.6 * dprFactor;
           const py = (pageViewport.pdfHeight - r.y2) * scaleY - 0.5 * dprFactor;
           const pw = Math.max(1, (r.x2 - r.x1) * scaleX + 1.2 * dprFactor);
@@ -133,8 +158,8 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
         ctx.clip(clipPath);
       } else {
         ctx.beginPath();
-        for (let i = 0; i < geometry.stemRects.length; i++) {
-          const r = geometry.stemRects[i];
+        for (let i = 0; i < baseGeometry.stemRects.length; i++) {
+          const r = baseGeometry.stemRects[i];
           const px = r.x1 * scaleX - 0.6 * dprFactor;
           const py = (pageViewport.pdfHeight - r.y2) * scaleY - 0.5 * dprFactor;
           const pw = Math.max(1, (r.x2 - r.x1) * scaleX + 1.2 * dprFactor);
@@ -151,7 +176,7 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
       ctx.restore();
     }, [
       bionicConfig.enabled,
-      geometry.stemRects,
+      baseGeometry.stemRects,
       pageViewport,
       pdfCanvasRef,
       themeSpec,
@@ -168,7 +193,7 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
       };
     }, []);
 
-    if (!bionicConfig.enabled || words.length === 0 || geometry.stemRects.length === 0) {
+    if (!bionicConfig.enabled || words.length === 0 || baseGeometry.stemRects.length === 0) {
       return null;
     }
 
@@ -178,7 +203,7 @@ export const ReaderPdfBionicOverlay: React.FC<ReaderPdfBionicOverlayProps> = Rea
         data-bionic-active="true"
         data-bionic-strength={bionicConfig.strength}
         data-bionic-dim={bionicConfig.dimSuffix ? 'true' : 'false'}
-        data-bionic-stems={geometry.stemRects.length}
+        data-bionic-stems={baseGeometry.stemRects.length}
         aria-hidden="true"
         className="pointer-events-none select-none absolute inset-0 w-full h-full z-[5] overflow-hidden"
       >

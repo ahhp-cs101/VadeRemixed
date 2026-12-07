@@ -48,6 +48,10 @@ import {
   type VadeBackupPayload,
 } from '../lib/backupRestore';
 import {
+  loadSpeechPreferences,
+  saveSpeechPreferences,
+} from '../lib/speechPreferences';
+import {
   buildAutoBackupFileName,
   isAutoBackupDue,
   saveAutoBackupSettings,
@@ -1248,11 +1252,13 @@ export function useRelinkAndRestore({
       const hasCardImages = Object.keys(imageBlobMap).length > 0;
       const fileName = buildAutoBackupFileName(now);
 
+      const speechPrefs = loadSpeechPreferences();
       const snapshotCore = {
         books: booksRef.current,
         annotations: allAnnotationsRef.current,
         cards: cardsRef.current,
         logs: logsRef.current,
+        speechCustomRules: speechPrefs.customPronunciations,
       };
       const streamOptions = {
         nowMs: now,
@@ -1518,16 +1524,25 @@ export function useRelinkAndRestore({
 
   const handleRestoreBackup = useCallback(
     async (payload: VadeBackupPayload, mode: RestoreMode): Promise<RestoreBackupResult> => {
+      const curSpeechPrefs = loadSpeechPreferences();
       const merged = mergeVadeBackup(
         {
           books: booksRef.current,
           annotations: allAnnotationsRef.current,
           cards: cardsRef.current,
           logs: logsRef.current,
+          speechCustomRules: curSpeechPrefs.customPronunciations,
         },
         payload,
         mode
       );
+
+      if (merged.speechCustomRules !== undefined || mode === 'replace') {
+        saveSpeechPreferences({
+          ...curSpeechPrefs,
+          customPronunciations: merged.speechCustomRules ?? [],
+        });
+      }
 
       // Strip Android-only SAF fields when restoring onto Web so missing PDF detection works accurately
       let resolvedBooks: TextbookMeta[] = isNativeAndroid()

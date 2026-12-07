@@ -58,3 +58,34 @@ test('BackNavigationStack returns false when no handler consumes back', () => {
   stack.register(() => false);
   assert.equal(stack.handleBack(), false);
 });
+
+test('BackNavigationStack handleEscape invokes only dismissOnEscape handlers in LIFO order', () => {
+  const stack = new BackNavigationStack();
+  const calls: string[] = [];
+
+  stack.register(
+    () => {
+      calls.push('reader-mode');
+      return true;
+    },
+    { dismissOnEscape: true }
+  );
+  stack.register(() => {
+    calls.push('non-escape-view');
+    return true;
+  });
+  const unregModal = stack.register(
+    () => {
+      calls.push('top-modal');
+      return true;
+    },
+    { dismissOnEscape: true }
+  );
+
+  assert.equal(stack.handleEscape(), true);
+  assert.deepEqual(calls, ['top-modal']);
+
+  unregModal();
+  assert.equal(stack.handleEscape(), true);
+  assert.deepEqual(calls, ['top-modal', 'reader-mode']);
+});

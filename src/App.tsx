@@ -25,6 +25,7 @@ import {
   type ToastTone,
 } from './lib/toastQueue';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { loadSpeechPreferences } from './lib/speechPreferences';
 import { useStudyWorkspace } from './hooks/useStudyWorkspace';
 import { useIndexingController } from './hooks/useIndexingController';
 import { useRelinkAndRestore } from './hooks/useRelinkAndRestore';
@@ -247,6 +248,15 @@ export default function App() {
     setBackupModalInitialTab(tab);
     setShowBackupModal(true);
   }, []);
+
+  const handleRestoreBackupWithSpeechSync = useCallback<typeof relink.handleRestoreBackup>(
+    async (file, mode) => {
+      const result = await relink.handleRestoreBackup(file, mode);
+      workspace.setSpeechPreferences(loadSpeechPreferences());
+      return result;
+    },
+    [relink.handleRestoreBackup, workspace.setSpeechPreferences]
+  );
 
   const handleCompleteTopic = useCallback(
     (bookId: string, topicId: string, confidence: ConfidenceLevel, cardsCaptured: number) => {
@@ -567,7 +577,7 @@ export default function App() {
               onImportIndividualFiles={handleSetupImportFilesCallback}
               onNativeImportIndividual={handleSetupNativeImportCallback}
               onAutoRelinkMissingPdfs={relink.handleAutoRelinkMissingPdfs}
-              onRestoreBackup={relink.handleRestoreBackup}
+              onRestoreBackup={handleRestoreBackupWithSpeechSync}
               onRestoreIndexBackup={relink.handleRestoreIndexBackup}
               onPickAutoBackupFolder={relink.handlePickAutoBackupFolder}
               onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
@@ -766,6 +776,7 @@ export default function App() {
                         lastGradedRating={workspace.lastGradedRating}
                         onUndoGrade={workspace.handleUndoLastGrade}
                         onNotify={addToast}
+                        speechPreferences={workspace.speechPreferences}
                         shortcutsDisabled={
                           Boolean(workspace.activeReaderBook) ||
                           showGlobalSearch ||
@@ -885,6 +896,8 @@ export default function App() {
               crossBookReturnEntry={crossBookReturnEntry}
               displayTheme={workspace.displayTheme}
               readerHandedness={workspace.readerHandedness}
+              speechPreferences={workspace.speechPreferences}
+              onChangeSpeechPreferences={workspace.handleChangeSpeechPreferences}
               onChangeDisplayTheme={workspace.handleChangeDisplayTheme}
               onBack={workspace.handleCloseReader}
               onSwitchTab={workspace.handleSwitchReaderTab}
@@ -956,7 +969,7 @@ export default function App() {
               cards={workspace.cards}
               logs={workspace.logs}
               onClose={handleCloseBackupModal}
-              onRestoreBackup={relink.handleRestoreBackup}
+              onRestoreBackup={handleRestoreBackupWithSpeechSync}
               onRestoreIndexBackup={relink.handleRestoreIndexBackup}
               autoBackupSettings={workspace.autoBackupSettings}
               onChangeAutoBackupSettings={workspace.handleChangeAutoBackupSettings}
@@ -1050,6 +1063,8 @@ export default function App() {
             onChangeUiTextScale={workspace.handleChangeUiTextScale}
             readerHandedness={workspace.readerHandedness}
             onChangeReaderHandedness={workspace.handleChangeReaderHandedness}
+            speechPreferences={workspace.speechPreferences}
+            onChangeSpeechPreferences={workspace.handleChangeSpeechPreferences}
             autoBackupDue={workspace.autoBackupDue || Boolean(workspace.autoBackupSettings.lastAutoBackupError)}
             onOpenBackup={handleOpenBackupSync}
             onOpenStorageHealth={handleOpenBackupHealth}
@@ -1067,7 +1082,7 @@ export default function App() {
             data-testid="quiet-auto-index-bar"
             role="status"
             aria-live="polite"
-            className="fixed bottom-[70px] md:bottom-4 right-3 left-3 md:left-auto md:max-w-sm z-40 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg flex items-center justify-between gap-2.5"
+            className="fixed bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:bottom-4 right-3 left-3 md:left-auto md:max-w-sm z-40 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-lg flex items-center justify-between gap-2.5"
           >
             <div className="min-w-0 flex items-center gap-2">
               {!indexing.autoIndexPaused && (
@@ -1118,6 +1133,12 @@ export default function App() {
           toasts={toasts}
           onDismiss={dismissToast}
           hasBottomNav={!workspace.activeReaderBook && !workspace.needsFirstRunSetup && !workspace.loading}
+          hasAutoIndexBar={
+            !workspace.activeReaderBook &&
+            !workspace.needsFirstRunSetup &&
+            !indexing.autoIndexDismissed &&
+            Boolean(indexing.autoIndexActiveBookId || indexing.autoIndexQueue.length > 0)
+          }
         />
       )}
 

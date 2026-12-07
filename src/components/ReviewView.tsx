@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -6,8 +6,10 @@ import {
   Eye,
   Plus,
   Search,
+  Square,
   Trash2,
   Undo2,
+  Volume2,
 } from 'lucide-react';
 import type { ReviewRating, StudyCard } from '../types/vade';
 import {
@@ -28,6 +30,12 @@ import {
 import { saveTextFileWithAndroidSafFallback } from '../lib/nativeSafBridge';
 
 import type { EnqueueToastOptions } from '../lib/toastQueue';
+import { loadSpeechPreferences, type SpeechPreferences } from '../lib/speechPreferences';
+import {
+  speakClinicalPassage,
+  stopAllActiveVadeSpeech,
+  type SpeechSessionHandle,
+} from '../lib/hybridSpeechEngine';
 
 interface ReviewViewProps {
   cards: StudyCard[];
@@ -37,6 +45,7 @@ interface ReviewViewProps {
   onAddManualCard: (front: string, back: string) => void;
   onOpenSmartCloze?: (initialText?: string) => void;
   onNotify?: (toast: EnqueueToastOptions) => void;
+  speechPreferences?: SpeechPreferences;
   shortcutsDisabled?: boolean;
   nowMs?: number;
   canUndoGrade?: boolean;
@@ -90,6 +99,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onAddManualCard,
   onOpenSmartCloze,
   onNotify,
+  speechPreferences,
   shortcutsDisabled = false,
   nowMs,
   canUndoGrade = false,
@@ -107,6 +117,41 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const [formError, setFormError] = useState('');
   const [earlyReviewCardId, setEarlyReviewCardId] = useState<string | null>(null);
   const [fallbackNow, setFallbackNow] = useState<number>(() => Date.now());
+  const [speakingSection, setSpeakingSection] = useState<'front' | 'back' | null>(null);
+  const speechSessionRef = useRef<SpeechSessionHandle | null>(null);
+  const speechRunNonceRef = useRef<number>(0);
+  const autoReadCardIdRef = useRef<string | null>(null);
+
+  const effectiveSpeechPrefs = useMemo(
+    () => speechPreferences ?? loadSpeechPreferences(),
+    [speechPreferences]
+  );
+
+  const stopCardSpeech = useCallback(() => {
+    speechRunNonceRef.current += 1;
+    if (speechSessionRef.current) {
+      speechSessionRef.current.stop();
+      speechSessionRef.current = null;
+    } else {
+      stopAllActiveVadeSpeech();
+    }
+    setSpeakingSection(null);
+  }, []);
+
+  useEffect(() => {
+    speechSessionRef.current?.updatePreferences(effectiveSpeechPrefs);
+  }, [effectiveSpeechPrefs]);
+
+  useEffect(() => {
+    return () => {
+      speechRunNonceRef.current += 1;
+      if (speechSessionRef.current) {
+        speechSessionRef.current.stop();
+        speechSessionRef.current = null;
+      }
+      stopAllActiveVadeSpeech();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof nowMs === 'number') return;
@@ -143,7 +188,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         ? previewFsrsIntervals(queue.activeCard, effectiveNow)
         : null,
     };
-  }, [cards, subMode, effectiveNow, earlyReviewCardId]);
+  }, [cards, effectiveNow, earlyReviewCardId]);
 
   useEffect(() => {
     if (dueCards.length > 0 && earlyReviewCardId !== null) {
@@ -153,11 +198,90 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   useEffect(() => {
     setRevealed(false);
-  }, [activeCard?.id]);
+    stopCardSpeech();
+  }, [activeCard?.id, stopCardSpeech]);
+
+  useEffect(() => {
+    if (subMode !== 'queue' || showAddForm || shortcutsDisabled) {
+      stopCardSpeech();
+    }
+  }, [subMode, showAddForm, shortcutsDisabled, stopCardSpeech]);
 
   useEffect(() => {
     setArchiveVisibleLimit(ARCHIVE_PAGE_STEP);
   }, [subMode, deferredSearchQuery]);
+
+  const speakCardSection = useCallback(
+    (section: 'front' | 'back') => {
+      if (!activeCard) return;
+      if (speakingSection === section) {
+        stopCardSpeech();
+        return;
+      }
+      stopCardSpeech();
+      const runNonce = ++speechRunNonceRef.current;
+      const rawText = section === 'front' ? activeCard.front : activeCard.back;
+      const shouldMaskCloze = section === 'front' && !revealed;
+      setSpeakingSection(section);
+      speechSessionRef.current = speakClinicalPassage({
+        text: rawText,
+        pageNumber: activeCard.pageNumber,
+        prefs: effectiveSpeechPrefs,
+        maskCloze: shouldMaskCloze,
+        mediaContext: {
+          title: activeCard.topicTitle || 'Spaced Recall',
+          subtitle: activeCard.bookTitle || 'Clinical Flashcard',
+        },
+        onComplete: () => {
+          if (speechRunNonceRef.current !== runNonce) return;
+          speechSessionRef.current = null;
+          setSpeakingSection(null);
+        },
+      });
+    },
+    [activeCard, effectiveSpeechPrefs, revealed, speakingSection, stopCardSpeech]
+  );
+
+  useEffect(() => {
+    if (!activeCard) {
+      autoReadCardIdRef.current = null;
+      return;
+    }
+    if (
+      !effectiveSpeechPrefs.autoReadReviewCards ||
+      subMode !== 'queue' ||
+      showAddForm ||
+      shortcutsDisabled
+    ) {
+      return;
+    }
+    if (autoReadCardIdRef.current === activeCard.id) return;
+    autoReadCardIdRef.current = activeCard.id;
+    const runNonce = ++speechRunNonceRef.current;
+    const rawText = activeCard.front;
+    setSpeakingSection('front');
+    speechSessionRef.current = speakClinicalPassage({
+      text: rawText,
+      pageNumber: activeCard.pageNumber,
+      prefs: effectiveSpeechPrefs,
+      maskCloze: true,
+      mediaContext: {
+        title: activeCard.topicTitle || 'Spaced Recall',
+        subtitle: activeCard.bookTitle || 'Clinical Flashcard',
+      },
+      onComplete: () => {
+        if (speechRunNonceRef.current !== runNonce) return;
+        speechSessionRef.current = null;
+        setSpeakingSection(null);
+      },
+    });
+  }, [
+    activeCard,
+    effectiveSpeechPrefs,
+    shortcutsDisabled,
+    showAddForm,
+    subMode,
+  ]);
 
   const filteredArchive = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
@@ -178,6 +302,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   const handleGrade = (rating: ReviewRating) => {
     if (!activeCard) return;
+    autoReadCardIdRef.current = null;
+    stopCardSpeech();
     onGradeCard(activeCard.id, rating);
     setEarlyReviewCardId(null);
     setRevealed(false);
@@ -185,6 +311,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   const handleUndo = () => {
     if (!canUndoGrade || !onUndoGrade) return;
+    autoReadCardIdRef.current = null;
+    stopCardSpeech();
     onUndoGrade();
     setEarlyReviewCardId(null);
     setRevealed(false);
@@ -215,11 +343,14 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       if (action.type === 'reveal') {
         setRevealed(true);
       } else if (action.type === 'grade' && activeCard) {
+        stopCardSpeech();
         onGradeCard(activeCard.id, action.rating);
         setRevealed(false);
       } else if (action.type === 'open_source' && activeCard) {
+        stopCardSpeech();
         onJumpToSource(activeCard.bookId, activeCard.pageNumber);
       } else if (action.type === 'undo' && onUndoGrade) {
+        stopCardSpeech();
         onUndoGrade();
         setRevealed(false);
       }
@@ -237,6 +368,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     onUndoGrade,
     onGradeCard,
     onJumpToSource,
+    stopCardSpeech,
   ]);
 
   const handleExportMarkdown = () => {
@@ -272,7 +404,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-12">
+    <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 pt-6 pb-[calc(6.5rem+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:pb-12">
       {/* Header & mode switch */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-[#1E252D] eink:border-b-[1.5px] eink:border-black eink-dark:border-b-[1.5px] eink-dark:border-white">
         <div className="min-w-0">
@@ -363,7 +495,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     setShowAddForm(false);
                     onOpenSmartCloze(manualFront.trim() || manualBack.trim() || undefined);
                   }}
-                  className="min-h-[36px] px-3 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border eink:border-black eink-dark:border eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
+                  className="min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border border-[#1E4D45]/35 dark:border-[#4DA897]/40 eink:border eink:border-black eink-dark:border eink-dark:border-white text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white"
                 >
                   Auto-Cloze Builder
                 </button>
@@ -371,7 +503,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
-                className="min-h-[36px] px-2 text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+                className="min-h-[44px] sm:min-h-[40px] px-2.5 text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
               >
                 Cancel
               </button>
@@ -440,19 +572,42 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   <span className="min-w-0 break-words">
                     {activeCard.bookTitle} · {activeCard.topicTitle}
                   </span>
-                  {activeCard.bookId !== 'manual' && (
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onJumpToSource(activeCard.bookId, activeCard.pageNumber)}
-                      className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 -mr-2 rounded-xl text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:underline eink-dark:underline font-medium hover:underline shrink-0"
+                      data-testid="review-listen-front-btn"
+                      onClick={() => speakCardSection('front')}
+                      aria-label={speakingSection === 'front' ? 'Stop reading prompt aloud' : 'Read clinical prompt aloud'}
+                      className={`inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                        speakingSection === 'front'
+                          ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
+                          : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                      }`}
                     >
-                      <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span className="font-mono-num">Open p. {activeCard.pageNumber}</span>
-                      <kbd className="hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[10px] font-mono-num text-slate-400 dark:text-slate-500 eink:text-black eink-dark:text-white">
-                        S
-                      </kbd>
+                      {speakingSection === 'front' ? (
+                        <Square className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{speakingSection === 'front' ? 'Stop' : 'Listen'}</span>
                     </button>
-                  )}
+                    {activeCard.bookId !== 'manual' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopCardSpeech();
+                          onJumpToSource(activeCard.bookId, activeCard.pageNumber);
+                        }}
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 -mr-1.5 rounded-xl text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:underline eink-dark:underline font-medium hover:underline shrink-0"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span className="font-mono-num">Open p. {activeCard.pageNumber}</span>
+                        <kbd className="hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-[#2A333E] eink:border-black eink-dark:border-white text-[10px] font-mono-num text-slate-400 dark:text-slate-500 eink:text-black eink-dark:text-white">
+                          S
+                        </kbd>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Front (supports both standard prompts and native {{c1::...}} Cloze Deletions) */}
@@ -513,9 +668,29 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     data-testid="review-answer-section"
                     className="mt-6 pt-6 border-t border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white min-w-0"
                   >
-                    <p className="text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold">
-                      Clinical Answer
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold">
+                        Clinical Answer
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="review-listen-back-btn"
+                        onClick={() => speakCardSection('back')}
+                        aria-label={speakingSection === 'back' ? 'Stop reading answer aloud' : 'Read clinical answer aloud'}
+                        className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                          speakingSection === 'back'
+                            ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
+                            : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                        }`}
+                      >
+                        {speakingSection === 'back' ? (
+                          <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{speakingSection === 'back' ? 'Stop' : 'Read Answer'}</span>
+                      </button>
+                    </div>
                     <p className="mt-2 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 eink:text-black eink-dark:text-white whitespace-pre-wrap break-words">
                       {activeCard.back}
                     </p>

@@ -13,6 +13,7 @@ import type { ReaderPaperMode } from '../../types/vade';
 import type { ReflowMediaKind, ReflowPdfRect } from '../../lib/pdfReflowEngine';
 import { renderPdfPageRegionDataUrl } from '../../lib/pdfReaderEngine';
 import { useBackHandler } from '../../lib/backNavigation';
+import { useDialogFocus } from '../../lib/focusManagement';
 import { useScrollLock } from '../../lib/scrollLock';
 
 export interface ActiveReflowLightboxMedia {
@@ -49,6 +50,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
   onClose,
   onOpenInPageView,
 }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
@@ -142,6 +144,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
   ]);
 
   useScrollLock(true);
+  useDialogFocus(true, { containerRef: dialogRef });
 
   // Android hardware back & Escape close the lightbox without exiting the PDF reader
   useBackHandler(
@@ -292,6 +295,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={media.title}
@@ -305,7 +309,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
     >
       {/* Top Bar */}
       <div
-        className={`shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 pt-safe rounded-b-2xl border-b ${chromeBarClass}`}
+        className={`shrink-0 flex items-center justify-between gap-3 px-4 pt-[calc(0.625rem+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] pb-2.5 rounded-b-2xl border-b ${chromeBarClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0 flex-1">
@@ -380,7 +384,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
                 style={{
                   width: zoom > 1 ? '100%' : 'auto',
                   maxWidth: zoom > 1 ? 'none' : 'min(100%, 960px)',
-                  maxHeight: zoom > 1 ? 'none' : 'calc(100vh - 190px)',
+                  maxHeight: zoom > 1 ? 'none' : 'calc(100dvh - 190px)',
                   height: 'auto',
                 }}
               />
@@ -448,7 +452,7 @@ export const ReaderMediaLightbox: React.FC<ReaderMediaLightboxProps> = ({
 
       {/* Thumb-Zone Control Bar */}
       <div
-        className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 pb-safe rounded-t-2xl border-t ${chromeBarClass}`}
+        className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 pt-2.5 pb-[calc(0.625rem+max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] rounded-t-2xl border-t ${chromeBarClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-1.5">

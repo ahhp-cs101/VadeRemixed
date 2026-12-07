@@ -6,6 +6,7 @@ interface ToastRegionProps {
   toasts: ToastItem[];
   onDismiss: (id: string) => void;
   hasBottomNav?: boolean;
+  hasAutoIndexBar?: boolean;
 }
 
 function getToneClasses(tone: ToastTone): string {
@@ -58,15 +59,22 @@ export const ToastRegion: React.FC<ToastRegionProps> = ({
   toasts,
   onDismiss,
   hasBottomNav = true,
+  hasAutoIndexBar = false,
 }) => {
   if (toasts.length === 0) return null;
+
+  const positionClass = hasAutoIndexBar
+    ? hasBottomNav
+      ? 'bottom-[calc(132px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:bottom-[78px]'
+      : 'bottom-[calc(72px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:bottom-[78px]'
+    : hasBottomNav
+    ? 'bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:bottom-6'
+    : 'bottom-[max(1.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px))]';
 
   return (
     <div
       aria-label="Notifications"
-      className={`pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 px-3 sm:px-6 ${
-        hasBottomNav ? 'bottom-[74px] md:bottom-5' : 'bottom-5 pb-safe'
-      }`}
+      className={`pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 px-3 sm:px-6 ${positionClass}`}
     >
       {toasts.map((toast) => (
         <div

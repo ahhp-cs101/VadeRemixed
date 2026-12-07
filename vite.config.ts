@@ -113,6 +113,20 @@ export default defineConfig(() => {
     ],
     build: {
       target: ['es2020', 'chrome91', 'safari15'],
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('pdfjs-dist')) return 'pdfjs-vendor';
+            if (id.includes('pdf-lib') || id.includes('@pdf-lib')) return 'pdf-lib-vendor';
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'react-vendor';
+            }
+            if (id.includes('lucide-react') || id.includes('motion')) return 'ui-vendor';
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {

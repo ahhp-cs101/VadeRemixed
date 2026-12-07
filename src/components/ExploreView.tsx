@@ -77,7 +77,7 @@ interface RelatedBooksPanelProps {
   onOpenBook: (bookId: string, pageNumber?: number, topicId?: string) => void;
 }
 
-const RelatedBooksPanel: React.FC<RelatedBooksPanelProps> = ({
+const RelatedBooksPanel: React.FC<RelatedBooksPanelProps> = React.memo(({
   book,
   topic,
   allBooks,
@@ -155,7 +155,7 @@ const RelatedBooksPanel: React.FC<RelatedBooksPanelProps> = ({
       </div>
     </div>
   );
-};
+});
 
 export const ExploreView: React.FC<ExploreViewProps> = ({
   books,
@@ -251,7 +251,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     [books, scopeMode, activeBookIds, statusFilter, deferredQuery, shuffleSeed]
   );
 
-  const hasSearchQuery = query.trim().length > 0;
+  const hasSearchQuery = deferredQuery.trim().length > 0;
   const isShowingFullFeed = hasSearchQuery || showAllMatching;
 
   const displayedItems = useMemo(() => {
@@ -339,7 +339,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
   if (books.length === 0) {
     return (
-      <div className="mx-auto w-full max-w-2xl px-4 sm:px-6 pt-12 pb-24 text-center">
+      <div className="mx-auto w-full max-w-2xl px-4 sm:px-6 pt-12 pb-[calc(6.5rem+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] text-center">
         <div className="rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200/90 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-8 sm:p-10 space-y-4">
           <BookOpen
             className="w-10 h-10 mx-auto text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
@@ -379,7 +379,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-3.5 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12">
+    <div className="mx-auto w-full max-w-6xl px-3.5 sm:px-6 lg:px-8 pt-5 pb-[calc(6.5rem+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] md:pb-12">
       {/* Mobile / Tablet Quick Resume + Due Flashcards Strip */}
       <div className="lg:hidden mb-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
         {continueReadingTarget && (
@@ -570,7 +570,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         setExcludeRandomKeys(new Set());
                         setVisibleLimit(PAGE_STEP);
                       }}
-                      className="text-[11px] font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:underline"
+                      className="min-h-[36px] px-2 text-[11px] font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:underline"
                     >
                       Select all
                     </button>
@@ -581,7 +581,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         setExcludeRandomKeys(new Set());
                         setVisibleLimit(PAGE_STEP);
                       }}
-                      className="text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
+                      className="min-h-[36px] px-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
                     >
                       Clear
                     </button>
@@ -640,7 +640,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   }}
                   placeholder="Filter topics by title, chapter, or textbook…"
                   aria-label="Filter topics"
-                  className="w-full min-h-[44px] pl-10 pr-9 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/60 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35 dark:focus:ring-[#4DA897]/40"
+                  className="w-full min-h-[44px] pl-10 pr-11 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/60 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35 dark:focus:ring-[#4DA897]/40"
                 />
                 {query && (
                   <button
@@ -650,7 +650,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       setQuery('');
                       setVisibleLimit(PAGE_STEP);
                     }}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 eink:text-black eink-dark:text-white"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -678,7 +678,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           setExcludeRandomKeys(new Set());
                           setVisibleLimit(PAGE_STEP);
                         }}
-                        className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        className={`min-h-[42px] sm:min-h-[40px] px-3.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                           active
                             ? 'bg-[#1E4D45] text-white dark:bg-[#4DA897] dark:text-[#0B0E11] eink:bg-black eink:text-white eink-dark:bg-white eink-dark:text-black'
                             : 'text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-200/60 dark:hover:bg-[#1A2129]'
@@ -699,7 +699,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       setShowAllMatching((v) => !v);
                       setVisibleLimit(PAGE_STEP);
                     }}
-                    className="min-h-[36px] px-3 rounded-xl text-xs font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] transition-colors whitespace-nowrap"
+                    className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1A2129] transition-colors whitespace-nowrap"
                   >
                     {showAllMatching
                       ? 'Show 6 random picks'
@@ -834,7 +834,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           data-testid={`explore-related-toggle-${topic.id}`}
                           aria-expanded={isRelatedOpen}
                           onClick={() => handleToggleRelated(itemKey)}
-                          className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 -ml-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:text-[#1E4D45] dark:hover:text-[#7CD0BF] hover:bg-slate-100/80 dark:hover:bg-[#1D252F] transition-colors"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 -ml-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white hover:text-[#1E4D45] dark:hover:text-[#7CD0BF] hover:bg-slate-100/80 dark:hover:bg-[#1D252F] transition-colors"
                         >
                           <Library className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span>Related in other books</span>
@@ -980,7 +980,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleSelectScopeMode('all')}
-                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                className={`w-full min-h-[42px] px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
                   scopeMode === 'all'
                     ? 'bg-[#1E4D45]/10 dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black font-semibold'
                     : 'text-slate-700 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100/80 dark:hover:bg-[#1A2129]'
@@ -1012,7 +1012,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         setVisibleLimit(PAGE_STEP);
                       }
                     }}
-                    className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                    className={`w-full min-h-[42px] px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
                       active
                         ? 'bg-[#1E4D45]/10 dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black font-semibold'
                         : 'text-slate-700 dark:text-slate-300 eink:text-black eink-dark:text-white hover:bg-slate-100/80 dark:hover:bg-[#1A2129]'

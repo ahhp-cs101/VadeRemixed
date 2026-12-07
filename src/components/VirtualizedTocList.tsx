@@ -109,7 +109,7 @@ export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
             }}
             placeholder={`Filter ${topics.length} sections...`}
             aria-label="Filter table of contents"
-            className="w-full min-h-[40px] pl-8 pr-8 rounded-xl border border-slate-200/90 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35"
+            className="w-full min-h-[44px] pl-8 pr-10 rounded-xl border border-slate-200/90 dark:border-[#252E38] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-xs text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35"
           />
           {filterQuery && (
             <button
@@ -120,7 +120,7 @@ export const VirtualizedTocList: React.FC<VirtualizedTocListProps> = ({
                 if (scrollRef.current) scrollRef.current.scrollTop = 0;
                 setScrollTop(0);
               }}
-              className="absolute right-2 p-1 text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-600 dark:hover:text-slate-200"
+              className="absolute right-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-600 dark:hover:text-slate-200"
             >
               <X className="w-3.5 h-3.5" />
             </button>

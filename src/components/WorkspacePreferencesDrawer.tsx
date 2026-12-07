@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Contrast,
   Database,
@@ -6,10 +6,14 @@ import {
   FolderOpen,
   Hand,
   Moon,
+  Plus,
   ShieldCheck,
   SlidersHorizontal,
+  Square,
   Sun,
+  Trash2,
   Type,
+  Volume2,
   X,
 } from 'lucide-react';
 import type { DisplayTheme } from '../types/vade';
@@ -21,6 +25,20 @@ import {
   type ReaderHandedness,
   type UiTextScale,
 } from '../lib/ergonomicsPreferences';
+import {
+  NEURAL_VOICE_OPTIONS,
+  SPEECH_RATE_OPTIONS,
+  loadSpeechPreferences,
+  saveSpeechPreferences,
+  type CustomPronunciationRule,
+  type SpeechPreferences,
+} from '../lib/speechPreferences';
+import { normalizeClinicalTextForSpeech } from '../lib/clinicalSpeechNormalizer';
+import {
+  speakClinicalPassage,
+  stopAllActiveVadeSpeech,
+  type SpeechSessionHandle,
+} from '../lib/hybridSpeechEngine';
 
 interface WorkspacePreferencesDrawerProps {
   open: boolean;
@@ -32,6 +50,10 @@ interface WorkspacePreferencesDrawerProps {
   readerHandedness: ReaderHandedness;
   onChangeReaderHandedness: (handedness: ReaderHandedness) => void;
   autoBackupDue: boolean;
+  speechPreferences?: SpeechPreferences;
+  onChangeSpeechPreferences?: (
+    next: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)
+  ) => void;
   onOpenBackup: () => void;
   onOpenStorageHealth: () => void;
   onOpenSetup?: () => void;
@@ -47,11 +69,62 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   readerHandedness,
   onChangeReaderHandedness,
   autoBackupDue,
+  speechPreferences,
+  onChangeSpeechPreferences,
   onOpenBackup,
   onOpenStorageHealth,
   onOpenSetup,
 }) => {
   const drawerRef = useRef<HTMLDivElement>(null);
+  const previewSessionRef = useRef<SpeechSessionHandle | null>(null);
+  const previewNonceRef = useRef<number>(0);
+  const [localSpeechPrefs, setLocalSpeechPrefs] = useState<SpeechPreferences>(() =>
+    loadSpeechPreferences()
+  );
+  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
+  const [newRulePattern, setNewRulePattern] = useState('');
+  const [newRuleSpoken, setNewRuleSpoken] = useState('');
+  const [newRuleMatchCase, setNewRuleMatchCase] = useState(true);
+  const [ruleError, setRuleError] = useState('');
+
+  const activeSpeechPrefs = speechPreferences ?? localSpeechPrefs;
+
+  const updateSpeechPrefs = (
+    updater: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)
+  ) => {
+    if (onChangeSpeechPreferences) {
+      onChangeSpeechPreferences(updater);
+    } else {
+      setLocalSpeechPrefs((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        return saveSpeechPreferences(next);
+      });
+    }
+  };
+
+  useEffect(() => {
+    previewSessionRef.current?.updatePreferences(activeSpeechPrefs);
+  }, [activeSpeechPrefs]);
+
+  useEffect(() => {
+    if (!open && previewSessionRef.current) {
+      previewNonceRef.current += 1;
+      previewSessionRef.current.stop();
+      previewSessionRef.current = null;
+      setIsPreviewingVoice(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      previewNonceRef.current += 1;
+      if (previewSessionRef.current) {
+        previewSessionRef.current.stop();
+        previewSessionRef.current = null;
+      }
+    };
+  }, []);
+
   useScrollLock(open);
   useDialogFocus(open, { containerRef: drawerRef });
 
@@ -82,7 +155,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
     >
       <div
         ref={drawerRef}
-        className="w-full md:max-w-md max-h-[88vh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-tr-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up md:vade-drawer-right"
+        className="w-full md:max-w-md max-h-[88dvh] md:max-h-none md:h-full flex flex-col rounded-t-3xl md:rounded-tr-none md:rounded-l-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t md:border-t-0 md:border-l border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden pb-safe vade-sheet-up md:vade-drawer-right"
       >
         {/* Mobile Sheet Grab Handle */}
         <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0" aria-hidden="true">
@@ -366,6 +439,424 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                 </span>
               </button>
             )}
+          </section>
+
+          {/* 4. Voice & Read Aloud */}
+          <section
+            aria-labelledby="pref-voice-heading"
+            className="pt-5 border-t border-slate-200/80 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3
+                id="pref-voice-heading"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
+              >
+                <Volume2
+                  className="w-3.5 h-3.5 text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white"
+                  aria-hidden="true"
+                />
+                <span>Voice &amp; Read Aloud</span>
+              </h3>
+              <button
+                type="button"
+                data-testid="pref-voice-preview-btn"
+                onClick={() => {
+                  if (isPreviewingVoice) {
+                    previewNonceRef.current += 1;
+                    previewSessionRef.current?.stop();
+                    previewSessionRef.current = null;
+                    stopAllActiveVadeSpeech();
+                    setIsPreviewingVoice(false);
+                    return;
+                  }
+                  previewNonceRef.current += 1;
+                  const runNonce = previewNonceRef.current;
+                  previewSessionRef.current?.stop();
+                  const sampleText =
+                    newRulePattern.trim() && newRuleSpoken.trim()
+                      ? `${newRulePattern.trim()}. Administer 0.5–1.5 mcg/kg/min IV q4h PRN.`
+                      : 'Start norepinephrine at 0.5–1.5 mcg/kg/min IV q4h for refractory septic shock.';
+                  setIsPreviewingVoice(true);
+                  previewSessionRef.current = speakClinicalPassage({
+                    text: sampleText,
+                    prefs: activeSpeechPrefs,
+                    mediaContext: {
+                      title: 'Vade Voice Preview',
+                      subtitle:
+                        activeSpeechPrefs.engineMode === 'offline-only'
+                          ? 'Offline Device Voice'
+                          : `Neural · ${activeSpeechPrefs.neuralVoice}`,
+                    },
+                    onComplete: () => {
+                      if (previewNonceRef.current !== runNonce) return;
+                      previewSessionRef.current = null;
+                      setIsPreviewingVoice(false);
+                    },
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-[11px] font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]"
+              >
+                {isPreviewingVoice ? (
+                  <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>{isPreviewingVoice ? 'Stop Preview' : 'Test Voice'}</span>
+              </button>
+            </div>
+
+            {/* Engine Mode */}
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                Voice Engine
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Speech voice engine"
+                data-testid="speech-engine-switcher"
+                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white"
+              >
+                {(
+                  [
+                    { id: 'hybrid', label: 'Hybrid (Neural + Offline)' },
+                    { id: 'offline-only', label: 'Device Offline Only' },
+                  ] as const
+                ).map((opt) => {
+                  const active = activeSpeechPrefs.engineMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`speech-engine-${opt.id}`}
+                      onClick={() =>
+                        updateSpeechPrefs((prev) => ({ ...prev, engineMode: opt.id }))
+                      }
+                      className={`min-h-[40px] px-2 rounded-xl text-[11px] font-medium transition-colors truncate ${
+                        active
+                          ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Neural Voice Persona */}
+            {activeSpeechPrefs.engineMode === 'hybrid' && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                  Natural Neural Voice
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Neural voice selection"
+                  data-testid="neural-voice-selector"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                >
+                  {NEURAL_VOICE_OPTIONS.map((v) => {
+                    const active = activeSpeechPrefs.neuralVoice === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-testid={`neural-voice-${v.id}`}
+                        onClick={() =>
+                          updateSpeechPrefs((prev) => ({ ...prev, neuralVoice: v.id }))
+                        }
+                        className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-left transition-colors ${
+                          active
+                            ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-[#1E4D45]/[0.07] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black'
+                            : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold">{v.label}</span>
+                        <span className="block text-[10px] opacity-75 truncate">{v.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Playback Speed */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                <span className="font-medium">Default Read Speed</span>
+                <span className="font-mono-num text-[11px]">{activeSpeechPrefs.rate.toFixed(2)}×</span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Read aloud playback speed"
+                className="grid grid-cols-6 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white"
+              >
+                {SPEECH_RATE_OPTIONS.map((rate) => {
+                  const active = Math.abs(activeSpeechPrefs.rate - rate) < 0.03;
+                  return (
+                    <button
+                      key={rate}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => updateSpeechPrefs((prev) => ({ ...prev, rate }))}
+                      className={`min-h-[38px] px-1 rounded-lg font-mono-num text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'
+                      }`}
+                    >
+                      {rate}×
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Behavior Toggles */}
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    key: 'expandClinicalNotation' as const,
+                    label: 'Expand clinical abbreviations & dosing',
+                    sub: 'Reads mcg/kg/min, q4h, 0.5–1.5, and labs naturally',
+                  },
+                  {
+                    key: 'autoAdvancePages' as const,
+                    label: 'Auto-advance textbook pages',
+                    sub: 'Turns pages cleanly during hands-free listening',
+                  },
+                  {
+                    key: 'autoReadReviewCards' as const,
+                    label: 'Auto-read Spaced Recall prompts',
+                    sub: 'Speaks front prompt when a flashcard appears (clozes stay hidden)',
+                  },
+                ] as const
+              ).map((item) => {
+                const enabled = activeSpeechPrefs[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    data-testid={`speech-toggle-${item.key}`}
+                    onClick={() =>
+                      updateSpeechPrefs((prev) => ({
+                        ...prev,
+                        [item.key]: !prev[item.key],
+                      }))
+                    }
+                    className="w-full min-h-[48px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black hover:bg-slate-50 dark:hover:bg-[#192029] flex items-center justify-between gap-3 text-left transition-colors"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                        {item.label}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                        {item.sub}
+                      </span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                        enabled
+                          ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
+                          : 'bg-slate-100 dark:bg-[#1D252F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#2B3542] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                      }`}
+                    >
+                      {enabled ? 'On' : 'Off'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Custom Pronunciation Dictionary */}
+            <div className="pt-2 space-y-2.5">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                  Custom Pronunciation Dictionary
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                  Teach Vade institution-specific acronyms, trials, or drug names. Synced inside workspace backups.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-3 space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newRulePattern}
+                    onChange={(e) => {
+                      setNewRulePattern(e.target.value);
+                      setRuleError('');
+                    }}
+                    placeholder="Written term (e.g. ROTEM)"
+                    aria-label="Written clinical term"
+                    data-testid="custom-pron-pattern-input"
+                    className="min-h-[40px] rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black px-3 text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white focus:outline-hidden"
+                  />
+                  <input
+                    type="text"
+                    value={newRuleSpoken}
+                    onChange={(e) => {
+                      setNewRuleSpoken(e.target.value);
+                      setRuleError('');
+                    }}
+                    placeholder="Spoken as (e.g. row-tem)"
+                    aria-label="Spoken pronunciation"
+                    data-testid="custom-pron-spoken-input"
+                    className="min-h-[40px] rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black px-3 text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white focus:outline-hidden"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewRuleMatchCase((v) => !v)}
+                    aria-pressed={newRuleMatchCase}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+                  >
+                    {newRuleMatchCase ? 'Case-sensitive: On' : 'Case-sensitive: Off'}
+                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {newRulePattern.trim() && newRuleSpoken.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          previewNonceRef.current += 1;
+                          const runNonce = previewNonceRef.current;
+                          previewSessionRef.current?.stop();
+                          const tempRule: CustomPronunciationRule = {
+                            id: 'preview',
+                            pattern: newRulePattern.trim(),
+                            spoken: newRuleSpoken.trim(),
+                            matchCase: newRuleMatchCase,
+                            wholeWord: true,
+                          };
+                          const normalized = normalizeClinicalTextForSpeech(
+                            newRulePattern.trim(),
+                            {
+                              expandClinicalNotation: activeSpeechPrefs.expandClinicalNotation,
+                              customRules: [tempRule, ...activeSpeechPrefs.customPronunciations],
+                            }
+                          );
+                          setIsPreviewingVoice(true);
+                          previewSessionRef.current = speakClinicalPassage({
+                            text: normalized || newRuleSpoken.trim(),
+                            prefs: {
+                              ...activeSpeechPrefs,
+                              customPronunciations: [
+                                tempRule,
+                                ...activeSpeechPrefs.customPronunciations,
+                              ],
+                            },
+                            onComplete: () => {
+                              if (previewNonceRef.current !== runNonce) return;
+                              previewSessionRef.current = null;
+                              setIsPreviewingVoice(false);
+                            },
+                          });
+                        }}
+                        className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-semibold text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
+                      >
+                        Hear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="custom-pron-add-btn"
+                      onClick={() => {
+                        const pattern = newRulePattern.trim();
+                        const spoken = newRuleSpoken.trim();
+                        if (!pattern || !spoken) {
+                          setRuleError('Enter both a written term and how it should sound.');
+                          return;
+                        }
+                        const id = `pron_${Date.now().toString(36)}_${Math.random()
+                          .toString(36)
+                          .slice(2, 6)}`;
+                        updateSpeechPrefs((prev) => ({
+                          ...prev,
+                          customPronunciations: [
+                            {
+                              id,
+                              pattern,
+                              spoken,
+                              matchCase: newRuleMatchCase,
+                              wholeWord: true,
+                            },
+                            ...prev.customPronunciations.filter(
+                              (r) =>
+                                !(
+                                  (newRuleMatchCase ? r.pattern : r.pattern.toLowerCase()) ===
+                                  (newRuleMatchCase ? pattern : pattern.toLowerCase())
+                                )
+                            ),
+                          ],
+                        }));
+                        setNewRulePattern('');
+                        setNewRuleSpoken('');
+                        setRuleError('');
+                      }}
+                      className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Add Rule</span>
+                    </button>
+                  </div>
+                </div>
+                {ruleError && (
+                  <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white">
+                    {ruleError}
+                  </p>
+                )}
+              </div>
+
+              {activeSpeechPrefs.customPronunciations.length > 0 && (
+                <div className="divide-y divide-slate-200/80 dark:divide-[#1E252D] eink:divide-black eink-dark:divide-white rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white overflow-hidden">
+                  {activeSpeechPrefs.customPronunciations.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="px-3 py-2 bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white break-all">
+                          {rule.pattern}
+                        </span>
+                        <span className="mx-1.5 text-slate-400" aria-hidden="true">
+                          →
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-300 eink:text-neutral-800 eink-dark:text-neutral-200 break-words">
+                          {rule.spoken}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Remove pronunciation rule for ${rule.pattern}`}
+                        onClick={() =>
+                          updateSpeechPrefs((prev) => ({
+                            ...prev,
+                            customPronunciations: prev.customPronunciations.filter(
+                              (item) => item.id !== rule.id
+                            ),
+                          }))
+                        }
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 eink:text-black eink-dark:text-white shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         </div>
       </div>

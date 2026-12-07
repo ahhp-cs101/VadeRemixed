@@ -45,7 +45,7 @@ class VadeErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center p-6 bg-[#F7F8FA] dark:bg-[#0B0E11] eink:bg-white eink-dark:bg-black text-[#14191F] dark:text-[#E8EDF2] eink:text-black eink-dark:text-white">
+        <div className="min-h-dvh flex items-center justify-center p-6 bg-[#F7F8FA] dark:bg-[#0B0E11] eink:bg-white eink-dark:bg-black text-[#14191F] dark:text-[#E8EDF2] eink:text-black eink-dark:text-white">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-[#232B35] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black p-6 space-y-4">
             <h1 className="font-display text-xl font-semibold">Vade hit a startup snag</h1>
             <p className="text-sm text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200 leading-relaxed">

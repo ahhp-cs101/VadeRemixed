@@ -118,7 +118,7 @@ export const ImageOcclusionEditor: React.FC<ImageOcclusionEditorProps> = ({
             <button
               type="button"
               onClick={() => onChangeMasks([])}
-              className="inline-flex items-center gap-1 min-h-[32px] text-[11px] font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white hover:underline"
+              className="inline-flex items-center gap-1 min-h-[40px] px-2 text-[11px] font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white hover:underline"
             >
               <Trash2 className="w-3 h-3" aria-hidden="true" />
               <span>Clear ({masks.length})</span>
@@ -172,7 +172,7 @@ export const ImageOcclusionEditor: React.FC<ImageOcclusionEditorProps> = ({
                   e.stopPropagation();
                   onChangeMasks(masks.filter((m) => m.id !== mask.id));
                 }}
-                className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-[#14191F] eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white border border-white/25 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white flex items-center justify-center shadow-sm hover:bg-rose-600 eink:hover:bg-neutral-200 eink-dark:hover:bg-neutral-800 transition-colors"
+                className="absolute -top-2 -right-2 w-5 h-5 after:content-[''] after:absolute after:-inset-2 rounded-full bg-[#14191F] eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white border border-white/25 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white flex items-center justify-center shadow-sm hover:bg-rose-600 eink:hover:bg-neutral-200 eink-dark:hover:bg-neutral-800 transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>

@@ -170,7 +170,30 @@ import {
   type PacerChunkSize,
   type WordPacerConfig,
 } from '../lib/bionicReading';
+import { createPacerCursorStore } from '../lib/pacerCursorStore';
 import type { ReaderHandedness } from '../lib/ergonomicsPreferences';
+import {
+  loadSpeechPreferences,
+  saveSpeechPreferences,
+  stepSpeechRate,
+  type SpeechPreferences,
+  type WordGlowDockMode,
+} from '../lib/speechPreferences';
+import {
+  buildPageSpeechChunks,
+  type SpeechSentenceChunk,
+} from '../lib/clinicalSpeechNormalizer';
+import {
+  prefetchSpeechChunk,
+  speakClinicalPassage,
+  startHybridSpeechSession,
+  stopAllActiveVadeSpeech,
+  type SpeechEngineSource,
+  type SpeechPlaybackStatus,
+  type SpeechSessionHandle,
+} from '../lib/hybridSpeechEngine';
+import { extractPdfPageReflowContent } from '../lib/pdfReaderEngine';
+import { extractReflowPageWordTokens } from '../lib/pdfReflowEngine';
 
 export interface CrossBookReturnEntry {
   bookId: string;
@@ -227,6 +250,10 @@ interface PdfReaderViewProps {
   onMarkTopicUnread?: (bookId: string, topicId: string) => void;
   onExcludeTopic: (bookId: string, topicId: string) => void;
   onOpenGlobalSearch: () => void;
+  speechPreferences?: SpeechPreferences;
+  onChangeSpeechPreferences?: (
+    next: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)
+  ) => void;
   onCrossBookJump?: (
     target: { bookId: string; pageNumber: number; topicId?: string },
     origin: CrossBookReturnEntry
@@ -278,6 +305,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   onMarkTopicUnread,
   onExcludeTopic,
   onOpenGlobalSearch,
+  speechPreferences: speechPrefsProp,
+  onChangeSpeechPreferences,
   onCrossBookJump,
   onReturnToOriginBook,
   onRequestLoadIndexedPages,
@@ -295,6 +324,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     getDefaultReaderPaperMode(displayTheme)
   );
   const [reflowMode, setReflowMode] = useState<boolean>(initialReflowMode);
+  const reflowModeRef = useRef<boolean>(reflowMode);
+  reflowModeRef.current = reflowMode;
   const [showCrossLookupDrawer, setShowCrossLookupDrawer] = useState<boolean>(false);
   const [crossLookupInitialQuery, setCrossLookupInitialQuery] = useState<string>('');
   const [scrollMode, setScrollMode] = useState<ReaderScrollMode>(() => {
@@ -380,12 +411,110 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const pacerIsPlayingRef = useRef<boolean>(pacerIsPlaying);
   pacerIsPlayingRef.current = pacerIsPlaying;
   const [pacerActivePage, setPacerActivePage] = useState<number>(initialPage);
-  const [pacerActiveWordIndex, setPacerActiveWordIndex] = useState<number | null>(null);
+  const pacerActivePageRef = useRef<number>(pacerActivePage);
+  pacerActivePageRef.current = pacerActivePage;
+  const pacerCursorStore = useMemo(() => createPacerCursorStore(initialPage), []);
   const pacerPageWordsRef = useRef<Map<number, ReadonlyArray<{ text: string }>>>(new Map());
   const pacerPendingTargetRef = useRef<{ page: number; edge: 'first' | 'last' } | null>(null);
   const [pacerWordsVersion, setPacerWordsVersion] = useState<number>(0);
-  const [pacerFocusNonce, setPacerFocusNonce] = useState<number>(0);
   const lastHorizontalFocusNonceRef = useRef<number>(0);
+
+  const syncPacerCursor = useCallback(
+    (page: number, wordIndex: number | null, bumpFocus = false) => {
+      if (page !== pacerActivePageRef.current) {
+        pacerActivePageRef.current = page;
+        setPacerActivePage(page);
+      }
+      pacerCursorStore.setCursor(page, wordIndex, bumpFocus);
+    },
+    [pacerCursorStore]
+  );
+
+  // Smart Medical Speech state (synced with Workspace Preferences when provided)
+  const [localSpeechPrefs, setLocalSpeechPrefs] = useState<SpeechPreferences>(() =>
+    speechPrefsProp ?? loadSpeechPreferences()
+  );
+  const effectiveSpeechPrefs = speechPrefsProp ?? localSpeechPrefs;
+  const speechPrefsRef = useRef<SpeechPreferences>(effectiveSpeechPrefs);
+  speechPrefsRef.current = effectiveSpeechPrefs;
+
+  const updateSpeechPrefs = useCallback(
+    (updater: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)) => {
+      if (onChangeSpeechPreferences) {
+        onChangeSpeechPreferences(updater);
+        return;
+      }
+      setLocalSpeechPrefs((prev) => {
+        const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
+        return saveSpeechPreferences(nextRaw);
+      });
+    },
+    [onChangeSpeechPreferences]
+  );
+
+  const [speechStatus, setSpeechStatus] = useState<SpeechPlaybackStatus>('idle');
+  const speechStatusRef = useRef<SpeechPlaybackStatus>(speechStatus);
+  speechStatusRef.current = speechStatus;
+  const effectiveWordPacerChunkSize: PacerChunkSize =
+    effectiveSpeechPrefs.dockMode === 'speech' || speechStatus !== 'idle'
+      ? 1
+      : wordPacer.chunkSize;
+  const effectiveSurfaceWordPacer = useMemo<WordPacerConfig>(
+    () =>
+      effectiveWordPacerChunkSize === wordPacer.chunkSize
+        ? wordPacer
+        : { ...wordPacer, chunkSize: effectiveWordPacerChunkSize },
+    [wordPacer, effectiveWordPacerChunkSize]
+  );
+  const [speechActiveSource, setSpeechActiveSource] = useState<SpeechEngineSource | null>(null);
+  const [isSpeakingSelection, setIsSpeakingSelection] = useState<boolean>(false);
+  const speechSessionRef = useRef<SpeechSessionHandle | null>(null);
+  const speechSessionChunksRef = useRef<SpeechSentenceChunk[]>([]);
+  const speechSessionChunkIdxRef = useRef<number>(0);
+  const speechSessionPageRef = useRef<number>(initialPage);
+  const speechRunNonceRef = useRef<number>(0);
+  const selectionSpeechSessionRef = useRef<SpeechSessionHandle | null>(null);
+  const speechFallbackNotifiedRef = useRef<boolean>(false);
+
+  const selectionSpeechNonceRef = useRef<number>(0);
+  const lastAppliedSpeechNotationRef = useRef<{
+    expandClinicalNotation: boolean;
+    customJson: string;
+  }>({
+    expandClinicalNotation: effectiveSpeechPrefs.expandClinicalNotation,
+    customJson: JSON.stringify(effectiveSpeechPrefs.customPronunciations),
+  });
+
+  const stopDockSpeech = useCallback(() => {
+    speechRunNonceRef.current += 1;
+    if (speechSessionRef.current) {
+      speechSessionRef.current.stop();
+      speechSessionRef.current = null;
+    }
+    speechSessionChunksRef.current = [];
+    speechSessionChunkIdxRef.current = 0;
+    setSpeechStatus('idle');
+    setSpeechActiveSource(null);
+  }, []);
+
+  const stopSelectionSpeech = useCallback(() => {
+    selectionSpeechNonceRef.current += 1;
+    if (selectionSpeechSessionRef.current) {
+      selectionSpeechSessionRef.current.stop();
+      selectionSpeechSessionRef.current = null;
+    }
+    setIsSpeakingSelection(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      speechRunNonceRef.current += 1;
+      selectionSpeechNonceRef.current += 1;
+      stopAllActiveVadeSpeech();
+      speechSessionRef.current = null;
+      selectionSpeechSessionRef.current = null;
+    };
+  }, [book.id]);
 
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const erasedIdsInDragRef = useRef<Set<string>>(new Set());
@@ -629,6 +758,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
   // Immersive mode & auto-hide chrome, orientation toggle, and topic boundary hint
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [measuredTopBarHeight, setMeasuredTopBarHeight] = useState<number | null>(null);
   const [immersiveMode, setImmersiveMode] = useState(false);
   const immersiveModeRef = useRef<boolean>(immersiveMode);
   immersiveModeRef.current = immersiveMode;
@@ -1228,10 +1358,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     setPacerIsPlaying(false);
     pacerPageWordsRef.current.clear();
     pacerPendingTargetRef.current = { page: initialPage, edge: 'first' };
-    setPacerActivePage(initialPage);
-    setPacerActiveWordIndex(null);
+    syncPacerCursor(initialPage, null);
     setPacerWordsVersion((v) => v + 1);
-  }, [book.id]);
+  }, [book.id, syncPacerCursor]);
 
   // Synchronously clear stale page word maps BEFORE child surfaces mount when switching
   // reading surface (Reflow / Vertical / Horizontal), never wiping child maps when toggling pacer.
@@ -1249,20 +1378,19 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     setPacerWordsVersion((v) => v + 1);
     if (!wordPacer.enabled) return;
     const anchorPage = pageNumberRef.current;
-    setPacerActivePage(anchorPage);
     const existing = pacerPageWordsRef.current.get(anchorPage);
     if (existing) {
       pacerPendingTargetRef.current = null;
-      setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+      syncPacerCursor(anchorPage, findFirstReadableWordIndex(existing));
     } else {
       pacerPendingTargetRef.current = { page: anchorPage, edge: 'first' };
-      setPacerActiveWordIndex(null);
+      syncPacerCursor(anchorPage, null);
     }
-  }, [readingSurfaceKey]);
+  }, [readingSurfaceKey, wordPacer.enabled, syncPacerCursor]);
 
   // Re-anchor Word Glow onto the newly visible page when manually scrolling or flipping while paused
   useEffect(() => {
-    if (!wordPacer.enabled || pacerIsPlaying) return;
+    if (!wordPacer.enabled || pacerIsPlaying || speechStatus !== 'idle') return;
     const isVisible =
       !reflowMode && scrollMode !== 'vertical'
         ? effectiveTwoPageSpread && spreadPair.rightPage !== null
@@ -1273,18 +1401,18 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
     const anchorPage =
       !reflowMode && scrollMode !== 'vertical' ? primaryDisplayPage : pageNumber;
-    setPacerActivePage(anchorPage);
     const existing = pacerPageWordsRef.current.get(anchorPage);
     if (existing) {
       pacerPendingTargetRef.current = null;
-      setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+      syncPacerCursor(anchorPage, findFirstReadableWordIndex(existing));
     } else {
       pacerPendingTargetRef.current = { page: anchorPage, edge: 'first' };
-      setPacerActiveWordIndex(null);
+      syncPacerCursor(anchorPage, null);
     }
   }, [
     wordPacer.enabled,
     pacerIsPlaying,
+    speechStatus,
     pacerActivePage,
     pageNumber,
     primaryDisplayPage,
@@ -1293,6 +1421,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     spreadPair.rightPage,
     reflowMode,
     scrollMode,
+    syncPacerCursor,
   ]);
 
   // Pause auto-pace timer cleanly while overlays, editors, search, or drawing tools are active
@@ -1390,92 +1519,94 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
 
   // Keep zoomed Horizontal Page Flip (or 2-Page Spread) viewport centered comfortably on active Pacer word
   useEffect(() => {
-    if (
-      !wordPacer.enabled ||
-      reflowMode ||
-      scrollMode === 'vertical' ||
-      !displayPageViewport ||
-      pacerActiveWordIndex === null
-    ) {
+    if (!wordPacer.enabled || reflowMode || scrollMode === 'vertical' || !displayPageViewport) {
       return;
     }
 
-    const isPrimary = pacerActivePage === primaryDisplayPage;
-    const isSecondary =
-      effectiveTwoPageSpread &&
-      spreadPair.rightPage !== null &&
-      pacerActivePage === spreadPair.rightPage;
-    if (!isPrimary && !isSecondary) return;
+    const syncHorizontalWordVisible = () => {
+      const snap = pacerCursorStore.getSnapshot();
+      if (snap.wordIndex === null) return;
 
-    const words = isPrimary
-      ? primaryPageWords
-      : pacerPageWordsRef.current.get(pacerActivePage) ?? [];
-    if (words.length === 0) return;
+      const isPrimary = snap.activePage === primaryDisplayPage;
+      const isSecondary =
+        effectiveTwoPageSpread &&
+        spreadPair.rightPage !== null &&
+        snap.activePage === spreadPair.rightPage;
+      if (!isPrimary && !isSecondary) return;
 
-    const w = words[pacerActiveWordIndex] as
-      | { text: string; x1?: number; y1?: number; x2?: number; y2?: number }
-      | undefined;
-    const container = scrollContainerRef.current;
-    const pageEl = isPrimary
-      ? pageContainerRef.current
-      : container?.querySelector<HTMLElement>('[data-testid="pdf-spread-secondary-page"]') ?? null;
+      const words = isPrimary
+        ? primaryPageWords
+        : pacerPageWordsRef.current.get(snap.activePage) ?? [];
+      if (words.length === 0) return;
 
-    if (
-      !w ||
-      typeof w.x1 !== 'number' ||
-      typeof w.y1 !== 'number' ||
-      typeof w.x2 !== 'number' ||
-      typeof w.y2 !== 'number' ||
-      !container ||
-      !pageEl
-    ) {
-      return;
-    }
+      const w = words[snap.wordIndex] as
+        | { text: string; x1?: number; y1?: number; x2?: number; y2?: number }
+        | undefined;
+      const container = scrollContainerRef.current;
+      const pageEl = isPrimary
+        ? pageContainerRef.current
+        : container?.querySelector<HTMLElement>('[data-testid="pdf-spread-secondary-page"]') ?? null;
 
-    const forceCenter = pacerFocusNonce !== lastHorizontalFocusNonceRef.current;
-    lastHorizontalFocusNonceRef.current = pacerFocusNonce;
+      if (
+        !w ||
+        typeof w.x1 !== 'number' ||
+        typeof w.y1 !== 'number' ||
+        typeof w.x2 !== 'number' ||
+        typeof w.y2 !== 'number' ||
+        !container ||
+        !pageEl
+      ) {
+        return;
+      }
 
-    const containerRect = container.getBoundingClientRect();
-    const pageRect = pageEl.getBoundingClientRect();
-    if (containerRect.height <= 0 || pageRect.width <= 0) return;
+      const forceCenter = snap.focusNonce !== lastHorizontalFocusNonceRef.current;
+      lastHorizontalFocusNonceRef.current = snap.focusNonce;
 
-    const scale = isPrimary
-      ? displayPageViewport.scale
-      : pageRect.width / Math.max(1, displayPageViewport.pdfWidth);
-    const pdfHeight = pageRect.height / Math.max(0.01, scale);
+      const containerRect = container.getBoundingClientRect();
+      const pageRect = pageEl.getBoundingClientRect();
+      if (containerRect.height <= 0 || pageRect.width <= 0) return;
 
-    const clientTop = pageRect.top + (pdfHeight - w.y2) * scale;
-    const clientBottom = pageRect.top + (pdfHeight - w.y1) * scale;
-    const safeTop = containerRect.top + containerRect.height * (forceCenter ? 0.20 : 0.16);
-    const safeBottom = containerRect.bottom - containerRect.height * (forceCenter ? 0.28 : 0.24);
+      const scale = isPrimary
+        ? displayPageViewport.scale
+        : pageRect.width / Math.max(1, displayPageViewport.pdfWidth);
+      const pdfHeight = pageRect.height / Math.max(0.01, scale);
 
-    let deltaTop = 0;
-    if (clientTop < safeTop) {
-      deltaTop = clientTop - (containerRect.top + containerRect.height * 0.34);
-    } else if (clientBottom > safeBottom) {
-      deltaTop =
-        forceCenter
-          ? clientTop - (containerRect.top + containerRect.height * 0.34)
-          : clientBottom - (containerRect.bottom - containerRect.height * 0.34);
-    }
+      const clientTop = pageRect.top + (pdfHeight - w.y2) * scale;
+      const clientBottom = pageRect.top + (pdfHeight - w.y1) * scale;
+      const safeTop = containerRect.top + containerRect.height * (forceCenter ? 0.20 : 0.16);
+      const safeBottom = containerRect.bottom - containerRect.height * (forceCenter ? 0.28 : 0.24);
 
-    const clientLeft = pageRect.left + w.x1 * scale;
-    const clientRight = pageRect.left + w.x2 * scale;
-    let deltaLeft = 0;
-    if (clientLeft < containerRect.left + 16) {
-      deltaLeft = clientLeft - (containerRect.left + 32);
-    } else if (clientRight > containerRect.right - 16) {
-      deltaLeft = clientRight - (containerRect.right - 32);
-    }
+      let deltaTop = 0;
+      if (clientTop < safeTop) {
+        deltaTop = clientTop - (containerRect.top + containerRect.height * 0.34);
+      } else if (clientBottom > safeBottom) {
+        deltaTop =
+          forceCenter
+            ? clientTop - (containerRect.top + containerRect.height * 0.34)
+            : clientBottom - (containerRect.bottom - containerRect.height * 0.34);
+      }
 
-    if (Math.abs(deltaTop) >= 6 || Math.abs(deltaLeft) >= 6) {
-      ignoreScrollHideUntilRef.current = Date.now() + 550;
-      container.scrollTo({
-        top: Math.max(0, container.scrollTop + deltaTop),
-        left: Math.max(0, container.scrollLeft + deltaLeft),
-        behavior: isEinkReader ? 'auto' : 'smooth',
-      });
-    }
+      const clientLeft = pageRect.left + w.x1 * scale;
+      const clientRight = pageRect.left + w.x2 * scale;
+      let deltaLeft = 0;
+      if (clientLeft < containerRect.left + 16) {
+        deltaLeft = clientLeft - (containerRect.left + 32);
+      } else if (clientRight > containerRect.right - 16) {
+        deltaLeft = clientRight - (containerRect.right - 32);
+      }
+
+      if (Math.abs(deltaTop) >= 6 || Math.abs(deltaLeft) >= 6) {
+        ignoreScrollHideUntilRef.current = Date.now() + 550;
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop + deltaTop),
+          left: Math.max(0, container.scrollLeft + deltaLeft),
+          behavior: isEinkReader ? 'auto' : 'smooth',
+        });
+      }
+    };
+
+    syncHorizontalWordVisible();
+    return pacerCursorStore.subscribe(syncHorizontalWordVisible);
   }, [
     wordPacer.enabled,
     reflowMode,
@@ -1483,59 +1614,397 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     displayPageViewport,
     effectiveTwoPageSpread,
     spreadPair.rightPage,
-    pacerActivePage,
     primaryDisplayPage,
-    pacerActiveWordIndex,
-    pacerFocusNonce,
     pacerWordsVersion,
     primaryPageWords,
     isEinkReader,
+    pacerCursorStore,
   ]);
 
   // Resolve pending edge / initial word when a page's words hydrate
   useEffect(() => {
     if (!wordPacer.enabled) return;
-    const words = pacerPageWordsRef.current.get(pacerActivePage);
-    if (!words) return;
+    const resolveForActivePage = () => {
+      if (speechStatusRef.current !== 'idle') return;
+      const activePage = pacerActivePageRef.current;
+      const words = pacerPageWordsRef.current.get(activePage);
+      if (!words) return;
 
-    if (pacerPendingTargetRef.current?.page === pacerActivePage) {
-      const edge = pacerPendingTargetRef.current.edge;
-      pacerPendingTargetRef.current = null;
-      const resolved =
-        edge === 'last'
-          ? findLastReadableChunkStartIndex(words, wordPacer.chunkSize)
-          : findFirstReadableWordIndex(words);
-      setPacerActiveWordIndex(resolved);
-      if (resolved === null && pacerIsPlaying) {
-        setPacerIsPlaying(false);
-      }
-      return;
-    }
+      const curWordIndex = pacerCursorStore.getSnapshot().wordIndex;
 
-    if (words.length === 0) {
-      if (pacerActiveWordIndex !== null) {
-        setPacerActiveWordIndex(null);
+      if (pacerPendingTargetRef.current?.page === activePage) {
+        const edge = pacerPendingTargetRef.current.edge;
+        pacerPendingTargetRef.current = null;
+        const resolved =
+          edge === 'last'
+            ? findLastReadableChunkStartIndex(words, wordPacer.chunkSize)
+            : findFirstReadableWordIndex(words);
+        syncPacerCursor(activePage, resolved);
+        if (resolved === null && pacerIsPlayingRef.current) {
+          setPacerIsPlaying(false);
+        }
+        return;
       }
-      if (pacerIsPlaying) {
-        setPacerIsPlaying(false);
-      }
-      return;
-    }
 
-    if (pacerActiveWordIndex === null || pacerActiveWordIndex >= words.length) {
-      const first = findFirstReadableWordIndex(words);
-      if (first !== null) {
-        setPacerActiveWordIndex(first);
+      if (words.length === 0) {
+        if (curWordIndex !== null) {
+          pacerCursorStore.setWordIndex(null);
+        }
+        if (pacerIsPlayingRef.current) {
+          setPacerIsPlaying(false);
+        }
+        return;
       }
-    }
+
+      if (curWordIndex === null || curWordIndex >= words.length) {
+        const first = findFirstReadableWordIndex(words);
+        if (first !== null) {
+          syncPacerCursor(activePage, first);
+        }
+      }
+    };
+
+    resolveForActivePage();
+    return pacerCursorStore.subscribe(resolveForActivePage);
   }, [
     wordPacer.enabled,
     wordPacer.chunkSize,
     pacerActivePage,
-    pacerActiveWordIndex,
     pacerWordsVersion,
     pacerIsPlaying,
+    pacerCursorStore,
+    syncPacerCursor,
   ]);
+
+  const extractReadableWordsForPage = useCallback(
+    async (targetPg: number): Promise<ReadonlyArray<{ text: string }>> => {
+      const cached = pacerPageWordsRef.current.get(targetPg);
+      if (cached) return cached;
+      if (!pdfDoc) return [];
+      const pageTopicTitle = findTopicForPage(bookTopicsRef.current, targetPg, activeTopicId)?.title;
+      if (reflowModeRef.current) {
+        try {
+          const reflow = await extractPdfPageReflowContent(pdfDoc, targetPg, book.id, {
+            bookTitle: bookTitleRef.current,
+            topicTitle: pageTopicTitle,
+            renderVisualCrops: false,
+          });
+          const latestCached = pacerPageWordsRef.current.get(targetPg);
+          if (latestCached) return latestCached;
+          const words = extractReflowPageWordTokens(reflow.blocks);
+          pacerPageWordsRef.current.set(targetPg, words);
+          setPacerWordsVersion((v) => v + 1);
+          return words;
+        } catch {
+          return [];
+        }
+      }
+      let pdfPage: PDFPageProxy | null = null;
+      try {
+        pdfPage = await pdfDoc.getPage(targetPg);
+        const baseVp = pdfPage.getViewport({ scale: 1 });
+        const tc = await pdfPage.getTextContent();
+        const positioned = extractCanonicalPositionedTextItems(baseVp, tc.items);
+        const spatial = buildPageWordSpatialIndex(positioned, baseVp.width, {
+          pdfHeight: baseVp.height,
+          bookTitle: bookTitleRef.current,
+          topicTitle: pageTopicTitle,
+        });
+        const latestCached = pacerPageWordsRef.current.get(targetPg);
+        if (latestCached) return latestCached;
+        pacerPageWordsRef.current.set(targetPg, spatial.words);
+        setPacerWordsVersion((v) => v + 1);
+        return spatial.words;
+      } catch {
+        return [];
+      } finally {
+        pdfPage?.cleanup();
+      }
+    },
+    [pdfDoc, book.id, activeTopicId]
+  );
+
+  const startSpeechFromPage = useCallback(
+    async (
+      requestedPage: number,
+      targetWordIndex = 0,
+      preferLastChunk = false
+    ) => {
+      const runNonce = ++speechRunNonceRef.current;
+      stopSelectionSpeech();
+      setPacerIsPlaying(false);
+      if (speechSessionRef.current) {
+        speechSessionRef.current.stop();
+        speechSessionRef.current = null;
+      }
+
+      const maxPages = Math.max(1, totalPagesRef.current);
+      let scanPg = Math.max(1, Math.min(maxPages, requestedPage));
+      const prefs = speechPrefsRef.current;
+      let resolvedWords: ReadonlyArray<{ text: string }> = [];
+
+      // Resolve readable body words, auto-skipping scanned image pages when auto-advance is on
+      while (scanPg >= 1 && scanPg <= maxPages) {
+        if (speechRunNonceRef.current !== runNonce) return;
+        const words = await extractReadableWordsForPage(scanPg);
+        if (speechRunNonceRef.current !== runNonce) return;
+        if (findFirstReadableWordIndex(words) !== null) {
+          resolvedWords = words;
+          break;
+        }
+        if (!prefs.autoAdvancePages || scanPg >= maxPages) {
+          setSpeechStatus('idle');
+          flashNotice(
+            scanPg >= maxPages
+              ? 'Reached end of book'
+              : `No selectable text on page ${scanPg}`
+          );
+          return;
+        }
+        scanPg += 1;
+      }
+
+      if (scanPg !== requestedPage) {
+        flashNotice(`Skipped scanned page → p. ${scanPg}`);
+      }
+
+      const chunks = buildPageSpeechChunks(scanPg, resolvedWords, {
+        expandClinicalNotation: prefs.expandClinicalNotation,
+        customRules: prefs.customPronunciations,
+      });
+
+      if (chunks.length === 0) {
+        setSpeechStatus('idle');
+        flashNotice(`No readable text on page ${scanPg}`);
+        return;
+      }
+
+      let startChunkIdx = 0;
+      if (preferLastChunk) {
+        startChunkIdx = chunks.length - 1;
+      } else if (targetWordIndex > 0) {
+        const matchedIdx = chunks.findIndex((c) => c.endWordIndex >= targetWordIndex);
+        startChunkIdx = matchedIdx >= 0 ? matchedIdx : 0;
+      }
+
+      if (scanPg !== pageNumberRef.current) {
+        setPageNumber(scanPg);
+      }
+      pacerPendingTargetRef.current = null;
+      const startWord = chunks[startChunkIdx].startWordIndex;
+      syncPacerCursor(scanPg, startWord, true);
+
+      speechSessionPageRef.current = scanPg;
+      speechSessionChunksRef.current = chunks;
+      speechSessionChunkIdxRef.current = startChunkIdx;
+      speechFallbackNotifiedRef.current = false;
+
+      const pageTopic = findTopicForPage(bookTopicsRef.current, scanPg, activeTopicId)?.title;
+      const session = startHybridSpeechSession({
+        chunks,
+        startChunkIndex: startChunkIdx,
+        prefs,
+        mediaContext: {
+          title: bookTitleRef.current || book.title,
+          subtitle: pageTopic ? `${pageTopic} · p. ${scanPg}` : `Page ${scanPg} of ${maxPages}`,
+        },
+        callbacks: {
+          onStatusChange: (snap) => {
+            if (speechRunNonceRef.current !== runNonce) return;
+            setSpeechStatus(snap.status);
+            setSpeechActiveSource(snap.source);
+            speechSessionChunkIdxRef.current = snap.chunkIndex;
+            if (snap.fallbackNotice && !speechFallbackNotifiedRef.current) {
+              speechFallbackNotifiedRef.current = true;
+              flashNotice(snap.fallbackNotice);
+            }
+          },
+          onWordChange: (chunkPg, wordIdx) => {
+            if (speechRunNonceRef.current !== runNonce) return;
+            syncPacerCursor(chunkPg, wordIdx, false);
+          },
+          onChunkStart: (chunk) => {
+            if (speechRunNonceRef.current !== runNonce) return;
+            speechSessionChunkIdxRef.current = chunk.chunkIndex;
+            // Prefetch next page's opening sentence when near the end of current page
+            if (
+              chunk.chunkIndex >= chunks.length - 2 &&
+              speechPrefsRef.current.autoAdvancePages &&
+              scanPg < maxPages
+            ) {
+              void extractReadableWordsForPage(scanPg + 1).then((nextWords) => {
+                if (speechRunNonceRef.current !== runNonce) return;
+                const nextChunks = buildPageSpeechChunks(scanPg + 1, nextWords, {
+                  expandClinicalNotation: speechPrefsRef.current.expandClinicalNotation,
+                  customRules: speechPrefsRef.current.customPronunciations,
+                });
+                if (nextChunks[0]) {
+                  prefetchSpeechChunk(nextChunks[0].spokenText, speechPrefsRef.current);
+                }
+              });
+            }
+          },
+          onSequenceComplete: () => {
+            if (speechRunNonceRef.current !== runNonce) return;
+            speechSessionRef.current = null;
+            if (speechPrefsRef.current.autoAdvancePages && scanPg < maxPages) {
+              void startSpeechFromPage(scanPg + 1, 0, false);
+            } else {
+              setSpeechStatus('idle');
+              if (scanPg >= maxPages) {
+                flashNotice('Finished reading book aloud');
+              }
+            }
+          },
+          onRequestPrevTrack: () => {
+            if (scanPg > 1) {
+              void startSpeechFromPage(scanPg - 1, 0, true);
+            }
+          },
+          onRequestNextTrack: () => {
+            if (scanPg < maxPages) {
+              void startSpeechFromPage(scanPg + 1, 0, false);
+            }
+          },
+        },
+      });
+
+      if (speechRunNonceRef.current !== runNonce) {
+        session.stop();
+        return;
+      }
+      speechSessionRef.current = session;
+    },
+    [
+      activeTopicId,
+      book.title,
+      extractReadableWordsForPage,
+      flashNotice,
+      stopSelectionSpeech,
+      syncPacerCursor,
+    ]
+  );
+
+  const handleToggleSpeechPlay = useCallback(() => {
+    if (!wordPacer.enabled) return;
+    if (speechStatus === 'playing' || speechStatus === 'loading') {
+      speechSessionRef.current?.pause();
+      return;
+    }
+    if (speechStatus === 'paused' && speechSessionRef.current) {
+      speechSessionRef.current.resume();
+      return;
+    }
+    const snap = pacerCursorStore.getSnapshot();
+    const anchorPg = Math.max(1, Math.min(totalPagesRef.current, snap.activePage || pageNumberRef.current));
+    void startSpeechFromPage(anchorPg, snap.wordIndex ?? 0, false);
+  }, [wordPacer.enabled, speechStatus, pacerCursorStore, startSpeechFromPage]);
+
+  const handleSpeechStepSentence = useCallback(
+    (direction: 1 | -1) => {
+      if (!wordPacer.enabled) return;
+      const chunks = speechSessionChunksRef.current;
+      const curChunkIdx = speechSessionChunkIdxRef.current;
+      if (speechSessionRef.current && chunks.length > 0) {
+        const targetIdx = curChunkIdx + direction;
+        if (targetIdx >= 0 && targetIdx < chunks.length) {
+          speechSessionRef.current.jumpToChunk(targetIdx);
+          return;
+        }
+        const curPg = speechSessionPageRef.current;
+        if (direction === 1 && curPg < totalPagesRef.current) {
+          void startSpeechFromPage(curPg + 1, 0, false);
+          return;
+        }
+        if (direction === -1 && curPg > 1) {
+          void startSpeechFromPage(curPg - 1, 0, true);
+          return;
+        }
+        flashNotice(direction === 1 ? 'Reached end of book' : 'At start of book');
+        return;
+      }
+
+      // If idle, start reading from adjacent page or current cursor
+      const snap = pacerCursorStore.getSnapshot();
+      const curPg = snap.activePage || pageNumberRef.current;
+      if (direction === -1 && curPg > 1) {
+        void startSpeechFromPage(curPg - 1, 0, true);
+      } else if (direction === 1 && curPg < totalPagesRef.current) {
+        void startSpeechFromPage(curPg + 1, 0, false);
+      } else {
+        void startSpeechFromPage(curPg, snap.wordIndex ?? 0, false);
+      }
+    },
+    [wordPacer.enabled, flashNotice, pacerCursorStore, startSpeechFromPage]
+  );
+
+  const handleChangeDockMode = useCallback(
+    (nextMode: WordGlowDockMode) => {
+      if (nextMode === 'speech') {
+        setPacerIsPlaying(false);
+      } else {
+        stopDockSpeech();
+      }
+      updateSpeechPrefs((prev) => ({ ...prev, dockMode: nextMode }));
+    },
+    [stopDockSpeech, updateSpeechPrefs]
+  );
+
+  const handleListenSelection = useCallback(
+    (text: string, pgNumber: number) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      if (isSpeakingSelection) {
+        stopSelectionSpeech();
+        return;
+      }
+      setPacerIsPlaying(false);
+      stopDockSpeech();
+      const selNonce = ++selectionSpeechNonceRef.current;
+      setIsSpeakingSelection(true);
+      selectionSpeechSessionRef.current = speakClinicalPassage({
+        text: cleaned,
+        pageNumber: pgNumber,
+        prefs: speechPrefsRef.current,
+        mediaContext: {
+          title: bookTitleRef.current || book.title,
+          subtitle: `Selected passage · p. ${pgNumber}`,
+        },
+        onComplete: () => {
+          if (selectionSpeechNonceRef.current !== selNonce) return;
+          selectionSpeechSessionRef.current = null;
+          setIsSpeakingSelection(false);
+        },
+      });
+    },
+    [book.title, isSpeakingSelection, stopDockSpeech, stopSelectionSpeech]
+  );
+
+  // Live-update active speech sessions and rebuild page chunks cleanly when notation/custom dictionary changes
+  useEffect(() => {
+    const curCustomJson = JSON.stringify(effectiveSpeechPrefs.customPronunciations);
+    const notationChanged =
+      lastAppliedSpeechNotationRef.current.expandClinicalNotation !==
+        effectiveSpeechPrefs.expandClinicalNotation ||
+      lastAppliedSpeechNotationRef.current.customJson !== curCustomJson;
+    lastAppliedSpeechNotationRef.current = {
+      expandClinicalNotation: effectiveSpeechPrefs.expandClinicalNotation,
+      customJson: curCustomJson,
+    };
+
+    if (
+      notationChanged &&
+      speechSessionRef.current &&
+      (speechStatusRef.current === 'playing' || speechStatusRef.current === 'loading')
+    ) {
+      const snap = pacerCursorStore.getSnapshot();
+      const curPg = speechSessionPageRef.current || snap.activePage || pageNumberRef.current;
+      void startSpeechFromPage(curPg, snap.wordIndex ?? 0, false);
+    } else {
+      speechSessionRef.current?.updatePreferences(effectiveSpeechPrefs);
+    }
+    selectionSpeechSessionRef.current?.updatePreferences(effectiveSpeechPrefs);
+  }, [effectiveSpeechPrefs, pacerCursorStore, startSpeechFromPage]);
 
   const handlePacerSelectWord = useCallback(
     (targetPage: number, wordIndex: number) => {
@@ -1546,28 +2015,35 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         const range = resolveReadableWordRange(words, wordIndex, 1);
         resolvedIdx = range[0] ?? wordIndex;
       }
-      setPacerActivePage(targetPage);
-      setPacerActiveWordIndex(resolvedIdx);
+      syncPacerCursor(targetPage, resolvedIdx);
       if (targetPage !== pageNumberRef.current) {
         setPageNumber(targetPage);
       }
+      if (
+        speechPrefsRef.current.dockMode === 'speech' &&
+        (speechSessionRef.current !== null || speechStatus === 'playing' || speechStatus === 'loading' || speechStatus === 'paused')
+      ) {
+        void startSpeechFromPage(targetPage, resolvedIdx, false);
+      }
     },
-    []
+    [syncPacerCursor, speechStatus, startSpeechFromPage]
   );
 
   const stepPacer = useCallback(
     (direction: 1 | -1) => {
       if (!wordPacer.enabled) return;
       const maxPages = Math.max(1, totalPagesRef.current);
-      const curPage = Math.max(1, Math.min(maxPages, pacerActivePage));
+      const snap = pacerCursorStore.getSnapshot();
+      const curPage = Math.max(1, Math.min(maxPages, snap.activePage));
+      const curWordIndex = snap.wordIndex;
       const words = pacerPageWordsRef.current.get(curPage) ?? [];
 
       const nextIdx =
         words.length > 0
-          ? pacerActiveWordIndex !== null
+          ? curWordIndex !== null
             ? findNextReadableWordIndex(
                 words,
-                pacerActiveWordIndex,
+                curWordIndex,
                 direction,
                 wordPacer.chunkSize
               )
@@ -1584,10 +2060,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         if (!visibleInView) {
           setPageNumber(curPage);
         }
-        if (!pacerIsPlayingRef.current) {
-          setPacerFocusNonce((n) => n + 1);
-        }
-        setPacerActiveWordIndex(nextIdx);
+        pacerCursorStore.setCursor(curPage, nextIdx, !pacerIsPlayingRef.current);
         return;
       }
 
@@ -1599,19 +2072,18 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }
         const nextPage = curPage + 1;
         const nextWords = pacerPageWordsRef.current.get(nextPage);
-        setPacerActivePage(nextPage);
         if (nextPage !== pageNumberRef.current) {
           setPageNumber(nextPage);
         }
         if (nextWords) {
           const firstIdx = findFirstReadableWordIndex(nextWords);
-          setPacerActiveWordIndex(firstIdx);
+          syncPacerCursor(nextPage, firstIdx);
           if (firstIdx === null) {
             setPacerIsPlaying(false);
           }
         } else {
           pacerPendingTargetRef.current = { page: nextPage, edge: 'first' };
-          setPacerActiveWordIndex(null);
+          syncPacerCursor(nextPage, null);
         }
       } else {
         if (curPage <= 1) {
@@ -1621,23 +2093,22 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         }
         const prevPage = curPage - 1;
         const prevWords = pacerPageWordsRef.current.get(prevPage);
-        setPacerActivePage(prevPage);
         if (prevPage !== pageNumberRef.current) {
           setPageNumber(prevPage);
         }
         if (prevWords) {
           const lastIdx = findLastReadableChunkStartIndex(prevWords, wordPacer.chunkSize);
-          setPacerActiveWordIndex(lastIdx);
+          syncPacerCursor(prevPage, lastIdx);
           if (lastIdx === null) {
             setPacerIsPlaying(false);
           }
         } else {
           pacerPendingTargetRef.current = { page: prevPage, edge: 'last' };
-          setPacerActiveWordIndex(null);
+          syncPacerCursor(prevPage, null);
         }
       }
     },
-    [wordPacer.enabled, wordPacer.chunkSize, pacerActivePage, pacerActiveWordIndex, flashNotice]
+    [wordPacer.enabled, wordPacer.chunkSize, flashNotice, pacerCursorStore, syncPacerCursor]
   );
 
   const handleToggleWordPacer = useCallback(() => {
@@ -1650,24 +2121,24 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         const startPage = pageNumberRef.current;
         if (toolRef.current !== 'read') setTool('read');
         setPacerIsPlaying(false);
-        setPacerActivePage(startPage);
         const existing = pacerPageWordsRef.current.get(startPage);
         if (existing) {
-          setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
           pacerPendingTargetRef.current = null;
+          syncPacerCursor(startPage, findFirstReadableWordIndex(existing));
         } else {
           pacerPendingTargetRef.current = { page: startPage, edge: 'first' };
-          setPacerActiveWordIndex(null);
+          syncPacerCursor(startPage, null);
         }
       } else {
         setPacerIsPlaying(false);
-        setPacerActiveWordIndex(null);
+        stopDockSpeech();
         pacerPendingTargetRef.current = null;
+        pacerCursorStore.setWordIndex(null);
       }
       return next;
     });
     keepChromeAwake();
-  }, [keepChromeAwake]);
+  }, [keepChromeAwake, pacerCursorStore, stopDockSpeech, syncPacerCursor]);
 
   const handleTogglePacerPlay = useCallback(() => {
     if (!wordPacer.enabled) return;
@@ -1676,7 +2147,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       return;
     }
 
-    const targetPage = Math.max(1, Math.min(totalPagesRef.current, pacerActivePage));
+    const snap = pacerCursorStore.getSnapshot();
+    const targetPage = Math.max(1, Math.min(totalPagesRef.current, snap.activePage));
+    const curWordIndex = snap.wordIndex;
     const visibleInView = effectiveTwoPageSpreadRef.current
       ? targetPage === spreadPairRef.current.leftPage ||
         targetPage === spreadPairRef.current.rightPage
@@ -1685,17 +2158,18 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     if (!visibleInView) {
       setPageNumber(targetPage);
     }
-    setPacerFocusNonce((n) => n + 1);
 
     const words = pacerPageWordsRef.current.get(targetPage);
     if (!words) {
-      if (pacerActiveWordIndex === null) {
+      if (curWordIndex === null) {
         pacerPendingTargetRef.current = { page: targetPage, edge: 'first' };
       }
+      pacerCursorStore.bumpFocus();
       setPacerIsPlaying(true);
       return;
     }
     if (words.length === 0) {
+      pacerCursorStore.bumpFocus();
       if (targetPage < totalPagesRef.current) {
         setPacerIsPlaying(true);
         stepPacer(1);
@@ -1704,29 +2178,32 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       flashNotice('No selectable text on this page');
       return;
     }
-    if (pacerActiveWordIndex === null) {
+    if (curWordIndex === null) {
       const first = findFirstReadableWordIndex(words);
       if (first === null) {
         flashNotice('No selectable text on this page');
         return;
       }
-      setPacerActiveWordIndex(first);
+      syncPacerCursor(targetPage, first, true);
+    } else {
+      pacerCursorStore.bumpFocus();
     }
     setPacerIsPlaying(true);
-  }, [wordPacer.enabled, pacerActivePage, pacerActiveWordIndex, stepPacer, flashNotice]);
+  }, [wordPacer.enabled, stepPacer, flashNotice, pacerCursorStore, syncPacerCursor]);
 
   const handleCloseWordPacer = useCallback(() => {
     setPacerIsPlaying(false);
-    setPacerActiveWordIndex(null);
+    stopDockSpeech();
+    pacerCursorStore.setWordIndex(null);
     pacerPendingTargetRef.current = null;
     updateWordPacer((prev) => ({ ...prev, enabled: false }));
-  }, [updateWordPacer]);
+  }, [updateWordPacer, pacerCursorStore, stopDockSpeech]);
 
   const skipScanTokenRef = useRef<number>(0);
   const handleSkipToNextReadablePage = useCallback(async () => {
     if (!wordPacer.enabled && !bionicReading.enabled) return;
     const maxPages = Math.max(1, totalPagesRef.current);
-    const anchorPage = wordPacer.enabled ? pacerActivePage : pageNumberRef.current;
+    const anchorPage = wordPacer.enabled ? pacerActivePageRef.current : pageNumberRef.current;
     const startFrom = Math.max(1, Math.min(maxPages, anchorPage + 1));
     if (startFrom > maxPages) {
       flashNotice('Reached end of book');
@@ -1782,61 +2259,79 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     }
 
     if (wordPacer.enabled) {
-      setPacerActivePage(foundPage);
       const existing = pacerPageWordsRef.current.get(foundPage);
       if (existing) {
         pacerPendingTargetRef.current = null;
-        setPacerActiveWordIndex(findFirstReadableWordIndex(existing));
+        syncPacerCursor(foundPage, findFirstReadableWordIndex(existing), true);
       } else {
         pacerPendingTargetRef.current = { page: foundPage, edge: 'first' };
-        setPacerActiveWordIndex(null);
+        syncPacerCursor(foundPage, null, true);
       }
-      setPacerFocusNonce((n) => n + 1);
     }
     if (foundPage !== pageNumberRef.current) {
       setPageNumber(foundPage);
     }
     flashNotice(`Skipped to p. ${foundPage} with selectable text`);
-  }, [wordPacer.enabled, bionicReading.enabled, pacerActivePage, pdfDoc, flashNotice]);
+  }, [wordPacer.enabled, bionicReading.enabled, pdfDoc, flashNotice, syncPacerCursor]);
 
   const stepPacerRef = useRef(stepPacer);
   stepPacerRef.current = stepPacer;
   const togglePacerPlayRef = useRef(handleTogglePacerPlay);
   togglePacerPlayRef.current = handleTogglePacerPlay;
+  const toggleSpeechPlayRef = useRef(handleToggleSpeechPlay);
+  toggleSpeechPlayRef.current = handleToggleSpeechPlay;
+  const stepSpeechSentenceRef = useRef(handleSpeechStepSentence);
+  stepSpeechSentenceRef.current = handleSpeechStepSentence;
 
-  // Auto-pace WPM timer advancing active word chunk by chunk
+  // Auto-pace WPM timer advancing active word chunk by chunk (subscribes without parent re-renders)
   useEffect(() => {
-    if (!wordPacer.enabled || !pacerIsPlaying || pacerActiveWordIndex === null) return;
-    const words = pacerPageWordsRef.current.get(pacerActivePage);
-    if (!words || words.length === 0) return;
+    if (!wordPacer.enabled || !pacerIsPlaying) return;
+    let timer: number | null = null;
 
-    const activeIndices = resolveReadableWordRange(
-      words,
-      pacerActiveWordIndex,
-      wordPacer.chunkSize
-    );
-    if (activeIndices.length === 0) return;
+    const scheduleNext = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const snap = pacerCursorStore.getSnapshot();
+      if (snap.wordIndex === null) return;
+      const words = pacerPageWordsRef.current.get(snap.activePage);
+      if (!words || words.length === 0) return;
 
-    const activeTexts = activeIndices.map((idx) => words[idx]?.text ?? '');
-    const dwellMs = computePacerChunkDwellMs(
-      activeTexts,
-      wordPacer.wpm,
-      wordPacer.punctuationPauses
-    );
+      const activeIndices = resolveReadableWordRange(
+        words,
+        snap.wordIndex,
+        wordPacer.chunkSize
+      );
+      if (activeIndices.length === 0) return;
 
-    const timer = window.setTimeout(() => {
-      stepPacerRef.current(1);
-    }, dwellMs);
-    return () => window.clearTimeout(timer);
+      const activeTexts = activeIndices.map((idx) => words[idx]?.text ?? '');
+      const dwellMs = computePacerChunkDwellMs(
+        activeTexts,
+        wordPacer.wpm,
+        wordPacer.punctuationPauses
+      );
+
+      timer = window.setTimeout(() => {
+        timer = null;
+        stepPacerRef.current(1);
+      }, dwellMs);
+    };
+
+    scheduleNext();
+    const unsubscribe = pacerCursorStore.subscribe(scheduleNext);
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [
     wordPacer.enabled,
     wordPacer.wpm,
     wordPacer.chunkSize,
     wordPacer.punctuationPauses,
     pacerIsPlaying,
-    pacerActivePage,
-    pacerActiveWordIndex,
     pacerWordsVersion,
+    pacerCursorStore,
   ]);
 
   const pacerActivePageWords = useMemo(() => {
@@ -2701,17 +3196,26 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         applyZoomKeepingFocalPoint(1.0);
       } else if (!showCardModal && !showCompleteSheet && !showSaveSheet) {
         if (wordPacer.enabled && !showDocSearch) {
+          const inVoiceMode = speechPrefsRef.current.dockMode === 'speech';
           if (
             e.key === ' ' &&
             !(target?.tagName === 'BUTTON' || target?.tagName === 'A' || target?.tagName === 'SELECT')
           ) {
             e.preventDefault();
-            togglePacerPlayRef.current();
+            if (inVoiceMode) {
+              toggleSpeechPlayRef.current();
+            } else {
+              togglePacerPlayRef.current();
+            }
             return;
           }
           if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey && !e.shiftKey) {
             e.preventDefault();
-            stepPacerRef.current(e.key === 'ArrowRight' ? 1 : -1);
+            if (inVoiceMode) {
+              stepSpeechSentenceRef.current(e.key === 'ArrowRight' ? 1 : -1);
+            } else {
+              stepPacerRef.current(e.key === 'ArrowRight' ? 1 : -1);
+            }
             return;
           }
         }
@@ -3830,6 +4334,113 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
   const hasVolumeTabStrip =
     Boolean(onSwitchTab) &&
     (resolvedOpenTabs.length > 1 || resolvedAllBooks.length > 1);
+  const fallbackTopBarHeight =
+    54 +
+    (hasVolumeTabStrip ? 40 : 0) +
+    (showDocSearch ? 54 : 0) +
+    (tool !== 'read' ? 46 : 0);
+  const resolvedTopBarHeight = measuredTopBarHeight ?? fallbackTopBarHeight;
+  const handleTopBarHeightChange = useCallback((heightPx: number) => {
+    setMeasuredTopBarHeight((prev) => (prev === heightPx ? prev : heightPx));
+  }, []);
+
+  const handleVisiblePageChange = useCallback((pg: number) => {
+    setPageNumber(pg);
+  }, []);
+
+  const handleOpenPageInLayout = useCallback(
+    (pg: number) => {
+      setPageNumber(pg);
+      setReflowMode(false);
+      flashNotice(`Opened p. ${pg} in Page View`);
+    },
+    [flashNotice]
+  );
+
+  const handleCreateAnnotationFromReflow = useCallback(
+    ({
+      pageNumber: pg,
+      kind,
+      color,
+      selectedText,
+      rects,
+      openNoteEditor,
+    }: {
+      pageNumber: number;
+      kind: 'highlight' | 'underline';
+      color: HighlightColor;
+      selectedText: string;
+      rects: PdfAnnotation['rects'];
+      openNoteEditor?: boolean;
+    }) => {
+      const newAnn: PdfAnnotation = {
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: book.id,
+        pageNumber: pg,
+        kind,
+        color,
+        rects,
+        selectedText,
+        createdAt: Date.now(),
+        source: 'vade',
+        syncedToPdf: false,
+      };
+      onAddAnnotation(newAnn);
+      setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
+      if (openNoteEditor) {
+        setReflowSelectedAnnot(newAnn);
+        setAutoEditAnnotNote(true);
+        setActiveAnnotNoteId(newAnn.id);
+      } else {
+        flashNotice(
+          kind === 'underline'
+            ? `Underlined passage on p. ${pg}`
+            : `Highlighted passage on p. ${pg}`,
+          { canUndo: true }
+        );
+      }
+    },
+    [book.id, onAddAnnotation, flashNotice]
+  );
+
+  const handleSelectReflowAnnotation = useCallback(
+    (ann: PdfAnnotation, opts?: { autoEditNote?: boolean }) => {
+      setReflowSelectedAnnot(ann);
+      setAutoEditAnnotNote(Boolean(opts?.autoEditNote));
+      setActiveAnnotNoteId(ann.id);
+    },
+    []
+  );
+
+  const handleCreateCardFromText = useCallback(
+    (pg: number, text: string) => {
+      openCardModalFromHighlight(text, pg);
+    },
+    [openCardModalFromHighlight]
+  );
+
+  const handleCopyPassageNotice = useCallback(() => {
+    flashNotice('Copied selected passage');
+  }, [flashNotice]);
+
+  const handlePinchZoomCommit = useCallback((nextZoom: number) => {
+    const clamped = clampPdfZoom(nextZoom);
+    zoomRef.current = clamped;
+    setZoom(clamped);
+  }, []);
+
+  const handleToggleSelectAnnotationById = useCallback((id: string) => {
+    setActiveAnnotNoteId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const handleFocusSpreadPage = useCallback(
+    (pg: number) => {
+      setTwoPageSpread(false);
+      setPageNumber(pg);
+      flashNotice(`Focused single-page view on p. ${pg}`);
+    },
+    [flashNotice]
+  );
 
   return (
     <div
@@ -3962,6 +4573,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           });
         }}
         onFinishTool={() => setTool('read')}
+        onMeasuredHeightChange={handleTopBarHeightChange}
       />
 
       {/* Discreet Corner Exit Affordance for True Immersive Mode */}
@@ -3985,7 +4597,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             }}
             className={`fixed top-[calc(10px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] ${
               readerHandedness === 'left' ? 'left-3' : 'right-3'
-            } z-30 inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-white/85 dark:bg-[#14191F]/85 eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white border border-slate-200/85 dark:border-[#26303B]/85 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-sm backdrop-blur-md opacity-80 hover:opacity-100 text-[11px] font-medium transition-opacity duration-150 vade-popover-in`}
+            } z-30 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-3 rounded-xl bg-white/85 dark:bg-[#14191F]/85 eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white border border-slate-200/85 dark:border-[#26303B]/85 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-sm backdrop-blur-md opacity-80 hover:opacity-100 text-[11px] font-medium transition-opacity duration-150 vade-popover-in`}
           >
             <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>Bars</span>
@@ -3995,15 +4607,19 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       {/* Cross-Book Return Trail & Internal Hyperlink Jump-Back Controls */}
       {(crossBookReturnEntry || jumpHistory.length > 0) && !showDocSearch && (
         <div
+          style={
+            effectiveChromeVisible
+              ? {
+                  top:
+                    measuredTopBarHeight !== null
+                      ? `${measuredTopBarHeight + 6}px`
+                      : `calc(${fallbackTopBarHeight + 6}px + max(0px, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px)))`,
+                }
+              : undefined
+          }
           className={`fixed left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] transition-[transform,opacity] duration-200 ease-out ${
             effectiveChromeVisible
-              ? tool !== 'read'
-                ? hasVolumeTabStrip
-                  ? 'top-[calc(140px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                  : 'top-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                : hasVolumeTabStrip
-                ? 'top-[calc(94px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                : 'top-[calc(58px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+              ? ''
               : 'top-[calc(12px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
           }`}
         >
@@ -4016,7 +4632,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 onReturnToOriginBook();
               }}
               aria-label={`Return to ${crossBookReturnEntry.bookTitle}, page ${crossBookReturnEntry.pageNumber}`}
-              className="inline-flex items-center gap-1.5 min-h-[36px] max-w-[280px] px-3 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-xs font-semibold text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black shadow-md hover:opacity-95 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[38px] max-w-[280px] px-3 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-xs font-semibold text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black shadow-md hover:opacity-95 whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">
@@ -4037,7 +4653,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 handleJumpBack();
               }}
               aria-label={`Return to page ${jumpHistory[jumpHistory.length - 1].pageNumber}`}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white border border-[#1E4D45]/30 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-md backdrop-blur-md hover:bg-[#1E4D45]/8 dark:hover:bg-[#1F2A33] eink:hover:bg-neutral-100 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white border border-[#1E4D45]/30 dark:border-[#4DA897]/40 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-md backdrop-blur-md hover:bg-[#1E4D45]/8 dark:hover:bg-[#1F2A33] eink:hover:bg-neutral-100 whitespace-nowrap"
             >
               <Undo2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="font-mono-num">
@@ -4060,9 +4676,17 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           role="status"
           className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] transition-[transform,opacity] duration-200 ease-out ${
             wordPacer.enabled
+              ? pacerHasScannedNoWords
+                ? effectiveChromeVisible
+                  ? 'bottom-[calc(184px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                  : 'bottom-[calc(130px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : effectiveChromeVisible
+                ? 'bottom-[calc(136px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'bottom-[calc(82px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+              : bionicHasScannedNoWords
               ? effectiveChromeVisible
-                ? 'bottom-[calc(124px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
-                : 'bottom-[calc(70px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                ? 'bottom-[calc(118px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
+                : 'bottom-[calc(64px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
               : effectiveChromeVisible
               ? 'bottom-[calc(68px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
               : 'bottom-[calc(16px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
@@ -4078,7 +4702,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   e.stopPropagation();
                   handleUndoAnnotation();
                 }}
-                className="px-2 py-0.5 rounded-lg bg-white/18 hover:bg-white/28 eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white font-semibold text-[11px] shrink-0 transition-colors"
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/18 hover:bg-white/28 eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white font-semibold text-[11px] shrink-0 transition-colors"
               >
                 Undo
               </button>
@@ -4091,6 +4715,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       <div ref={readerStageRef} className="relative h-full w-full flex flex-col min-h-0">
         {!loadError && reflowMode && pdfDoc ? (
           <div
+            style={
+              effectiveChromeVisible && measuredTopBarHeight !== null
+                ? { paddingTop: `${measuredTopBarHeight}px` }
+                : undefined
+            }
             className={`flex-1 flex flex-col min-h-0 ${
               effectiveChromeVisible
                 ? 'pb-[calc(58px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
@@ -4098,13 +4727,23 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             } ${
               !effectiveChromeVisible
                 ? 'pt-[max(2px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+                : measuredTopBarHeight !== null
+                ? ''
                 : showDocSearch && tool !== 'read'
-                ? 'pt-[calc(148px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? hasVolumeTabStrip
+                  ? 'pt-[calc(188px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(148px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : showDocSearch
-                ? 'pt-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? hasVolumeTabStrip
+                  ? 'pt-[calc(144px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(104px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : tool !== 'read'
-                ? 'pt-[calc(98px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                : 'pt-[calc(50px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                ? hasVolumeTabStrip
+                  ? 'pt-[calc(138px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(98px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : hasVolumeTabStrip
+                ? 'pt-[calc(92px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(52px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
             }`}
           >
             <ReaderReflowView
@@ -4119,77 +4758,34 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               tool={tool}
               highlightColor={highlightColor}
               bionicReading={bionicReading}
-              wordPacer={wordPacer}
+              wordPacer={effectiveSurfaceWordPacer}
               pacerActivePage={pacerActivePage}
-              pacerActiveWordIndex={pacerActiveWordIndex}
-              pacerFocusNonce={pacerFocusNonce}
+              pacerCursorStore={pacerCursorStore}
+              chromeVisible={effectiveChromeVisible}
               onSelectHighlightColor={setHighlightColor}
-              onVisiblePageChange={(pg) => {
-                setPageNumber(pg);
-              }}
+              onVisiblePageChange={handleVisiblePageChange}
               onToggleChrome={handleToggleChrome}
               onSelectionActiveChange={setReflowSelectionActive}
               onTypographyChange={setReflowTypography}
               onPacerPageWordsChange={handlePacerPageWordsChange}
               onPacerSelectWord={handlePacerSelectWord}
-              onOpenPageInLayout={(pg) => {
-                setPageNumber(pg);
-                setReflowMode(false);
-                flashNotice(`Opened p. ${pg} in Page View`);
-              }}
-              onCreateAnnotationFromReflow={({
-                pageNumber: pg,
-                kind,
-                color,
-                selectedText,
-                rects,
-                openNoteEditor,
-              }) => {
-                const newAnn: PdfAnnotation = {
-                  id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                  bookId: book.id,
-                  pageNumber: pg,
-                  kind,
-                  color,
-                  rects,
-                  selectedText,
-                  createdAt: Date.now(),
-                  source: 'vade',
-                  syncedToPdf: false,
-                };
-                onAddAnnotation(newAnn);
-                setAnnotHistory((prev) => pushAnnotationAction(prev, { type: 'add', ann: newAnn }));
-                if (openNoteEditor) {
-                  setReflowSelectedAnnot(newAnn);
-                  setAutoEditAnnotNote(true);
-                  setActiveAnnotNoteId(newAnn.id);
-                } else {
-                  flashNotice(
-                    kind === 'underline'
-                      ? `Underlined passage on p. ${pg}`
-                      : `Highlighted passage on p. ${pg}`,
-                    { canUndo: true }
-                  );
-                }
-              }}
-              onSelectAnnotation={(ann, opts) => {
-                setReflowSelectedAnnot(ann);
-                setAutoEditAnnotNote(Boolean(opts?.autoEditNote));
-                setActiveAnnotNoteId(ann.id);
-              }}
-              onCreateCardFromText={(pg, text) => {
-                openCardModalFromHighlight(text, pg);
-              }}
-              onCompareAcrossBooks={(text) => {
-                openCrossLookup(text);
-              }}
-              onCopyPassage={() => {
-                flashNotice('Copied selected passage');
-              }}
+              onOpenPageInLayout={handleOpenPageInLayout}
+              onCreateAnnotationFromReflow={handleCreateAnnotationFromReflow}
+              onSelectAnnotation={handleSelectReflowAnnotation}
+              onCreateCardFromText={handleCreateCardFromText}
+              onCompareAcrossBooks={openCrossLookup}
+              onListenSelection={handleListenSelection}
+              isSpeakingSelection={isSpeakingSelection}
+              onCopyPassage={handleCopyPassageNotice}
             />
           </div>
         ) : !loadError && scrollMode === 'vertical' && pdfDoc ? (
           <div
+            style={
+              effectiveChromeVisible && measuredTopBarHeight !== null
+                ? { paddingTop: `${measuredTopBarHeight}px` }
+                : undefined
+            }
             className={`flex-1 flex flex-col min-h-0 ${
               effectiveChromeVisible
                 ? 'pb-[calc(56px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
@@ -4197,6 +4793,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             } ${
               !effectiveChromeVisible
                 ? 'pt-[max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+                : measuredTopBarHeight !== null
+                ? ''
+                : showDocSearch && tool !== 'read'
+                ? hasVolumeTabStrip
+                  ? 'pt-[calc(188px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(148px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : showDocSearch
                 ? hasVolumeTabStrip
                   ? 'pt-[calc(142px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
@@ -4204,7 +4806,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 : hasVolumeTabStrip
                 ? tool !== 'read'
                   ? 'pt-[calc(132px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
-                  : 'pt-[calc(90px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                  : 'pt-[calc(92px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : tool !== 'read'
                 ? 'pt-[calc(96px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
                 : 'pt-[calc(54px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
@@ -4232,23 +4834,15 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               selectionClearNonce={selectionClearNonce}
               bionicReading={bionicReading}
               pacerEnabled={wordPacer.enabled}
-              pacerChunkSize={wordPacer.chunkSize}
+              pacerChunkSize={effectiveWordPacerChunkSize}
               pacerActivePage={pacerActivePage}
-              pacerActiveWordIndex={pacerActiveWordIndex}
-              pacerFocusNonce={pacerFocusNonce}
-              onVisiblePageChange={(pg) => {
-                setPageNumber(pg);
-              }}
+              pacerCursorStore={pacerCursorStore}
+              topChromeOffsetPx={effectiveChromeVisible ? measuredTopBarHeight : 0}
+              onVisiblePageChange={handleVisiblePageChange}
               onScrollTopChange={handleVerticalScrollTopChange}
               onScrollChromeIntent={handleVerticalScrollChromeIntent}
-              onPinchZoomCommit={(nextZoom) => {
-                const clamped = clampPdfZoom(nextZoom);
-                zoomRef.current = clamped;
-                setZoom(clamped);
-              }}
-              onSelectAnnotation={(id) =>
-                setActiveAnnotNoteId((prev) => (prev === id ? null : id))
-              }
+              onPinchZoomCommit={handlePinchZoomCommit}
+              onSelectAnnotation={handleToggleSelectAnnotationById}
               onActivatePdfLink={handleActivatePdfLink}
               onToggleChrome={handleToggleChrome}
               onPacerPageWordsChange={handlePacerPageWordsChange}
@@ -4263,6 +4857,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           ref={scrollContainerRef}
           onScroll={handleScrollViewport}
           onClick={handleViewportTap}
+          style={
+            effectiveChromeVisible && measuredTopBarHeight !== null
+              ? { paddingTop: `${measuredTopBarHeight + 4}px` }
+              : undefined
+          }
           className={`h-full w-full overflow-auto px-1.5 sm:px-3 ${
             effectiveChromeVisible
               ? 'pb-[calc(64px+max(0.25rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))]'
@@ -4270,6 +4869,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           } ${
             !effectiveChromeVisible
               ? 'pt-[max(2px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]'
+              : measuredTopBarHeight !== null
+              ? ''
+              : showDocSearch && tool !== 'read'
+              ? hasVolumeTabStrip
+                ? 'pt-[calc(192px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+                : 'pt-[calc(152px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
               : showDocSearch
               ? hasVolumeTabStrip
                 ? 'pt-[calc(146px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
@@ -4386,7 +4991,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                       width: `${displayPageViewport.width}px`,
                       height: `${displayPageViewport.height}px`,
                     }
-                  : { minHeight: '72vh', width: 'min(92vw, 680px)' }
+                  : { minHeight: '72dvh', width: 'min(92vw, 680px)' }
               }
             >
             <canvas
@@ -4422,12 +5027,9 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   paperMode={paperMode}
                   bitmapRevision={bitmapVersion}
                   pacerEnabled={wordPacer.enabled}
-                  pacerActiveWordIndex={
-                    wordPacer.enabled && pacerActivePage === primaryDisplayPage
-                      ? pacerActiveWordIndex
-                      : null
-                  }
-                  pacerChunkSize={wordPacer.chunkSize}
+                  pacerCursorStore={pacerCursorStore}
+                  pageNumber={primaryDisplayPage}
+                  pacerChunkSize={effectiveWordPacerChunkSize}
                 />
               )}
 
@@ -4487,9 +5089,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 isEinkReader={isEinkReader}
                 isDarkEink={isEinkDark}
                 nightPaper={nightPaper}
-                onSelectAnnotation={(id) =>
-                  setActiveAnnotNoteId((prev) => (prev === id ? null : id))
-                }
+                onSelectAnnotation={handleToggleSelectAnnotationById}
                 onActivatePdfLink={handleActivatePdfLink}
               />
             )}
@@ -4497,14 +5097,14 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             {/* Word-by-Word Glow Pacer Overlay on Horizontal Page Flip Primary Page */}
             {displayPageViewport &&
               wordPacer.enabled &&
-              pacerActivePage === primaryDisplayPage &&
-              pacerActiveWordIndex !== null &&
               primaryPageWords.length > 0 && (
                 <ReaderPdfWordGlowOverlay
                   pageViewport={displayPageViewport}
                   words={primaryPageWords}
-                  activeWordIndex={pacerActiveWordIndex}
-                  chunkSize={wordPacer.chunkSize}
+                  pacerCursorStore={pacerCursorStore}
+                  pageNumber={primaryDisplayPage}
+                  enabled={wordPacer.enabled}
+                  chunkSize={effectiveWordPacerChunkSize}
                   paperMode={paperMode}
                 />
               )}
@@ -4588,21 +5188,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               nightPaper={nightPaper}
               bionicReading={bionicReading}
               pacerEnabled={wordPacer.enabled}
-              pacerChunkSize={wordPacer.chunkSize}
-              pacerActiveWordIndex={
-                wordPacer.enabled && pacerActivePage === spreadPair.rightPage
-                  ? pacerActiveWordIndex
-                  : null
-              }
-              onSelectAnnotation={(id) =>
-                setActiveAnnotNoteId((prev) => (prev === id ? null : id))
-              }
+              pacerChunkSize={effectiveWordPacerChunkSize}
+              pacerCursorStore={pacerCursorStore}
+              onSelectAnnotation={handleToggleSelectAnnotationById}
               onActivatePdfLink={handleActivatePdfLink}
-              onFocusPage={(pg) => {
-                setTwoPageSpread(false);
-                setPageNumber(pg);
-                flashNotice(`Focused single-page view on p. ${pg}`);
-              }}
+              onFocusPage={handleFocusSpreadPage}
               onEmbeddedAnnotsChange={setSecondaryEmbeddedAnnots}
               onPacerPageWordsChange={handlePacerPageWordsChange}
               onPacerSelectWord={handlePacerSelectWord}
@@ -4621,8 +5211,17 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         <div
           ref={pinchBadgeRef}
           aria-live="polite"
-          style={{ opacity: 0 }}
-          className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[calc(64px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))] z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md transition-opacity duration-100"
+          style={{
+            opacity: 0,
+            ...(effectiveChromeVisible && measuredTopBarHeight !== null
+              ? { top: `${measuredTopBarHeight + 8}px` }
+              : {}),
+          }}
+          className={`pointer-events-none fixed left-1/2 -translate-x-1/2 ${
+            effectiveChromeVisible && measuredTopBarHeight !== null
+              ? ''
+              : 'top-[calc(16px+max(0px,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px)))]'
+          } z-40 px-3 py-1 rounded-full bg-[#14191F]/90 text-white font-mono-num text-xs font-medium shadow-md transition-opacity duration-100`}
         />
 
         {swipeHint && (
@@ -4648,8 +5247,16 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             reflowMode={reflowMode}
             zoom={zoom}
             reflowMetrics={reflowTypography}
-            topInset={effectiveChromeVisible ? (hasVolumeTabStrip ? 94 : 58) : 4}
-            bottomInset={effectiveChromeVisible ? 64 : 4}
+            topInset={effectiveChromeVisible ? resolvedTopBarHeight + 4 : 12}
+            bottomInset={
+              wordPacer.enabled
+                ? effectiveChromeVisible
+                  ? 132
+                  : 80
+                : effectiveChromeVisible
+                ? 64
+                : 12
+            }
             onChangeConfig={updateReadingRuler}
           />
         )}
@@ -4662,6 +5269,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           anchorRect={selectionDraft.anchorRect}
           highlightColor={highlightColor}
           isSelectionDragging={isSelectionDragging}
+          chromeVisible={effectiveChromeVisible}
+          wordPacerEnabled={wordPacer.enabled}
           onSelectColor={setHighlightColor}
           onHighlight={(noteText) =>
             commitTextSelectionAnnotation('highlight', false, undefined, noteText)
@@ -4675,6 +5284,12 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             clearTextSelection();
             openCrossLookup(text);
           }}
+          isSpeaking={isSpeakingSelection}
+          onListen={() => {
+            if (selectionDraft.text) {
+              handleListenSelection(selectionDraft.text, selectionDraft.pageNumber ?? pageNumber);
+            }
+          }}
           onCopy={() => {
             const textToCopy = selectionDraft.text;
             clearTextSelection();
@@ -4686,7 +5301,10 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               });
             }
           }}
-          onDismiss={clearTextSelection}
+          onDismiss={() => {
+            stopSelectionSpeech();
+            clearTextSelection();
+          }}
         />
       )}
 
@@ -4704,6 +5322,8 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             annotation={selectedAnn}
             resolvedText={selectedAnn.kind === 'ink' ? '' : resolveAnnotationText(selectedAnn)}
             autoEditNote={autoEditAnnotNote}
+            chromeVisible={effectiveChromeVisible}
+            wordPacerEnabled={wordPacer.enabled}
             onClose={() => {
               setActiveAnnotNoteId(null);
               setAutoEditAnnotNote(false);
@@ -5067,7 +5687,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             }`}
           >
             <div
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium ${
+              className={`inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium ${
                 isEinkDark
                   ? 'bg-black text-white border-[1.5px] border-white'
                   : isEinkLight
@@ -5077,7 +5697,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   : 'bg-white/95 text-slate-900 border border-slate-200 shadow-xl backdrop-blur-md'
               }`}
             >
-              <span className="whitespace-nowrap">
+              <span className="min-w-0 truncate">
                 No selectable text on page {pageNumber}
               </span>
               {pageNumber < totalPages && (
@@ -5086,7 +5706,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                   onClick={() => {
                     void handleSkipToNextReadablePage();
                   }}
-                  className={`min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${
+                  className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${
                     isEinkDark
                       ? 'bg-white text-black border border-white'
                       : isEinkLight
@@ -5104,7 +5724,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           </div>
         )}
 
-      {/* Thumb-Zone Floating Word Glow Pacer Transport Dock */}
+      {/* Thumb-Zone Floating Word Glow Pacer & Smart Medical Voice Dock */}
       {!loadError && pdfDoc && (
         <ReaderWordPacerDock
           config={wordPacer}
@@ -5115,6 +5735,17 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           totalPages={totalPages}
           activePageWordCount={pacerActivePageWords?.length ?? 0}
           hasScannedNoWords={pacerHasScannedNoWords}
+          dockMode={effectiveSpeechPrefs.dockMode}
+          speechPrefs={effectiveSpeechPrefs}
+          speechStatus={speechStatus}
+          speechActiveSource={speechActiveSource}
+          onChangeDockMode={handleChangeDockMode}
+          onToggleSpeechPlay={handleToggleSpeechPlay}
+          onSpeechStepPrev={() => handleSpeechStepSentence(-1)}
+          onSpeechStepNext={() => handleSpeechStepSentence(1)}
+          onStepSpeechRate={() =>
+            updateSpeechPrefs((prev) => ({ ...prev, rate: stepSpeechRate(prev.rate) }))
+          }
           onTogglePlay={handleTogglePacerPlay}
           onStepPrev={() => stepPacer(-1)}
           onStepNext={() => stepPacer(1)}

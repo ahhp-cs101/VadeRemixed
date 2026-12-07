@@ -209,7 +209,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
         data-vade-scroll-container="true"
         className={`fixed z-50 inset-x-0 bottom-0 sm:inset-x-auto ${
           isLeftHanded ? 'sm:left-4' : 'sm:right-4'
-        } sm:bottom-[calc(66px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] w-full sm:w-[372px] max-h-[82vh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-2xl pb-safe vade-sheet-up sm:vade-popover-in`}
+        } sm:bottom-[calc(66px+max(0.5rem,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] w-full sm:w-[372px] max-h-[82dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white shadow-2xl pb-safe vade-sheet-up sm:vade-popover-in`}
       >
         {/* Mobile Sheet Grab Handle & Header */}
         <div className="sticky top-0 z-10 bg-white/95 dark:bg-[#14191F]/95 eink:bg-white eink-dark:bg-black backdrop-blur-md px-4 pt-2.5 pb-2 border-b border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white/40">
@@ -222,7 +222,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close reader tools"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630]"
+              className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -284,7 +284,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     disabled={zoom <= MIN_PDF_ZOOM}
                     aria-label="Zoom out"
                     onClick={onZoomOut}
-                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
+                    className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
                   >
                     <ZoomOut className="w-4 h-4" />
                   </button>
@@ -292,7 +292,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     type="button"
                     aria-label={`Current zoom ${formatZoomPercent(zoom)}. Tap to reset to 100%`}
                     onClick={onZoomReset}
-                    className="min-h-[38px] min-w-[56px] px-2 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white font-mono-num text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
+                    className="min-h-[44px] sm:min-h-[40px] min-w-[56px] px-2 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white font-mono-num text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F]"
                   >
                     {formatZoomPercent(zoom)}
                   </button>
@@ -301,7 +301,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     disabled={zoom >= MAX_PDF_ZOOM}
                     aria-label="Zoom in"
                     onClick={onZoomIn}
-                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
+                    className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D252F] disabled:opacity-35"
                   >
                     <ZoomIn className="w-4 h-4" />
                   </button>
@@ -502,7 +502,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                           aria-checked={active}
                           data-testid={`tools-ruler-lines-${n}`}
                           onClick={() => onChangeRulerLines(n)}
-                          className={`min-h-[34px] min-w-[44px] px-2 rounded-xl border text-[11px] font-mono-num font-medium transition-colors ${
+                          className={`min-h-[40px] sm:min-h-[36px] min-w-[44px] px-2 rounded-xl border text-[11px] font-mono-num font-medium transition-colors ${
                             active
                               ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                               : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -535,7 +535,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                           aria-checked={active}
                           data-testid={`tools-ruler-dim-${level}`}
                           onClick={() => onChangeRulerDimLevel(level)}
-                          className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors ${
+                          className={`min-h-[40px] sm:min-h-[36px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors ${
                             active
                               ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                               : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -555,7 +555,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     aria-pressed={readingRuler.locked}
                     data-testid="tools-ruler-lock-toggle"
                     onClick={onToggleRulerLock}
-                    className={`flex-1 min-h-[36px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors ${
+                    className={`flex-1 min-h-[40px] sm:min-h-[36px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors ${
                       readingRuler.locked
                         ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                         : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white'
@@ -573,7 +573,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     type="button"
                     data-testid="tools-ruler-recenter-btn"
                     onClick={onRecenterRuler}
-                    className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B222B]"
+                    className="min-h-[40px] sm:min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-[11px] font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B222B]"
                   >
                     Center
                   </button>
@@ -607,7 +607,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                           aria-checked={active}
                           data-testid={`tools-bionic-strength-${strength}`}
                           onClick={() => onChangeBionicStrength(strength)}
-                          className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          className={`min-h-[40px] sm:min-h-[36px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
                             active
                               ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                               : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -629,7 +629,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     aria-pressed={bionicReading.dimSuffix}
                     data-testid="tools-bionic-dim-toggle"
                     onClick={onToggleBionicDimSuffix}
-                    className={`min-h-[34px] px-3 rounded-xl border inline-flex items-center gap-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl border inline-flex items-center gap-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                       bionicReading.dimSuffix
                         ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                         : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -660,7 +660,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                         aria-label="Decrease WPM by 25"
                         disabled={wordPacer.wpm <= MIN_PACER_WPM}
                         onClick={() => onChangePacerWpm(wordPacer.wpm - PACER_WPM_STEP)}
-                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
+                        className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
                       >
                         <Minus className="w-3 h-3" aria-hidden="true" />
                       </button>
@@ -675,7 +675,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                         aria-label="Increase WPM by 25"
                         disabled={wordPacer.wpm >= MAX_PACER_WPM}
                         onClick={() => onChangePacerWpm(wordPacer.wpm + PACER_WPM_STEP)}
-                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
+                        className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white disabled:opacity-35"
                       >
                         <Plus className="w-3 h-3" aria-hidden="true" />
                       </button>
@@ -713,7 +713,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                           aria-checked={active}
                           data-testid={`tools-pacer-chunk-${size}`}
                           onClick={() => onChangePacerChunkSize(size)}
-                          className={`min-h-[34px] min-w-[46px] px-2 rounded-xl border text-[11px] font-mono-num font-medium transition-colors whitespace-nowrap ${
+                          className={`min-h-[40px] sm:min-h-[36px] min-w-[46px] px-2 rounded-xl border text-[11px] font-mono-num font-medium transition-colors whitespace-nowrap ${
                             active
                               ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                               : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -735,7 +735,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     aria-pressed={wordPacer.punctuationPauses}
                     data-testid="tools-pacer-pause-toggle"
                     onClick={onTogglePacerPunctuationPauses}
-                    className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
                       wordPacer.punctuationPauses
                         ? 'border-[#1E4D45] bg-[#1E4D45]/12 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/20 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white font-semibold'
                         : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'
@@ -894,7 +894,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                     aria-label={`Default highlight color ${HIGHLIGHT_STYLES[col].label}`}
                     aria-pressed={highlightColor === col}
                     onClick={() => onSelectColor(col)}
-                    className={`w-6 h-6 rounded-full ${HIGHLIGHT_STYLES[col].swatch} transition-transform ${
+                    className={`w-7 h-7 rounded-full ${HIGHLIGHT_STYLES[col].swatch} transition-transform ${
                       highlightColor === col
                         ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white dark:ring-offset-[#14191F] eink:ring-black eink-dark:ring-white eink-dark:ring-offset-black scale-105'
                         : 'opacity-75 hover:opacity-100'
@@ -906,7 +906,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
                 type="button"
                 aria-pressed={palmRejection}
                 onClick={onTogglePalmRejection}
-                className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 min-h-[40px] sm:min-h-[36px] px-2.5 rounded-xl border text-[11px] font-medium transition-colors whitespace-nowrap ${
                   palmRejection
                     ? 'border-[#1E4D45] bg-[#1E4D45]/10 text-[#1E4D45] dark:border-[#4DA897] dark:bg-[#4DA897]/15 dark:text-[#7CD0BF] eink:bg-black eink:text-white eink:border-black eink-dark:bg-white eink-dark:text-black eink-dark:border-white'
                     : 'border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white'

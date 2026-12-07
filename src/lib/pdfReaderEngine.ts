@@ -2004,7 +2004,7 @@ export async function extractPdfPageReflowContent(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
   bookId?: string,
-  options?: { bookTitle?: string; topicTitle?: string }
+  options?: { bookTitle?: string; topicTitle?: string; renderVisualCrops?: boolean }
 ): Promise<{
   pageNumber: number;
   blocks: ReflowBlock[];
@@ -2152,7 +2152,30 @@ export async function extractPdfPageReflowContent(
           vectorPrimitives,
         });
 
-    if (visualRegions.length > 0 && typeof document !== 'undefined') {
+    if (visualRegions.length > 0 && options?.renderVisualCrops === false) {
+      visualRegions.forEach((region, idx) => {
+        const yFraction = Math.max(
+          0,
+          Math.min(1, 1 - region.rect.y2 / Math.max(1, baseViewport.height))
+        );
+        figures.push({
+          id: `p${pageNumber}-${region.kind}-${idx}`,
+          pageNumber,
+          kind: region.kind,
+          yFraction,
+          width: Math.max(1, Math.round(region.rect.x2 - region.rect.x1)),
+          height: Math.max(1, Math.round(region.rect.y2 - region.rect.y1)),
+          dataUrl: '',
+          pdfRect: region.rect,
+          suppressText: region.suppressText,
+          caption:
+            region.caption ||
+            (region.kind === 'table'
+              ? `Table · p. ${pageNumber}`
+              : `Figure · p. ${pageNumber}`),
+        });
+      });
+    } else if (visualRegions.length > 0 && typeof document !== 'undefined') {
       const desiredScale = shouldRenderFullPageFigure ? 1.45 : 1.85;
       const safeScale = computeSafeCanvasDpr(baseViewport.width, baseViewport.height, desiredScale);
       const renderViewport = page.getViewport({ scale: safeScale });

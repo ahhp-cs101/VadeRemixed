@@ -5,19 +5,24 @@ export type BackHandler = () => boolean;
 interface StackEntry {
   id: number;
   handler: BackHandler;
+  dismissOnEscape: boolean;
 }
 
 /**
  * Pure LIFO back-navigation stack used to route Android hardware/gesture back events
- * to the topmost active menu, dialog, drawer, reader tool, or screen before exiting the app.
+ * and desktop Escape presses to the topmost active menu, dialog, drawer, or screen.
  */
 export class BackNavigationStack {
   private entries: StackEntry[] = [];
   private nextId = 1;
 
-  register(handler: BackHandler): () => void {
+  register(handler: BackHandler, options?: { dismissOnEscape?: boolean }): () => void {
     const id = this.nextId++;
-    this.entries.push({ id, handler });
+    this.entries.push({
+      id,
+      handler,
+      dismissOnEscape: Boolean(options?.dismissOnEscape),
+    });
     return () => {
       this.entries = this.entries.filter((entry) => entry.id !== id);
     };
@@ -30,6 +35,24 @@ export class BackNavigationStack {
   handleBack(): boolean {
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i];
+      try {
+        if (entry.handler()) {
+          return true;
+        }
+      } catch {
+        // Continue down the stack if a handler throws unexpectedly
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Invokes only Escape-enabled handlers in LIFO order, stopping at the topmost consumer.
+   */
+  handleEscape(): boolean {
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const entry = this.entries[i];
+      if (!entry.dismissOnEscape) continue;
       try {
         if (entry.handler()) {
           return true;
@@ -60,11 +83,17 @@ declare global {
 
 if (typeof window !== 'undefined') {
   window.__vadeHandleBack = () => appBackStack.handleBack();
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (appBackStack.handleEscape()) {
+      e.preventDefault();
+    }
+  });
 }
 
 /**
  * Registers a back-gesture handler while `enabled` is true.
- * Optionally also listens for the Escape key on desktop when `dismissOnEscape` is true.
+ * Optionally also handles Escape in LIFO stack order when `dismissOnEscape` is true.
  */
 export function useBackHandler(
   handler: BackHandler,
@@ -77,23 +106,6 @@ export function useBackHandler(
 
   useEffect(() => {
     if (!enabled) return;
-    const unregister = appBackStack.register(() => handlerRef.current());
-
-    if (!dismissOnEscape || typeof window === 'undefined') {
-      return unregister;
-    }
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (handlerRef.current()) {
-          e.preventDefault();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      unregister();
-      window.removeEventListener('keydown', onKeyDown);
-    };
+    return appBackStack.register(() => handlerRef.current(), { dismissOnEscape });
   }, [enabled, dismissOnEscape]);
 }

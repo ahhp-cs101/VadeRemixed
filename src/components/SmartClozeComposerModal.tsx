@@ -54,6 +54,15 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
   const [customBack, setCustomBack] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useScrollLock(open && Boolean(seed));
   useDialogFocus(open && Boolean(seed), { containerRef: dialogRef });
@@ -71,7 +80,13 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
   );
 
   useEffect(() => {
-    if (!open || !seed) return;
+    if (!open || !seed) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      return;
+    }
     const clean = seed.sourceText.replace(/\s+/g, ' ').trim();
     setSourceText(clean);
     setMode('cloze');
@@ -150,7 +165,11 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
       pageNumber: seed.pageNumber,
     });
     setSavedNotice(true);
-    window.setTimeout(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
       onClose();
     }, 320);
   };
@@ -168,7 +187,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
     >
       <div
         ref={dialogRef}
-        className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden vade-sheet-up sm:vade-modal-in"
+        className="w-full sm:max-w-xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border-t sm:border border-slate-200 dark:border-[#26303B] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white shadow-2xl overflow-hidden vade-sheet-up sm:vade-modal-in"
       >
         {/* Grab handle on mobile */}
         <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
@@ -266,7 +285,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
                       type="button"
                       aria-pressed={active}
                       onClick={() => toggleCandidate(cand.id)}
-                      className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                      className={`min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
                         active
                           ? 'bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black'
                           : 'border border-slate-200 dark:border-[#2A333E] eink:border eink:border-black eink-dark:border eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129]'
@@ -362,7 +381,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
         </div>
 
         {/* Thumb-Zone Pinned Save Bar */}
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center justify-end gap-2 bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black pb-safe">
+        <div className="px-4 sm:px-5 pt-3 pb-[calc(0.75rem+max(0px,env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] border-t border-slate-200 dark:border-[#232B35] eink:border-black eink-dark:border-white flex items-center justify-end gap-2 bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black">
           <button
             type="button"
             onClick={onClose}

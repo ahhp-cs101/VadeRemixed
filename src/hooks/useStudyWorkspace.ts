@@ -63,6 +63,12 @@ import {
   type UiTextScale,
 } from '../lib/ergonomicsPreferences';
 import {
+  loadSpeechPreferences,
+  saveSpeechPreferences,
+  type SpeechPreferences,
+} from '../lib/speechPreferences';
+import { clearSpeechAudioCache } from '../lib/hybridSpeechEngine';
+import {
   loadFirstRunSetupCompleted,
   saveFirstRunSetupCompleted,
   shouldShowFirstRunSetup,
@@ -134,6 +140,9 @@ export function useStudyWorkspace() {
   const [uiTextScale, setUiTextScale] = useState<UiTextScale>(() => loadUiTextScale());
   const [readerHandedness, setReaderHandedness] = useState<ReaderHandedness>(() =>
     loadReaderHandedness()
+  );
+  const [speechPreferences, setSpeechPreferences] = useState<SpeechPreferences>(() =>
+    loadSpeechPreferences()
   );
   const [crossBookReturnStack, setCrossBookReturnStack] = useState<CrossBookReturnEntry[]>([]);
 
@@ -223,6 +232,25 @@ export function useStudyWorkspace() {
     setReaderHandedness(next);
     saveReaderHandedness(next);
   }, []);
+
+  const handleChangeSpeechPreferences = useCallback(
+    (updater: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)) => {
+      setSpeechPreferences((prev) => {
+        const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
+        const saved = saveSpeechPreferences(nextRaw);
+        if (
+          saved.neuralVoice !== prev.neuralVoice ||
+          saved.expandClinicalNotation !== prev.expandClinicalNotation ||
+          JSON.stringify(saved.customPronunciations) !==
+            JSON.stringify(prev.customPronunciations)
+        ) {
+          clearSpeechAudioCache();
+        }
+        return saved;
+      });
+    },
+    []
+  );
 
   // Bootstrap offline IndexedDB library & evaluate first-run setup state
   useEffect(() => {
@@ -1200,6 +1228,9 @@ export function useStudyWorkspace() {
     handleChangeUiTextScale,
     readerHandedness,
     handleChangeReaderHandedness,
+    speechPreferences,
+    setSpeechPreferences,
+    handleChangeSpeechPreferences,
 
     // Auto-backup & Spaced Recall
     autoBackupSettings,

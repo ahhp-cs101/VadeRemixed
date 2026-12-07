@@ -732,23 +732,26 @@ export async function purgeOrphanedCardImages(): Promise<{
   purgedCount: number;
   freedBytes: number;
 }> {
-  const [cards, blobsMap] = await Promise.all([getAllCards(), getAllCardImageBlobs()]);
-  const orphanIds = findOrphanedCardImageIds(Object.keys(blobsMap), cards);
+  const [cards, imageKeys] = await Promise.all([getAllCards(), getAllCardImageKeys()]);
+  const orphanIds = findOrphanedCardImageIds(imageKeys, cards);
   if (orphanIds.length === 0) {
     return { purgedCount: 0, freedBytes: 0 };
   }
 
   let freedBytes = 0;
-  for (const id of orphanIds) {
-    freedBytes += blobsMap[id]?.size ?? 0;
-  }
-
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_CARD_IMAGES, 'readwrite');
     const store = tx.objectStore(STORE_CARD_IMAGES);
     for (const id of orphanIds) {
-      store.delete(id);
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const val = getReq.result;
+        if (val instanceof Blob) {
+          freedBytes += val.size;
+        }
+        store.delete(id);
+      };
     }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);

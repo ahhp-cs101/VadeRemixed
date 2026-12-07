@@ -146,7 +146,7 @@ export const JobAlertModal: React.FC<JobAlertModalProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyDetails}
-                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-[#98A6B5] hover:bg-slate-200/70 dark:hover:bg-[#1E252D] eink:text-black eink:border eink:border-black eink-dark:text-white eink-dark:border eink-dark:border-white"
+                  className="inline-flex items-center gap-1 min-h-[36px] rounded-xl px-3 py-1.5 text-[11px] font-medium text-slate-600 dark:text-[#98A6B5] hover:bg-slate-200/70 dark:hover:bg-[#1E252D] eink:text-black eink:border eink:border-black eink-dark:text-white eink-dark:border eink-dark:border-white"
                 >
                   {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                   {copied ? 'Copied' : 'Copy'}
