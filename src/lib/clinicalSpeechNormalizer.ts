@@ -16,8 +16,6 @@ export interface NormalizeSpeechOptions {
   customRules?: ReadonlyArray<CustomPronunciationRule>;
   /** Controls whether unmasked text vs pre-reveal cloze blanks are spoken as ", blank, ". */
   maskCloze?: boolean;
-  /** Enables gentle consonant-acronym spacing when targeting simpler offline device voices. */
-  targetEngine?: 'neural' | 'device';
 }
 
 export interface SpeechWordWeight {
@@ -314,7 +312,6 @@ export function normalizeClinicalTextForSpeech(
     expandClinicalNotation = true,
     customRules = [],
     maskCloze = false,
-    targetEngine = 'neural',
   } = options;
 
   let text = normalizeClozeForSpeech(rawText, maskCloze)
@@ -439,12 +436,10 @@ export function normalizeClinicalTextForSpeech(
     return tok;
   });
 
-  // Unseen consonant-only uppercase hospital acronyms on simpler device TTS engines
-  if (targetEngine === 'device') {
-    text = text.replace(DEVICE_CONSONANT_ACRONYM_RE, (abbr) => {
-      return abbr.split('').join(' ');
-    });
-  }
+  // Unseen consonant-only uppercase hospital acronyms (e.g. "SVT" -> "S V T")
+  text = text.replace(DEVICE_CONSONANT_ACRONYM_RE, (abbr) => {
+    return abbr.split('').join(' ');
+  });
 
   // Restore any Tier-1 user overrides cleanly
   text = restoreProtectedSegments(text, customApplied.protectedSegments);

@@ -1,10 +1,9 @@
 /**
- * Hybrid Smart Medical Speech Engine.
+ * On-Device Smart Medical Speech Engine.
  *
  * Coordinates:
- * - Cloud Neural Speech (`gemini-3.8-flash-lite-tts` via Express `/api/tts/speak`)
- * - Bounded In-Memory LRU WAV Audio Cache + 2-chunk look-ahead prefetch
- * - Seamless Automatic Offline Fallback (Native Android TextToSpeech or Web Speech API)
+ * - Native Android TextToSpeech (engine selection, installed device voices, pitch, speed, locale fallback)
+ * - Web / PWA SpeechSynthesis (installed system voices, pitch, speed, locale fallback)
  * - Word-by-word progress emission for synced Word Glow highlighting
  * - OS Lock-Screen & Bluetooth MediaSession + Android foreground mediaPlayback lifecycle
  */
@@ -21,13 +20,16 @@ import {
   nativeStartMediaSession,
   nativeStartOrUpdateMediaSession,
   nativeStopMediaSession,
+  nativeTtsGetCapabilities,
+  nativeTtsOpenSettings,
+  nativeTtsSetEngine,
   nativeTtsSpeak,
   nativeTtsStop,
   subscribeNativeTtsEvents,
 } from './nativeTtsBridge';
-import type { NeuralTtsVoice, SpeechPreferences } from './speechPreferences';
+import type { SpeechPreferences } from './speechPreferences';
 
-export type SpeechEngineSource = 'neural' | 'device';
+export type SpeechEngineSource = 'device';
 export type SpeechPlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused';
 
 export interface SpeechMediaContext {
@@ -44,256 +46,289 @@ export interface SpeechStatusSnapshot {
   fallbackNotice?: string;
 }
 
+export interface SpeechUnavailableInfo {
+  platform: 'android' | 'web';
+  needsTtsSetup: boolean;
+  reason?: string;
+  message: string;
+}
+
 export interface PlayChunkSequenceCallbacks {
   onStatusChange?: (snap: SpeechStatusSnapshot) => void;
   onWordChange?: (pageNumber: number, wordIndex: number) => void;
   onChunkStart?: (chunk: SpeechSentenceChunk, source: SpeechEngineSource) => void;
   onSequenceComplete?: () => void;
+  onSpeechUnavailable?: (info: SpeechUnavailableInfo) => void;
   onRequestPrevTrack?: () => void;
   onRequestNextTrack?: () => void;
 }
 
-const NEURAL_FETCH_TIMEOUT_MS = 6500;
-const MAX_CACHED_CLIPS = 30;
-const MAX_CACHED_BYTES = 24 * 1024 * 1024; // 24 MB RAM cap
-
-interface CachedClip {
-  key: string;
-  blob: Blob;
-  bytes: number;
+export interface DeviceVoiceOption {
+  id: string;
+  name: string;
+  locale: string;
+  label: string;
+  languageLabel: string;
+  requiresNetwork: boolean;
 }
 
-class BoundedAudioClipCache {
-  private readonly map = new Map<string, CachedClip>();
-  private totalBytes = 0;
+export interface DeviceTtsEngineOption {
+  name: string;
+  label: string;
+  isDefault: boolean;
+}
 
-  get(key: string): Blob | null {
-    const existing = this.map.get(key);
-    if (!existing) return null;
-    // Refresh LRU recency
-    this.map.delete(key);
-    this.map.set(key, existing);
-    return existing.blob;
+export interface DeviceSpeechCapabilities {
+  platform: 'android' | 'web';
+  available: boolean;
+  needsTtsSetup: boolean;
+  errorReason?: string;
+  enginePackage: string | null;
+  engines: DeviceTtsEngineOption[];
+  voices: DeviceVoiceOption[];
+  activeVoiceId: string | null;
+  activeLocale: string | null;
+}
+
+export interface WebVoiceLike {
+  voiceURI?: string;
+  name: string;
+  lang: string;
+  localService?: boolean;
+  default?: boolean;
+}
+
+function formatAndroidVoiceDisplayLabel(name: string, languageLabel: string, locale: string): string {
+  const cleanLoc = locale || languageLabel || '';
+  const suffix = cleanLoc ? ` (${cleanLoc})` : '';
+  // Turn cryptic Google TTS names like "en-us-x-sfg-local" into readable tags while preserving uniqueness
+  const cleanName = name
+    .replace(/-local$/i, '')
+    .replace(/-network$/i, ' · Online');
+  if (cleanLoc && cleanName.toLowerCase().startsWith(cleanLoc.toLowerCase())) {
+    return `${languageLabel || cleanLoc} · ${cleanName}`;
   }
-
-  set(key: string, blob: Blob): void {
-    const existing = this.map.get(key);
-    if (existing) {
-      this.totalBytes -= existing.bytes;
-      this.map.delete(key);
-    }
-    const bytes = blob.size;
-    if (bytes <= 0 || bytes > MAX_CACHED_BYTES) return;
-    this.map.set(key, { key, blob, bytes });
-    this.totalBytes += bytes;
-
-    while (this.map.size > MAX_CACHED_CLIPS || this.totalBytes > MAX_CACHED_BYTES) {
-      const oldestKey = this.map.keys().next().value;
-      if (!oldestKey) break;
-      const victim = this.map.get(oldestKey);
-      this.map.delete(oldestKey);
-      if (victim) this.totalBytes -= victim.bytes;
-    }
-  }
-
-  clear(): void {
-    this.map.clear();
-    this.totalBytes = 0;
-  }
-}
-
-export function buildClipCacheKey(voice: NeuralTtsVoice, spokenText: string): string {
-  return `${voice}::${spokenText}`;
-}
-
-export function clearSpeechAudioCache(): void {
-  globalClipCache.clear();
-}
-
-export interface WavSpeechTimeline {
-  frameSec: number;
-  durationSec: number;
-  cumProgress: Float32Array;
-}
-
-const WAV_TIMELINE_FRAME_SEC = 0.02; // 20ms RMS resolution
-const wavTimelineCache = new WeakMap<Blob, WavSpeechTimeline | null>();
-
-function readAsciiFourCC(view: DataView, offset: number): string {
-  return String.fromCharCode(
-    view.getUint8(offset),
-    view.getUint8(offset + 1),
-    view.getUint8(offset + 2),
-    view.getUint8(offset + 3)
-  );
+  return `${cleanName}${suffix}`;
 }
 
 /**
- * Parses a PCM 16-bit RIFF WAV buffer into an active-speech envelope lookup table
- * so Word Glow skips leading/trailing silence and holds naturally through breath pauses.
+ * Resolves the best Web SpeechSynthesis voice & BCP-47 language tag, falling back beyond US English
+ * to device default locale, other English variants, or any installed voice.
  */
-export function analyzeWavSpeechTimelineFromBuffer(buffer: ArrayBuffer): WavSpeechTimeline | null {
-  if (!buffer || buffer.byteLength < 44) return null;
-  const view = new DataView(buffer);
-  if (readAsciiFourCC(view, 0) !== 'RIFF' || readAsciiFourCC(view, 8) !== 'WAVE') {
-    return null;
-  }
+export function resolveWebSpeechVoiceAndLang<T extends WebVoiceLike>(
+  voices: ReadonlyArray<T>,
+  preferredVoiceId: string | null | undefined,
+  navigatorLang?: string | null
+): { voice: T | null; lang: string } {
+  const cleanNavLang = (navigatorLang ?? '').trim();
 
-  let audioFormat = 0;
-  let numChannels = 1;
-  let sampleRate = 24000;
-  let bitsPerSample = 16;
-  let dataOffset = -1;
-  let dataBytes = 0;
-
-  let pos = 12;
-  while (pos + 8 <= buffer.byteLength) {
-    const id = readAsciiFourCC(view, pos);
-    const size = view.getUint32(pos + 4, true);
-    const payloadOffset = pos + 8;
-    const clampedSize = Math.max(0, Math.min(size, buffer.byteLength - payloadOffset));
-
-    if (id === 'fmt ' && clampedSize >= 16) {
-      audioFormat = view.getUint16(payloadOffset, true);
-      numChannels = Math.max(1, view.getUint16(payloadOffset + 2, true));
-      sampleRate = view.getUint32(payloadOffset + 4, true);
-      bitsPerSample = view.getUint16(payloadOffset + 14, true);
-    } else if (id === 'data') {
-      dataOffset = payloadOffset;
-      dataBytes = clampedSize;
-      break;
-    }
-
-    const paddedSize = size + (size % 2);
-    const nextPos = payloadOffset + paddedSize;
-    if (nextPos <= pos) break;
-    pos = nextPos;
-  }
-
-  if (
-    audioFormat !== 1 ||
-    bitsPerSample !== 16 ||
-    sampleRate < 8000 ||
-    dataOffset < 0 ||
-    dataBytes < 64
-  ) {
-    return null;
-  }
-
-  const bytesPerSampleFrame = numChannels * 2;
-  const totalSampleFrames = Math.floor(dataBytes / bytesPerSampleFrame);
-  if (totalSampleFrames < 16) return null;
-
-  const samplesPerWindow = Math.max(1, Math.floor(sampleRate * WAV_TIMELINE_FRAME_SEC));
-  const numFrames = Math.ceil(totalSampleFrames / samplesPerWindow);
-  const rmsFrames = new Float32Array(numFrames);
-  let peakRms = 0;
-
-  for (let f = 0; f < numFrames; f++) {
-    const startSample = f * samplesPerWindow;
-    const endSample = Math.min(totalSampleFrames, startSample + samplesPerWindow);
-    const count = endSample - startSample;
-    if (count <= 0) continue;
-
-    let sumSq = 0;
-    let byteCursor = dataOffset + startSample * bytesPerSampleFrame;
-    for (let s = 0; s < count; s++) {
-      let monoSum = 0;
-      for (let ch = 0; ch < numChannels; ch++) {
-        monoSum += view.getInt16(byteCursor + ch * 2, true) / 32768;
-      }
-      const norm = monoSum / numChannels;
-      sumSq += norm * norm;
-      byteCursor += bytesPerSampleFrame;
-    }
-    const rms = Math.sqrt(sumSq / count);
-    rmsFrames[f] = rms;
-    if (rms > peakRms) peakRms = rms;
-  }
-
-  if (peakRms < 0.004) return null;
-
-  const silenceThreshold = Math.max(0.01, peakRms * 0.055);
-  let firstActive = -1;
-  let lastActive = -1;
-  for (let f = 0; f < numFrames; f++) {
-    if (rmsFrames[f] >= silenceThreshold) {
-      if (firstActive === -1) firstActive = f;
-      lastActive = f;
-    }
-  }
-  if (firstActive === -1 || lastActive < firstActive) return null;
-
-  const speechStart = Math.max(0, firstActive - 1);
-  const speechEnd = Math.min(numFrames - 1, lastActive + 1);
-
-  // Measure consecutive quiet streaks so genuine internal breath/comma pauses (>=60ms) slow progress
-  const activeSpeedPerFrame = new Float32Array(numFrames);
-  let quietRun = 0;
-  for (let f = speechStart; f <= speechEnd; f++) {
-    if (rmsFrames[f] >= silenceThreshold) {
-      quietRun = 0;
-      activeSpeedPerFrame[f] = 1.0;
-    } else {
-      quietRun += 1;
-      activeSpeedPerFrame[f] = quietRun >= 3 ? 0.10 : 0.65;
+  if (preferredVoiceId) {
+    const exact = voices.find(
+      (v) => (v.voiceURI && v.voiceURI === preferredVoiceId) || v.name === preferredVoiceId
+    );
+    if (exact) {
+      return { voice: exact, lang: exact.lang || cleanNavLang || 'en-US' };
     }
   }
 
-  const cumProgress = new Float32Array(numFrames + 1);
-  let accum = 0;
-  for (let f = 0; f < numFrames; f++) {
-    accum += activeSpeedPerFrame[f];
-    cumProgress[f + 1] = accum;
+  if (voices.length === 0) {
+    return { voice: null, lang: cleanNavLang || 'en-US' };
   }
 
-  if (accum <= 0) return null;
-  for (let f = 0; f <= numFrames; f++) {
-    cumProgress[f] /= accum;
+  const candidates: string[] = [];
+  if (cleanNavLang && /^en(?:-|$)/i.test(cleanNavLang)) {
+    candidates.push(cleanNavLang);
+  }
+  candidates.push('en-US', 'en-GB', 'en-AU', 'en-CA', 'en-IN', 'en');
+  if (cleanNavLang && !/^en(?:-|$)/i.test(cleanNavLang)) {
+    candidates.push(cleanNavLang);
   }
 
+  // Sort offline/local voices ahead of remote voices within same match tier
+  const localFirst = [...voices].sort((a, b) => {
+    const aLocal = a.localService !== false ? 0 : 1;
+    const bLocal = b.localService !== false ? 0 : 1;
+    if (aLocal !== bLocal) return aLocal - bLocal;
+    if (a.default !== b.default) return a.default ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  for (const tag of candidates) {
+    const lowerTag = tag.toLowerCase();
+    const base = lowerTag.split('-')[0];
+    const exactMatch = localFirst.find((v) => (v.lang ?? '').toLowerCase() === lowerTag);
+    if (exactMatch) {
+      return { voice: exactMatch, lang: exactMatch.lang || tag };
+    }
+    const prefixMatch = localFirst.find((v) => {
+      const vl = (v.lang ?? '').toLowerCase();
+      return vl === base || vl.startsWith(`${base}-`) || vl.startsWith(`${base}_`);
+    });
+    if (prefixMatch) {
+      return { voice: prefixMatch, lang: prefixMatch.lang || tag };
+    }
+  }
+
+  const defVoice = localFirst.find((v) => v.default) ?? localFirst[0];
   return {
-    frameSec: WAV_TIMELINE_FRAME_SEC,
-    durationSec: totalSampleFrames / sampleRate,
-    cumProgress,
+    voice: defVoice ?? null,
+    lang: defVoice?.lang || cleanNavLang || 'en-US',
   };
 }
 
-export function resolveWavTimelineProgress(
-  timeline: WavSpeechTimeline,
-  currentTimeSec: number,
-  reportedDurationSec?: number
-): number {
-  const numFrames = timeline.cumProgress.length - 1;
-  if (numFrames <= 0) return 0;
-  const maxDur =
-    reportedDurationSec && Number.isFinite(reportedDurationSec) && reportedDurationSec > 0
-      ? reportedDurationSec
-      : timeline.durationSec;
-  const t = Math.max(0, Math.min(maxDur, currentTimeSec));
-  const scaledPos = t / timeline.frameSec;
-  const idx = Math.floor(scaledPos);
-  if (idx >= numFrames) return 1;
-  if (idx < 0) return 0;
-  const frac = scaledPos - idx;
-  const a = timeline.cumProgress[idx];
-  const b = timeline.cumProgress[idx + 1];
-  return a + (b - a) * frac;
+function listWebSpeechVoices(): DeviceVoiceOption[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  let raw: SpeechSynthesisVoice[] = [];
+  try {
+    raw = window.speechSynthesis.getVoices() ?? [];
+  } catch {
+    return [];
+  }
+  const seen = new Set<string>();
+  const navLang = (typeof navigator !== 'undefined' ? navigator.language : 'en-US') || 'en-US';
+  const navBase = navLang.toLowerCase().split('-')[0];
+
+  const unique: SpeechSynthesisVoice[] = [];
+  for (const v of raw) {
+    const id = v.voiceURI || v.name;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(v);
+  }
+
+  unique.sort((a, b) => {
+    const aLang = (a.lang || '').toLowerCase();
+    const bLang = (b.lang || '').toLowerCase();
+    const aPrio = aLang.startsWith('en') ? 0 : aLang.startsWith(navBase) ? 1 : 2;
+    const bPrio = bLang.startsWith('en') ? 0 : bLang.startsWith(navBase) ? 1 : 2;
+    if (aPrio !== bPrio) return aPrio - bPrio;
+    if (a.localService !== b.localService) return a.localService ? -1 : 1;
+    const langCmp = aLang.localeCompare(bLang);
+    if (langCmp !== 0) return langCmp;
+    return a.name.localeCompare(b.name);
+  });
+
+  return unique.map((v) => ({
+    id: v.voiceURI || v.name,
+    name: v.name,
+    locale: v.lang || 'default',
+    label: v.lang ? `${v.name} (${v.lang})` : v.name,
+    languageLabel: v.lang || 'System Default',
+    requiresNetwork: !v.localService,
+  }));
 }
 
-async function analyzeWavSpeechTimeline(blob: Blob): Promise<WavSpeechTimeline | null> {
-  if (wavTimelineCache.has(blob)) {
-    return wavTimelineCache.get(blob) ?? null;
+/**
+ * Fetches installed speech engines (Android) and installed device voices (Android or Web).
+ */
+export async function getDeviceSpeechCapabilities(): Promise<DeviceSpeechCapabilities> {
+  if (isAndroidNativeTtsSupported()) {
+    const nativeCaps = await nativeTtsGetCapabilities();
+    if (!nativeCaps) {
+      return {
+        platform: 'android',
+        available: false,
+        needsTtsSetup: true,
+        errorReason: 'missing_engine',
+        enginePackage: null,
+        engines: [],
+        voices: [],
+        activeVoiceId: null,
+        activeLocale: null,
+      };
+    }
+    return {
+      platform: 'android',
+      available: nativeCaps.available,
+      needsTtsSetup: nativeCaps.needsTtsSetup,
+      errorReason: nativeCaps.errorReason,
+      enginePackage: nativeCaps.enginePackage ?? nativeCaps.defaultEnginePackage ?? null,
+      engines: nativeCaps.engines,
+      voices: nativeCaps.voices.map((v) => ({
+        id: v.id,
+        name: v.name,
+        locale: v.locale,
+        label: formatAndroidVoiceDisplayLabel(v.name, v.languageLabel, v.locale),
+        languageLabel: v.languageLabel || v.locale,
+        requiresNetwork: v.requiresNetwork,
+      })),
+      activeVoiceId: nativeCaps.activeVoiceId ?? null,
+      activeLocale: nativeCaps.activeLocale ?? null,
+    };
   }
-  try {
-    const buf = await blob.arrayBuffer();
-    const timeline = analyzeWavSpeechTimelineFromBuffer(buf);
-    wavTimelineCache.set(blob, timeline);
-    return timeline;
-  } catch {
-    wavTimelineCache.set(blob, null);
-    return null;
+
+  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  const webVoices = listWebSpeechVoices();
+  const navLang = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
+  const picked = resolveWebSpeechVoiceAndLang(webVoices.map((v) => ({
+    voiceURI: v.id,
+    name: v.name,
+    lang: v.locale,
+    localService: !v.requiresNetwork,
+  })), null, navLang);
+
+  return {
+    platform: 'web',
+    available: supported,
+    needsTtsSetup: !supported,
+    errorReason: supported ? undefined : 'speech_synthesis_unsupported',
+    enginePackage: null,
+    engines: [],
+    voices: webVoices,
+    activeVoiceId: picked.voice?.voiceURI ?? picked.voice?.name ?? null,
+    activeLocale: picked.lang,
+  };
+}
+
+/**
+ * Switches Android's active TextToSpeech engine package and refreshes capabilities.
+ */
+export async function setAndroidSpeechEngine(
+  enginePackage: string | null
+): Promise<DeviceSpeechCapabilities | null> {
+  if (!isAndroidNativeTtsSupported()) return null;
+  const nativeCaps = await nativeTtsSetEngine(enginePackage);
+  if (!nativeCaps) return null;
+  return {
+    platform: 'android',
+    available: nativeCaps.available,
+    needsTtsSetup: nativeCaps.needsTtsSetup,
+    errorReason: nativeCaps.errorReason,
+    enginePackage: nativeCaps.enginePackage ?? nativeCaps.defaultEnginePackage ?? null,
+    engines: nativeCaps.engines,
+    voices: nativeCaps.voices.map((v) => ({
+      id: v.id,
+      name: v.name,
+      locale: v.locale,
+      label: formatAndroidVoiceDisplayLabel(v.name, v.languageLabel, v.locale),
+      languageLabel: v.languageLabel || v.locale,
+      requiresNetwork: v.requiresNetwork,
+    })),
+    activeVoiceId: nativeCaps.activeVoiceId ?? null,
+    activeLocale: nativeCaps.activeLocale ?? null,
+  };
+}
+
+/**
+ * Opens Android system Text-to-Speech settings so the user can install or select an engine/voice pack.
+ */
+export async function openAndroidTtsSettings(): Promise<boolean> {
+  return nativeTtsOpenSettings();
+}
+
+export function subscribeDeviceVoicesChanged(onVoicesChanged: () => void): () => void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return () => {};
   }
+  const ss = window.speechSynthesis;
+  const handler = () => onVoicesChanged();
+  if (typeof ss.addEventListener === 'function') {
+    ss.addEventListener('voiceschanged', handler);
+    return () => {
+      ss.removeEventListener('voiceschanged', handler);
+    };
+  }
+  return () => {};
 }
 
 /**
@@ -322,8 +357,6 @@ export function estimateUtteranceDurationMs(
   return Math.max(420, Math.round((baseMs / safeRate) * safeScale));
 }
 
-const globalClipCache = new BoundedAudioClipCache();
-const inflightFetches = new Map<string, Promise<Blob | null>>();
 let activeSessionStopFn: (() => void) | null = null;
 
 export function stopAllActiveVadeSpeech(): void {
@@ -341,89 +374,6 @@ export function stopAllActiveVadeSpeech(): void {
   }
   void nativeTtsStop();
   void nativeStopMediaSession();
-}
-
-function canAttemptNeuralFetch(prefs: SpeechPreferences): boolean {
-  if (prefs.engineMode === 'offline-only') return false;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-  // Capacitor Android local assets run on https://localhost without Express server unless proxied
-  if (isAndroidNativeTtsSupported() && typeof window !== 'undefined') {
-    const origin = window.location?.origin ?? '';
-    if (origin.startsWith('capacitor://') || origin === 'http://localhost' || origin === 'https://localhost') {
-      return false;
-    }
-  }
-  return true;
-}
-
-async function fetchNeuralWavClip(
-  spokenText: string,
-  voice: NeuralTtsVoice,
-  signal?: AbortSignal
-): Promise<Blob | null> {
-  const cleaned = spokenText.trim();
-  if (!cleaned) return null;
-  const key = buildClipCacheKey(voice, cleaned);
-  const cached = globalClipCache.get(key);
-  if (cached) return cached;
-
-  const existingInflight = inflightFetches.get(key);
-  if (existingInflight) {
-    return existingInflight;
-  }
-
-  const run = (async (): Promise<Blob | null> => {
-    const controller = new AbortController();
-    const timer =
-      typeof window !== 'undefined'
-        ? window.setTimeout(() => controller.abort(), NEURAL_FETCH_TIMEOUT_MS)
-        : null;
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-    try {
-      const response = await fetch('/api/tts/speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cleaned, voice }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        return null;
-      }
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.includes('audio/')) {
-        return null;
-      }
-      const blob = await response.blob();
-      if (blob.size < 44) return null;
-      globalClipCache.set(key, blob);
-      return blob;
-    } catch {
-      return null;
-    } finally {
-      if (timer !== null && typeof window !== 'undefined') {
-        window.clearTimeout(timer);
-      }
-      signal?.removeEventListener('abort', onExternalAbort);
-      inflightFetches.delete(key);
-    }
-  })();
-
-  inflightFetches.set(key, run);
-  return run;
-}
-
-export function prefetchSpeechChunk(
-  spokenText: string,
-  prefs: SpeechPreferences
-): void {
-  if (!canAttemptNeuralFetch(prefs)) return;
-  const trimmed = spokenText.trim();
-  if (!trimmed) return;
-  const key = buildClipCacheKey(prefs.neuralVoice, trimmed);
-  if (globalClipCache.get(key) || inflightFetches.has(key)) return;
-  void fetchNeuralWavClip(trimmed, prefs.neuralVoice);
 }
 
 function updateBrowserMediaSession(
@@ -468,8 +418,8 @@ export interface SpeechSessionHandle {
 }
 
 /**
- * Starts a managed multi-chunk playback session with neural look-ahead prefetching,
- * word-index tracking, automatic offline fallback, and OS media session integration.
+ * Starts a managed multi-chunk on-device speech playback session with word-index tracking,
+ * live rate/pitch/voice/engine switching, and OS media session integration.
  */
 export function startHybridSpeechSession(params: {
   chunks: ReadonlyArray<SpeechSentenceChunk>;
@@ -493,15 +443,10 @@ export function startHybridSpeechSession(params: {
   let paused = false;
   let currentIdx = Math.max(0, Math.min(Math.max(0, chunks.length - 1), params.startChunkIndex ?? 0));
   let loopGeneration = 0;
-  let activeAudioEl: HTMLAudioElement | null = null;
-  let activeObjectUrl: string | null = null;
   let progressIntervalId: number | null = null;
-  let fetchAbort: AbortController | null = null;
   let activeChunkAbort: (() => void) | null = null;
   let nativeSessionStarted = false;
   let nativeUnsub: (() => void) | null = null;
-  let lastNotifiedSource: SpeechEngineSource | null = null;
-  let currentChunkSource: SpeechEngineSource | null = null;
   let lastWordIdx: number | null = null;
   let pausedWordIdx: number | null = null;
   let pendingSliceWordIdx: number | null = null;
@@ -531,27 +476,10 @@ export function startHybridSpeechSession(params: {
       window.clearInterval(progressIntervalId);
       progressIntervalId = null;
     }
-    if (fetchAbort) {
-      fetchAbort.abort();
-      fetchAbort = null;
-    }
     if (activeChunkAbort) {
       const fn = activeChunkAbort;
       activeChunkAbort = null;
       fn();
-    }
-    if (activeAudioEl) {
-      try {
-        activeAudioEl.pause();
-        activeAudioEl.src = '';
-      } catch {
-        // Ignore
-      }
-      activeAudioEl = null;
-    }
-    if (activeObjectUrl) {
-      URL.revokeObjectURL(activeObjectUrl);
-      activeObjectUrl = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -629,14 +557,23 @@ export function startHybridSpeechSession(params: {
     }
   };
 
+  const buildAndroidUnavailableMessage = (reason?: string): string => {
+    if (reason === 'missing_engine') {
+      return 'No Android speech engine found. Open Android TTS settings to install or enable one.';
+    }
+    if (reason === 'missing_voice_data') {
+      return 'No voice data installed for Android TTS. Open Android TTS settings to download a voice.';
+    }
+    return 'Android speech engine is not ready. Check Android TTS settings.';
+  };
+
   const playDeviceVoiceChunk = (
     chunk: SpeechSentenceChunk,
     sessionRunToken: { cancelled: boolean }
-  ): Promise<'completed' | 'cancelled'> => {
+  ): Promise<'completed' | 'cancelled' | 'unavailable'> => {
     const deviceSpoken = normalizeClinicalTextForSpeech(chunk.displayText, {
       expandClinicalNotation: currentPrefs.expandClinicalNotation,
       customRules: currentPrefs.customPronunciations,
-      targetEngine: 'device',
     });
     const textToSpeak = deviceSpoken || chunk.spokenText;
     const baseDurationAtCurrentRate = estimateUtteranceDurationMs(
@@ -671,7 +608,7 @@ export function startHybridSpeechSession(params: {
         let settled = false;
         let startFallbackTimer: number | null = null;
 
-        const finish = (res: 'completed' | 'cancelled') => {
+        const finish = (res: 'completed' | 'cancelled' | 'unavailable') => {
           if (settled) return;
           settled = true;
           if (startFallbackTimer !== null && typeof window !== 'undefined') {
@@ -717,10 +654,28 @@ export function startHybridSpeechSession(params: {
           onDone: (ev) => {
             if (ev.utteranceId !== uttId) return;
             unsubLocal?.();
-            if (!sessionRunToken.cancelled) {
-              recordCompletedDuration(speechStartedAt);
+            if (sessionRunToken.cancelled) {
+              finish('cancelled');
+              return;
             }
-            finish(sessionRunToken.cancelled ? 'cancelled' : 'completed');
+            if (
+              !ev.completed &&
+              (ev.error === 'tts_init_failed' ||
+                ev.error === 'missing_engine' ||
+                ev.error === 'missing_voice_data' ||
+                ev.error === 'init_failed')
+            ) {
+              callbacks.onSpeechUnavailable?.({
+                platform: 'android',
+                needsTtsSetup: true,
+                reason: ev.error,
+                message: buildAndroidUnavailableMessage(ev.error),
+              });
+              finish('unavailable');
+              return;
+            }
+            recordCompletedDuration(speechStartedAt);
+            finish('completed');
           },
         }).then((unsub) => {
           unsubLocal = unsub;
@@ -750,12 +705,21 @@ export function startHybridSpeechSession(params: {
           utteranceId: uttId,
           text: textToSpeak,
           rate: currentPrefs.rate,
+          pitch: currentPrefs.pitch,
+          voiceId: currentPrefs.voiceId,
+          enginePackage: currentPrefs.androidEnginePackage,
           title: currentMedia.title,
           subtitle: currentMedia.subtitle,
-        }).then((started) => {
-          if (!started && !settled) {
+        }).then((speakResult) => {
+          if (!speakResult.started && !settled) {
             unsubLocal?.();
-            finish('completed');
+            callbacks.onSpeechUnavailable?.({
+              platform: 'android',
+              needsTtsSetup: Boolean(speakResult.needsTtsSetup),
+              reason: speakResult.errorReason,
+              message: buildAndroidUnavailableMessage(speakResult.errorReason),
+            });
+            finish('unavailable');
             return;
           }
           if (!settled && speechStartedAt === 0 && typeof window !== 'undefined') {
@@ -769,14 +733,34 @@ export function startHybridSpeechSession(params: {
       });
     }
 
-    // 2. Web / PWA SpeechSynthesis fallback
+    // 2. Web / PWA SpeechSynthesis
     return new Promise((resolve) => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        resolve('cancelled');
+        callbacks.onSpeechUnavailable?.({
+          platform: 'web',
+          needsTtsSetup: true,
+          reason: 'speech_synthesis_unsupported',
+          message: 'Speech synthesis is not supported by this browser.',
+        });
+        resolve('unavailable');
         return;
       }
+
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
       utterance.rate = currentPrefs.rate;
+      utterance.pitch = currentPrefs.pitch;
+
+      try {
+        const availableVoices = window.speechSynthesis.getVoices?.() ?? [];
+        const navLang = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
+        const picked = resolveWebSpeechVoiceAndLang(availableVoices, currentPrefs.voiceId, navLang);
+        if (picked.voice) {
+          utterance.voice = picked.voice;
+        }
+        utterance.lang = picked.lang;
+      } catch {
+        // Use browser defaults when voice enumeration throws
+      }
 
       let speechStartedAt = 0;
       let boundaryCount = 0;
@@ -787,7 +771,7 @@ export function startHybridSpeechSession(params: {
       let speakDelayTimer: number | null = null;
       let startFallbackTimer: number | null = null;
 
-      const finish = (res: 'completed' | 'cancelled') => {
+      const finish = (res: 'completed' | 'cancelled' | 'unavailable') => {
         if (settled) return;
         settled = true;
         if (speakDelayTimer !== null) {
@@ -899,92 +883,6 @@ export function startHybridSpeechSession(params: {
     });
   };
 
-  const playNeuralBlobChunk = async (
-    chunk: SpeechSentenceChunk,
-    wavBlob: Blob,
-    sessionRunToken: { cancelled: boolean }
-  ): Promise<'completed' | 'cancelled' | 'error'> => {
-    if (typeof Audio === 'undefined' || sessionRunToken.cancelled) {
-      return 'error';
-    }
-    const timeline = await analyzeWavSpeechTimeline(wavBlob);
-    if (sessionRunToken.cancelled || destroyed) {
-      return 'cancelled';
-    }
-
-    return new Promise((resolve) => {
-      const objectUrl = URL.createObjectURL(wavBlob);
-      activeObjectUrl = objectUrl;
-      const audio = new Audio(objectUrl);
-      activeAudioEl = audio;
-      const applyAudioRate = () => {
-        const rate = currentPrefs.rate;
-        audio.defaultPlaybackRate = rate;
-        audio.playbackRate = rate;
-      };
-      applyAudioRate();
-      if ('preservesPitch' in audio) {
-        (audio as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
-      }
-
-      let settled = false;
-      const finish = (res: 'completed' | 'cancelled' | 'error') => {
-        if (settled) return;
-        settled = true;
-        if (progressIntervalId !== null && typeof window !== 'undefined') {
-          window.clearInterval(progressIntervalId);
-          progressIntervalId = null;
-        }
-        if (activeAudioEl === audio) {
-          activeAudioEl = null;
-        }
-        if (activeObjectUrl === objectUrl) {
-          URL.revokeObjectURL(objectUrl);
-          activeObjectUrl = null;
-        }
-        resolve(res);
-      };
-
-      activeChunkAbort = () => {
-        try {
-          audio.pause();
-        } catch {
-          // Ignore
-        }
-        finish('cancelled');
-      };
-
-      const updateProgress = () => {
-        if (sessionRunToken.cancelled || settled) return;
-        const dur = audio.duration;
-        if (!Number.isFinite(dur) || dur <= 0) return;
-        const ratio = timeline
-          ? resolveWavTimelineProgress(timeline, audio.currentTime, dur)
-          : Math.max(0, Math.min(1, audio.currentTime / dur));
-        const wordIdx = resolveChunkWordIndexAtProgress(chunk, ratio);
-        if (wordIdx !== lastWordIdx) {
-          lastWordIdx = wordIdx;
-          callbacks.onWordChange?.(chunk.pageNumber, wordIdx);
-          emitStatus('playing', 'neural', wordIdx);
-        }
-      };
-
-      audio.addEventListener('loadedmetadata', applyAudioRate);
-      audio.addEventListener('playing', applyAudioRate);
-      audio.addEventListener('timeupdate', updateProgress);
-      audio.addEventListener('ended', () => finish('completed'));
-      audio.addEventListener('error', () => finish('error'));
-
-      if (typeof window !== 'undefined') {
-        progressIntervalId = window.setInterval(updateProgress, 35);
-      }
-
-      audio.play().catch(() => {
-        finish('error');
-      });
-    });
-  };
-
   const runChunkLoop = async () => {
     const myGeneration = ++loopGeneration;
     while (!destroyed && !paused && myGeneration === loopGeneration && currentIdx < chunks.length) {
@@ -1013,111 +911,28 @@ export function startHybridSpeechSession(params: {
       const runToken = { cancelled: false };
       const prevIdx = currentIdx;
 
-      // Prefetch up to 2 upcoming chunks smoothly when using neural voice
-      if (canAttemptNeuralFetch(currentPrefs)) {
-        for (let look = 1; look <= 2; look++) {
-          const next = chunks[currentIdx + look];
-          if (next) {
-            const nextSpoken =
-              notationDirty && next.displayText
-                ? normalizeClinicalTextForSpeech(next.displayText, {
-                    expandClinicalNotation: currentPrefs.expandClinicalNotation,
-                    customRules: currentPrefs.customPronunciations,
-                  }) || next.spokenText
-                : next.spokenText;
-            prefetchSpeechChunk(nextSpoken, currentPrefs);
-          }
-        }
-      }
+      syncMediaTransport(true);
+      lastWordIdx = effectiveChunk.startWordIndex;
+      callbacks.onChunkStart?.(effectiveChunk, 'device');
+      callbacks.onWordChange?.(effectiveChunk.pageNumber, effectiveChunk.startWordIndex);
+      emitStatus('playing', 'device', effectiveChunk.startWordIndex);
 
-      let usedSource: SpeechEngineSource = 'device';
-      let neuralBlob: Blob | null = null;
+      const outcome = await playDeviceVoiceChunk(effectiveChunk, runToken);
 
-      if (canAttemptNeuralFetch(currentPrefs)) {
-        const cached = globalClipCache.get(
-          buildClipCacheKey(currentPrefs.neuralVoice, effectiveChunk.spokenText)
-        );
-        if (cached) {
-          neuralBlob = cached;
-        } else {
-          lastWordIdx = effectiveChunk.startWordIndex;
-          emitStatus('loading', lastNotifiedSource ?? 'neural', effectiveChunk.startWordIndex);
-          fetchAbort = new AbortController();
-          neuralBlob = await fetchNeuralWavClip(
-            effectiveChunk.spokenText,
-            currentPrefs.neuralVoice,
-            fetchAbort.signal
-          );
-          fetchAbort = null;
-        }
-      }
-
-      if (destroyed || paused || myGeneration !== loopGeneration || currentIdx !== prevIdx) {
-        runToken.cancelled = true;
-        break;
-      }
-
-      let outcome: 'completed' | 'cancelled' = 'completed';
-      if (neuralBlob) {
-        usedSource = 'neural';
-        currentChunkSource = 'neural';
-        lastNotifiedSource = 'neural';
-        syncMediaTransport(true);
-        lastWordIdx = effectiveChunk.startWordIndex;
-        callbacks.onChunkStart?.(effectiveChunk, 'neural');
-        callbacks.onWordChange?.(effectiveChunk.pageNumber, effectiveChunk.startWordIndex);
-        emitStatus('playing', 'neural', effectiveChunk.startWordIndex);
-
-        const neuralRes = await playNeuralBlobChunk(effectiveChunk, neuralBlob, runToken);
-        if (
-          neuralRes === 'error' &&
-          !destroyed &&
-          !paused &&
-          myGeneration === loopGeneration &&
-          currentIdx === prevIdx
-        ) {
-          usedSource = 'device';
-          currentChunkSource = 'device';
-          lastNotifiedSource = 'device';
-          syncMediaTransport(true);
-          callbacks.onChunkStart?.(effectiveChunk, 'device');
-          emitStatus(
-            'playing',
-            'device',
-            effectiveChunk.startWordIndex,
-            'Switched to offline device voice'
-          );
-          outcome = await playDeviceVoiceChunk(effectiveChunk, runToken);
-        } else {
-          outcome = neuralRes === 'cancelled' ? 'cancelled' : 'completed';
-        }
-      } else {
-        const switchedNotice =
-          lastNotifiedSource === 'neural'
-            ? 'Offline or unreachable — switched to device voice'
-            : undefined;
-        usedSource = 'device';
-        currentChunkSource = 'device';
-        lastNotifiedSource = 'device';
-        syncMediaTransport(true);
-        lastWordIdx = effectiveChunk.startWordIndex;
-        callbacks.onChunkStart?.(effectiveChunk, usedSource);
-        callbacks.onWordChange?.(effectiveChunk.pageNumber, effectiveChunk.startWordIndex);
-        emitStatus('playing', 'device', effectiveChunk.startWordIndex, switchedNotice);
-        outcome = await playDeviceVoiceChunk(effectiveChunk, runToken);
+      if (outcome === 'unavailable') {
+        destroySession();
+        return;
       }
 
       if (destroyed || paused || myGeneration !== loopGeneration || outcome === 'cancelled') {
         break;
       }
-      currentChunkSource = null;
       if (currentIdx === prevIdx) {
         currentIdx += 1;
       }
     }
 
     if (!destroyed && !paused && myGeneration === loopGeneration && currentIdx >= chunks.length) {
-      currentChunkSource = null;
       callbacks.onSequenceComplete?.();
     }
   };
@@ -1147,10 +962,9 @@ export function startHybridSpeechSession(params: {
     if (destroyed || paused) return;
     paused = true;
     pausedWordIdx = lastWordIdx;
-    currentChunkSource = null;
     cleanupCurrentPlayback();
     syncMediaTransport(false);
-    emitStatus('paused', lastNotifiedSource, lastWordIdx);
+    emitStatus('paused', 'device', lastWordIdx);
   };
 
   const resume = () => {
@@ -1167,7 +981,6 @@ export function startHybridSpeechSession(params: {
     currentIdx = Math.max(0, Math.min(chunks.length - 1, targetChunkIndex));
     pendingSliceWordIdx = null;
     pausedWordIdx = null;
-    currentChunkSource = null;
     cleanupCurrentPlayback();
     if (paused) {
       paused = false;
@@ -1178,10 +991,9 @@ export function startHybridSpeechSession(params: {
   const updatePreferences = (nextPrefs: SpeechPreferences) => {
     const prevPrefs = currentPrefs;
     const rateChanged = Math.abs(nextPrefs.rate - prevPrefs.rate) > 0.001;
-    const engineChanged = nextPrefs.engineMode !== prevPrefs.engineMode;
-    const voiceChanged =
-      nextPrefs.neuralVoice !== prevPrefs.neuralVoice &&
-      nextPrefs.engineMode === 'hybrid';
+    const pitchChanged = Math.abs(nextPrefs.pitch - prevPrefs.pitch) > 0.001;
+    const voiceChanged = nextPrefs.voiceId !== prevPrefs.voiceId;
+    const engineChanged = nextPrefs.androidEnginePackage !== prevPrefs.androidEnginePackage;
     const notationChanged =
       nextPrefs.expandClinicalNotation !== prevPrefs.expandClinicalNotation ||
       JSON.stringify(nextPrefs.customPronunciations) !==
@@ -1196,19 +1008,13 @@ export function startHybridSpeechSession(params: {
     const shouldRestartChunk =
       !destroyed &&
       !paused &&
-      (engineChanged ||
-        voiceChanged ||
-        notationChanged ||
-        (rateChanged && currentChunkSource === 'device'));
+      (rateChanged || pitchChanged || voiceChanged || engineChanged || notationChanged);
 
     if (shouldRestartChunk) {
       const resumeWord = lastWordIdx ?? chunks[currentIdx]?.startWordIndex ?? null;
       cleanupCurrentPlayback();
       pendingSliceWordIdx = resumeWord;
       void runChunkLoop();
-    } else if (activeAudioEl && rateChanged) {
-      activeAudioEl.defaultPlaybackRate = nextPrefs.rate;
-      activeAudioEl.playbackRate = nextPrefs.rate;
     }
   };
 
@@ -1240,7 +1046,7 @@ const MAX_PASSAGE_SEGMENT_CHARS = 240;
 
 /**
  * Splits arbitrary clinical prose (including long bullet lists or tables without periods)
- * into sentence- or clause-bounded chunks within the TTS endpoint's length budget.
+ * into sentence- or clause-bounded chunks within the TTS engine's length budget.
  */
 export function splitTextIntoSpeechSegments(
   rawText: string,
@@ -1318,6 +1124,7 @@ export function speakClinicalPassage(params: {
   maskCloze?: boolean;
   mediaContext?: SpeechMediaContext;
   onStatusChange?: (snap: SpeechStatusSnapshot) => void;
+  onSpeechUnavailable?: (info: SpeechUnavailableInfo) => void;
   onComplete?: () => void;
 }): SpeechSessionHandle {
   const rawSentences = splitTextIntoSpeechSegments(params.text);
@@ -1329,7 +1136,6 @@ export function speakClinicalPassage(params: {
       expandClinicalNotation: params.prefs.expandClinicalNotation,
       customRules: params.prefs.customPronunciations,
       maskCloze: params.maskCloze,
-      targetEngine: 'neural',
     });
     if (!spoken) continue;
     const maskedRaw = params.maskCloze
@@ -1367,6 +1173,10 @@ export function speakClinicalPassage(params: {
     mediaContext: params.mediaContext,
     callbacks: {
       onStatusChange: params.onStatusChange,
+      onSpeechUnavailable: (info) => {
+        params.onSpeechUnavailable?.(info);
+        params.onComplete?.();
+      },
       onSequenceComplete: () => {
         stopAllActiveVadeSpeech();
         params.onComplete?.();

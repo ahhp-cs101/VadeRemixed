@@ -2,7 +2,5 @@
   "name": "Experimental Vade 4.1",
   "description": "Calm, offline-first medical textbook discovery, native PDF annotation, and spaced active-recall companion for Anesthesia and Critical Care.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }

@@ -1,85 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  analyzeWavSpeechTimelineFromBuffer,
   estimateUtteranceDurationMs,
-  resolveWavTimelineProgress,
+  resolveWebSpeechVoiceAndLang,
   splitTextIntoSpeechSegments,
   startHybridSpeechSession,
   stopAllActiveVadeSpeech,
+  type WebVoiceLike,
 } from './hybridSpeechEngine.ts';
 import { buildPageSpeechChunks } from './clinicalSpeechNormalizer.ts';
 import { DEFAULT_SPEECH_PREFERENCES } from './speechPreferences.ts';
 
-function buildTestPcmWavBuffer(segments: Array<{ durationSec: number; amplitude: number }>): ArrayBuffer {
-  const sampleRate = 10000;
-  const totalSamples = segments.reduce(
-    (sum, s) => sum + Math.max(0, Math.round(s.durationSec * sampleRate)),
-    0
+test('resolveWebSpeechVoiceAndLang honors selected voice and falls back cleanly beyond US English', () => {
+  const voices: WebVoiceLike[] = [
+    { voiceURI: 'uri-es', name: 'Monica', lang: 'es-ES', localService: true },
+    { voiceURI: 'uri-gb-net', name: 'Google UK Network', lang: 'en-GB', localService: false },
+    { voiceURI: 'uri-gb-local', name: 'Daniel', lang: 'en-GB', localService: true },
+  ];
+
+  // 1. User-selected voice wins even if non-US
+  const pickedExplicit = resolveWebSpeechVoiceAndLang(voices, 'uri-es', 'en-US');
+  assert.equal(pickedExplicit.voice?.name, 'Monica');
+  assert.equal(pickedExplicit.lang, 'es-ES');
+
+  // 2. When US English is missing, falls back to local en-GB voice cleanly
+  const pickedFallbackEnglish = resolveWebSpeechVoiceAndLang(voices, null, 'es-ES');
+  assert.equal(pickedFallbackEnglish.voice?.name, 'Daniel');
+  assert.equal(pickedFallbackEnglish.lang, 'en-GB');
+
+  // 3. When only a non-English device locale voice is installed, selects it instead of failing
+  const pickedDeviceOnly = resolveWebSpeechVoiceAndLang(
+    [{ voiceURI: 'uri-es', name: 'Monica', lang: 'es-ES', localService: true }],
+    null,
+    'es-ES'
   );
-  const dataBytes = totalSamples * 2;
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
-
-  const writeAscii = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) {
-      view.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM header size
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeAscii(36, 'data');
-  view.setUint32(40, dataBytes, true);
-
-  let sampleIdx = 0;
-  for (const seg of segments) {
-    const count = Math.max(0, Math.round(seg.durationSec * sampleRate));
-    for (let i = 0; i < count; i++) {
-      const val = Math.round(
-        Math.sin((i / sampleRate) * 2 * Math.PI * 220) * seg.amplitude * 32000
-      );
-      view.setInt16(44 + sampleIdx * 2, val, true);
-      sampleIdx += 1;
-    }
-  }
-  return buffer;
-}
-
-test('analyzeWavSpeechTimelineFromBuffer trims leading/trailing silence and slows through breath pauses', () => {
-  // 0.30s leading silence, 0.40s active speech, 0.24s internal silence pause, 0.40s speech, 0.30s trailing silence
-  const buf = buildTestPcmWavBuffer([
-    { durationSec: 0.30, amplitude: 0 },
-    { durationSec: 0.40, amplitude: 0.6 },
-    { durationSec: 0.24, amplitude: 0 },
-    { durationSec: 0.40, amplitude: 0.6 },
-    { durationSec: 0.30, amplitude: 0 },
-  ]);
-
-  const timeline = analyzeWavSpeechTimelineFromBuffer(buf);
-  assert.ok(timeline);
-
-  // Leading silence region stays near 0 (before first spoken word races ahead)
-  assert.ok(resolveWavTimelineProgress(timeline, 0.22) < 0.02);
-
-  // End of first speech block (~0.70s) reaches ~0.50 of spoken timeline
-  const atPauseStart = resolveWavTimelineProgress(timeline, 0.70);
-  const atPauseEnd = resolveWavTimelineProgress(timeline, 0.92);
-  assert.ok(atPauseStart >= 0.42 && atPauseStart <= 0.56);
-  // Internal silence pause (~220ms) advances very slowly (<0.08 progress over 220ms vs ~0.25 if linear)
-  assert.ok(atPauseEnd - atPauseStart < 0.08);
-
-  // Trailing silence region finishes cleanly at 1.0 before audio ends
-  assert.ok(resolveWavTimelineProgress(timeline, 1.40) > 0.98);
+  assert.equal(pickedDeviceOnly.voice?.name, 'Monica');
+  assert.equal(pickedDeviceOnly.lang, 'es-ES');
 });
 
 test('estimateUtteranceDurationMs scales accurately with playback rate and spaced acronyms', () => {
@@ -92,13 +48,19 @@ test('estimateUtteranceDurationMs scales accurately with playback rate and space
   assert.ok(dSlow > d1);
 });
 
-test('startHybridSpeechSession ignores sentence-only boundary events and restarts from current word on live rate change', async () => {
-  const spokenUtterances: Array<{ text: string; rate: number }> = [];
+test('startHybridSpeechSession applies device voice & pitch, ignores sentence-only boundaries, and restarts on live speed/pitch changes', async () => {
+  const spokenUtterances: Array<{ text: string; rate: number; pitch: number; voiceName?: string }> = [];
   let cancelCount = 0;
+
+  const ukVoice = { voiceURI: 'uk-voice', name: 'Daniel', lang: 'en-GB', localService: true, default: false };
+  const auVoice = { voiceURI: 'au-voice', name: 'Karen', lang: 'en-AU', localService: true, default: false };
 
   class MockUtterance {
     text: string;
     rate = 1;
+    pitch = 1;
+    lang = '';
+    voice: WebVoiceLike | null = null;
     onstart: (() => void) | null = null;
     onboundary: ((ev: { name?: string; charIndex: number }) => void) | null = null;
     onend: (() => void) | null = null;
@@ -121,8 +83,16 @@ test('startHybridSpeechSession ignores sentence-only boundary events and restart
     speechSynthesis: {
       speaking: false,
       pending: false,
+      getVoices() {
+        return [ukVoice, auVoice];
+      },
       speak(utt: MockUtterance) {
-        spokenUtterances.push({ text: utt.text, rate: utt.rate });
+        spokenUtterances.push({
+          text: utt.text,
+          rate: utt.rate,
+          pitch: utt.pitch,
+          voiceName: utt.voice?.name,
+        });
         this.speaking = true;
         queueMicrotask(() => {
           utt.onstart?.();
@@ -150,7 +120,7 @@ test('startHybridSpeechSession ignores sentence-only boundary events and restart
     configurable: true,
   });
   Object.defineProperty(globalThis, 'navigator', {
-    value: { onLine: false },
+    value: { onLine: false, language: 'en-GB' },
     configurable: true,
   });
 
@@ -168,7 +138,12 @@ test('startHybridSpeechSession ignores sentence-only boundary events and restart
 
     const session = startHybridSpeechSession({
       chunks,
-      prefs: { ...DEFAULT_SPEECH_PREFERENCES, engineMode: 'offline-only', rate: 1.0 },
+      prefs: {
+        ...DEFAULT_SPEECH_PREFERENCES,
+        voiceId: 'au-voice',
+        rate: 1.0,
+        pitch: 1.1,
+      },
       callbacks: {
         onWordChange: (_pg, idx) => {
           seenWords.push(idx);
@@ -178,16 +153,23 @@ test('startHybridSpeechSession ignores sentence-only boundary events and restart
 
     await new Promise((r) => setTimeout(r, 35));
     assert.ok(seenWords.includes(4), `expected word index 4 in ${JSON.stringify(seenWords)}`);
+    assert.equal(spokenUtterances[0].voiceName, 'Karen');
+    assert.equal(spokenUtterances[0].pitch, 1.1);
 
-    // Updating speed mid-sentence must immediately re-speak sliced remaining words at 1.75x
+    // Updating speed & pitch mid-sentence immediately re-speaks sliced remaining words
     session.updatePreferences({
-      ...DEFAULT_SPEFERENCES_RATE_175,
+      ...DEFAULT_SPEECH_PREFERENCES,
+      voiceId: 'uk-voice',
+      rate: 1.75,
+      pitch: 0.9,
     });
 
     await new Promise((r) => setTimeout(r, 45));
     assert.ok(cancelCount >= 1);
     assert.equal(spokenUtterances.length, 2);
     assert.equal(spokenUtterances[1].rate, 1.75);
+    assert.equal(spokenUtterances[1].pitch, 0.9);
+    assert.equal(spokenUtterances[1].voiceName, 'Daniel');
     assert.match(spokenUtterances[1].text, /^sepsis shock\.$/);
 
     session.stop();
@@ -212,12 +194,6 @@ test('startHybridSpeechSession ignores sentence-only boundary events and restart
   }
 });
 
-const DEFAULT_SPEFERENCES_RATE_175 = {
-  ...DEFAULT_SPEECH_PREFERENCES,
-  engineMode: 'offline-only' as const,
-  rate: 1.75,
-};
-
 test('splitTextIntoSpeechSegments subdivides oversized unpunctuated checklists within 240-char TTS chunks', () => {
   const longList = Array.from(
     { length: 24 },
@@ -232,4 +208,3 @@ test('splitTextIntoSpeechSegments subdivides oversized unpunctuated checklists w
   }
   assert.match(segments.join(' '), /medication dose step 1 .* medication dose step 24/);
 });
-

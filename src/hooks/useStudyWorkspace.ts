@@ -67,7 +67,6 @@ import {
   saveSpeechPreferences,
   type SpeechPreferences,
 } from '../lib/speechPreferences';
-import { clearSpeechAudioCache } from '../lib/hybridSpeechEngine';
 import {
   loadFirstRunSetupCompleted,
   saveFirstRunSetupCompleted,
@@ -237,16 +236,7 @@ export function useStudyWorkspace() {
     (updater: SpeechPreferences | ((prev: SpeechPreferences) => SpeechPreferences)) => {
       setSpeechPreferences((prev) => {
         const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
-        const saved = saveSpeechPreferences(nextRaw);
-        if (
-          saved.neuralVoice !== prev.neuralVoice ||
-          saved.expandClinicalNotation !== prev.expandClinicalNotation ||
-          JSON.stringify(saved.customPronunciations) !==
-            JSON.stringify(prev.customPronunciations)
-        ) {
-          clearSpeechAudioCache();
-        }
-        return saved;
+        return saveSpeechPreferences(nextRaw);
       });
     },
     []

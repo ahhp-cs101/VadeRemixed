@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  AudioLines,
   Check,
   Copy,
   Highlighter,
@@ -28,6 +29,7 @@ interface ReaderSelectionActionBarProps {
   onCreateCard: () => void;
   onCompare: () => void;
   onListen?: () => void;
+  onAddSpeechRule?: () => void;
   onCopy: () => void;
   onDismiss: () => void;
 }
@@ -54,6 +56,7 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
   onCreateCard,
   onCompare,
   onListen,
+  onAddSpeechRule,
   onCopy,
   onDismiss,
 }) => {
@@ -272,6 +275,22 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
               />
             )}
             <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+          </button>
+        )}
+
+        {onAddSpeechRule && (
+          <button
+            type="button"
+            data-testid="page-select-add-rule"
+            aria-label="Add pronunciation reading rule for selected text"
+            onClick={onAddSpeechRule}
+            className="inline-flex items-center gap-1 min-h-[42px] sm:min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+          >
+            <AudioLines
+              className="w-3.5 h-3.5 text-[#7CD0BF] eink:text-current eink-dark:text-current shrink-0"
+              aria-hidden="true"
+            />
+            <span>+ Rule</span>
           </button>
         )}
 

@@ -32,9 +32,11 @@ import { saveTextFileWithAndroidSafFallback } from '../lib/nativeSafBridge';
 import type { EnqueueToastOptions } from '../lib/toastQueue';
 import { loadSpeechPreferences, type SpeechPreferences } from '../lib/speechPreferences';
 import {
+  openAndroidTtsSettings,
   speakClinicalPassage,
   stopAllActiveVadeSpeech,
   type SpeechSessionHandle,
+  type SpeechUnavailableInfo,
 } from '../lib/hybridSpeechEngine';
 
 interface ReviewViewProps {
@@ -211,6 +213,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     setArchiveVisibleLimit(ARCHIVE_PAGE_STEP);
   }, [subMode, deferredSearchQuery]);
 
+  const [ttsPrompt, setTtsPrompt] = useState<SpeechUnavailableInfo | null>(null);
+
   const speakCardSection = useCallback(
     (section: 'front' | 'back') => {
       if (!activeCard) return;
@@ -219,6 +223,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         return;
       }
       stopCardSpeech();
+      setTtsPrompt(null);
       const runNonce = ++speechRunNonceRef.current;
       const rawText = section === 'front' ? activeCard.front : activeCard.back;
       const shouldMaskCloze = section === 'front' && !revealed;
@@ -232,6 +237,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           title: activeCard.topicTitle || 'Spaced Recall',
           subtitle: activeCard.bookTitle || 'Clinical Flashcard',
         },
+        onSpeechUnavailable: (info) => {
+          if (speechRunNonceRef.current !== runNonce) return;
+          speechSessionRef.current = null;
+          setSpeakingSection(null);
+          setTtsPrompt(info);
+          onNotify?.({
+            tone: 'warning',
+            message: info.message,
+          });
+        },
         onComplete: () => {
           if (speechRunNonceRef.current !== runNonce) return;
           speechSessionRef.current = null;
@@ -239,7 +254,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         },
       });
     },
-    [activeCard, effectiveSpeechPrefs, revealed, speakingSection, stopCardSpeech]
+    [activeCard, effectiveSpeechPrefs, onNotify, revealed, speakingSection, stopCardSpeech]
   );
 
   useEffect(() => {
@@ -268,6 +283,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       mediaContext: {
         title: activeCard.topicTitle || 'Spaced Recall',
         subtitle: activeCard.bookTitle || 'Clinical Flashcard',
+      },
+      onSpeechUnavailable: (info) => {
+        if (speechRunNonceRef.current !== runNonce) return;
+        speechSessionRef.current = null;
+        setSpeakingSection(null);
+        setTtsPrompt(info);
       },
       onComplete: () => {
         if (speechRunNonceRef.current !== runNonce) return;
@@ -609,6 +630,38 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {ttsPrompt && (
+                  <div
+                    role="alert"
+                    data-testid="review-tts-setup-banner"
+                    className="mt-4 rounded-xl border border-amber-300 dark:border-amber-700/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-amber-50/80 dark:bg-amber-950/30 eink:bg-white eink-dark:bg-black px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="text-xs font-medium text-amber-950 dark:text-amber-100 eink:text-black eink-dark:text-white">
+                      {ttsPrompt.message}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {ttsPrompt.platform === 'android' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openAndroidTtsSettings();
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold whitespace-nowrap"
+                        >
+                          Open Android TTS Settings
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setTtsPrompt(null)}
+                        className="min-h-[36px] px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Front (supports both standard prompts and native {{c1::...}} Cloze Deletions) */}
                 <div className="mt-5 min-w-0">

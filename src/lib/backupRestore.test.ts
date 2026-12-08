@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatBackupTimestampSlug,
   mergeVadeBackup,
   parseAndValidateVadeBackup,
+  parseAndValidateVadeBackupInput,
   reconcileBookUnsavedCounts,
   serializeVadeBackup,
+  streamSerializeVadeBackupToGzipSink,
   streamSerializeVadeBackupToSink,
   type VadeWorkspaceSnapshot,
 } from './backupRestore';
@@ -570,5 +573,99 @@ test('streamEncodeIndexBackupToSink round-trips and matchIndexBackupBooksToLibra
   assert.equal(plan.matches[0].targetBook?.id, 'right_edition');
 });
 
+test('streamSerializeVadeBackupToGzipSink compresses combined workspace + search index into .vade.json.gz and round-trips cleanly', async () => {
+  const gzipChunks: Uint8Array[] = [];
+  const snapshotWithRules: VadeWorkspaceSnapshot = {
+    ...BASE_SNAPSHOT,
+    speechCustomRules: [
+      {
+        id: 'rule_custom_1',
+        pattern: 'SpO2',
+        spoken: 'oxygen saturation',
+        matchCase: true,
+        wholeWord: true,
+      },
+    ],
+  };
 
+  const result = await streamSerializeVadeBackupToGzipSink(
+    snapshotWithRules,
+    (chunk) => {
+      gzipChunks.push(chunk.slice());
+    },
+    {
+      nowMs: 1_700_000_000_000,
+      loadBookPages: async (bookId) =>
+        bookId === 'b1'
+          ? [
+              {
+                id: 'b1::4',
+                bookId: 'b1',
+                pageNumber: 4,
+                text: 'Maintain SpO2 above 94% during induction.',
+                updatedAt: 100,
+                indexVersion: 2,
+              },
+            ]
+          : [],
+    }
+  );
 
+  assert.equal(result.compressed, true);
+  assert.equal(result.extension, '.vade.json.gz');
+  assert.equal(result.mimeType, 'application/gzip');
+  assert.equal(result.exportedIndexBooks, 1);
+  assert.equal(result.exportedIndexPages, 1);
+
+  const totalLen = gzipChunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const archive = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of gzipChunks) {
+    archive.set(c, pos);
+    pos += c.byteLength;
+  }
+
+  // Must start with standard gzip magic header (0x1f 0x8b)
+  assert.equal(archive[0], 0x1f);
+  assert.equal(archive[1], 0x8b);
+
+  const parsed = await parseAndValidateVadeBackupInput(archive);
+  assert.equal(parsed.books.length, 1);
+  assert.equal(parsed.cards.length, 1);
+  assert.equal(parsed.speechCustomRules?.[0].spoken, 'oxygen saturation');
+  assert.equal(parsed.searchIndex?.length, 1);
+  assert.equal(parsed.searchIndex?.[0].pages[0].p, 4);
+  assert.equal(parsed.searchIndex?.[0].pages[0].t, 'Maintain SpO2 above 94% during induction.');
+
+  // Standalone gzipped index archive still produces a helpful error on workspace restore
+  const indexOnlyChunks: Uint8Array[] = [];
+  await streamEncodeIndexBackupToSink(
+    BASE_SNAPSHOT.books,
+    async () => [
+      {
+        id: 'b1::4',
+        bookId: 'b1',
+        pageNumber: 4,
+        text: 'Index only text',
+        updatedAt: 100,
+        indexVersion: 2,
+      },
+    ],
+    (chunk) => {
+      indexOnlyChunks.push(chunk.slice());
+    }
+  );
+  const idxLen = indexOnlyChunks.reduce((s, c) => s + c.byteLength, 0);
+  const idxBuf = new Uint8Array(idxLen);
+  let idxPos = 0;
+  for (const c of indexOnlyChunks) {
+    idxBuf.set(c, idxPos);
+    idxPos += c.byteLength;
+  }
+  await assert.rejects(() => parseAndValidateVadeBackupInput(idxBuf), /Search Index Backup/i);
+});
+
+test('formatBackupTimestampSlug includes filesystem-safe date and time down to seconds', () => {
+  const sampleMs = new Date(2026, 11, 8, 3, 15, 28).getTime();
+  assert.equal(formatBackupTimestampSlug(sampleMs), '2026-12-08_03-15-28');
+});

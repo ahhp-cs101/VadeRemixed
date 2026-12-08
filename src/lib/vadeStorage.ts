@@ -557,9 +557,19 @@ export async function getIndexedPagesForBook(bookId: string): Promise<IndexedPag
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PAGE_TEXT, 'readonly');
-    const idx = tx.objectStore(STORE_PAGE_TEXT).index('by_book');
+    const store = tx.objectStore(STORE_PAGE_TEXT);
+    const idx = store.index('by_book');
     const req = idx.getAll(IDBKeyRange.only(bookId));
-    req.onsuccess = () => resolve((req.result as IndexedPageTextEntry[]) ?? []);
+    req.onsuccess = () => {
+      const byIndex = (req.result as IndexedPageTextEntry[]) ?? [];
+      if (byIndex.length > 0) {
+        resolve(byIndex);
+        return;
+      }
+      const keyReq = store.getAll(IDBKeyRange.bound(`${bookId}::`, `${bookId}::\uffff`));
+      keyReq.onsuccess = () => resolve((keyReq.result as IndexedPageTextEntry[]) ?? []);
+      keyReq.onerror = () => resolve([]);
+    };
     req.onerror = () => reject(req.error);
     tx.onabort = () => reject(tx.error ?? new Error('Page text index read aborted'));
   });

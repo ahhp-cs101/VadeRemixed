@@ -468,7 +468,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
               >
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">Word Glow</span>
+                  <span className="truncate">Follow &amp; Listen</span>
                 </span>
                 <span className="text-[10px] font-mono-num font-semibold opacity-80">
                   {wordPacer.enabled ? `${wordPacer.wpm}` : 'Off'}
@@ -642,7 +642,7 @@ export const ReaderToolsSheet: React.FC<ReaderToolsSheetProps> = ({
               </div>
             )}
 
-            {/* Inline Word Glow Pacer Configuration Strip */}
+            {/* Inline Follow & Listen Configuration Strip */}
             {wordPacer.enabled && (
               <div
                 data-testid="tools-word-pacer-panel"

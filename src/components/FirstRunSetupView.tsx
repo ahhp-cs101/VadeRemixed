@@ -37,8 +37,7 @@ import {
   type NotificationPermissionStatus,
 } from '../lib/firstRunSetup';
 import {
-  parseAndValidateVadeBackup,
-  readFileAsUtf8Text,
+  parseAndValidateVadeBackupInput,
   type RestoreMode,
   type VadeBackupPayload,
 } from '../lib/backupRestore';
@@ -120,10 +119,6 @@ const FREQUENCY_OPTIONS: { id: AutoBackupFrequency; label: string }[] = [
   { id: 'daily', label: 'Daily' },
   { id: 'weekly', label: 'Weekly' },
 ];
-
-function isGzipHeaderBytes(bytes: Uint8Array): boolean {
-  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-}
 
 export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
   displayTheme,
@@ -332,10 +327,13 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
     pdfFileInputRef.current?.click();
   };
 
-  const handleLoadBackupText = (text: string, fileName: string) => {
+  const handleLoadBackupInput = async (
+    input: string | Uint8Array | ArrayBuffer,
+    fileName: string
+  ) => {
     setFeedback(null);
     try {
-      const payload = parseAndValidateVadeBackup(text);
+      const payload = await parseAndValidateVadeBackupInput(input);
       setPendingBackupPayload(payload);
       setPendingBackupFileName(fileName);
       setRestoreMode(books.length === 0 ? 'replace' : 'merge');
@@ -354,16 +352,7 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
       setFeedback(null);
       try {
         const picked = await pickBackupBytesViaNativeSaf();
-        if (isGzipHeaderBytes(picked.bytes)) {
-          setFeedback({
-            tone: 'error',
-            message:
-              'That file is a compressed Search Index Archive (.vade-index.gz). Use Restore Search Index below instead.',
-          });
-          return;
-        }
-        const text = new TextDecoder('utf-8').decode(picked.bytes);
-        handleLoadBackupText(text, picked.fileName);
+        await handleLoadBackupInput(picked.bytes, picked.fileName);
       } catch (err) {
         if (!isUserCancelledSafError(err)) {
           setFeedback({
@@ -556,30 +545,24 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
       <input
         ref={backupFileInputRef}
         type="file"
-        accept=".json,application/json"
+        accept=".json,.gz,.vade.json.gz,application/json,application/gzip,*/*"
         className="hidden"
         data-testid="setup-backup-file-input"
         onChange={async (e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
           if (!file) return;
+          setBusyAction('pick-backup');
           try {
-            const headerBuf = await file.slice(0, 2).arrayBuffer();
-            if (isGzipHeaderBytes(new Uint8Array(headerBuf))) {
-              setFeedback({
-                tone: 'error',
-                message:
-                  'That file is a compressed Search Index Archive (.vade-index.gz). Use Restore Search Index instead.',
-              });
-              return;
-            }
-            const text = await readFileAsUtf8Text(file);
-            handleLoadBackupText(text, file.name);
+            const buf = await file.arrayBuffer();
+            await handleLoadBackupInput(buf, file.name);
           } catch (err) {
             setFeedback({
               tone: 'error',
               message: err instanceof Error ? err.message : 'Could not read backup file.',
             });
+          } finally {
+            setBusyAction(null);
           }
         }}
       />
@@ -951,7 +934,7 @@ export const FirstRunSetupView: React.FC<FirstRunSetupViewProps> = ({
                   className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
                   <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Restore Backup (.json)</span>
+                  <span>Restore Backup</span>
                 </button>
 
                 <button

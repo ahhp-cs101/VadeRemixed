@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AudioLines,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -20,7 +21,6 @@ import {
   type WordPacerConfig,
 } from '../../lib/bionicReading';
 import type {
-  NeuralTtsVoice,
   SpeechPreferences,
   WordGlowDockMode,
 } from '../../lib/speechPreferences';
@@ -45,6 +45,7 @@ interface ReaderWordPacerDockProps {
   onSpeechStepPrev: () => void;
   onSpeechStepNext: () => void;
   onStepSpeechRate: () => void;
+  onOpenRuleComposer?: () => void;
   onTogglePlay: () => void;
   onStepPrev: () => void;
   onStepNext: () => void;
@@ -54,16 +55,8 @@ interface ReaderWordPacerDockProps {
   onClose: () => void;
 }
 
-const VOICE_SHORT_LABEL: Record<NeuralTtsVoice, string> = {
-  Kore: 'Kore',
-  Zephyr: 'Zephyr',
-  Charon: 'Charon',
-  Puck: 'Puck',
-  Fenrir: 'Fenrir',
-};
-
 /**
- * Unified thumb-zone Word Glow Dock supporting both silent Visual Pacer and
+ * Unified thumb-zone Follow & Listen Dock supporting both silent Visual Pacer and
  * Smart Medical Read Aloud in a single compact floating bar across all 4 themes.
  */
 export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
@@ -84,6 +77,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
   onSpeechStepPrev,
   onSpeechStepNext,
   onStepSpeechRate,
+  onOpenRuleComposer,
   onTogglePlay,
   onStepPrev,
   onStepNext,
@@ -166,15 +160,14 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
     3: '3W',
   };
 
-  const resolvedSourceLabel =
-    speechActiveSource === 'device' || speechPrefs.engineMode === 'offline-only'
-      ? 'Device Voice'
-      : `Neural · ${VOICE_SHORT_LABEL[speechPrefs.neuralVoice]}`;
-
   return (
     <div
       role="region"
-      aria-label={isSpeechMode ? 'Read aloud and word glow controls' : 'Word glow reading pacer controls'}
+      aria-label={
+        isSpeechMode
+          ? 'Follow & Listen read aloud controls'
+          : 'Follow & Listen reading pacer controls'
+      }
       data-testid="reader-word-pacer-dock"
       onClick={(e) => e.stopPropagation()}
       className={`pointer-events-none fixed inset-x-2 sm:inset-x-4 ${bottomOffsetClass} z-40 flex flex-col items-center gap-2`}
@@ -208,7 +201,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
         {/* Mode Selector: Visual Pace vs Read Aloud */}
         <div
           role="tablist"
-          aria-label="Word glow mode"
+          aria-label="Follow & Listen mode"
           className={`h-11 p-0.5 rounded-xl flex items-center gap-0.5 shrink-0 ${segmentTrackClass}`}
         >
           <button
@@ -296,7 +289,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
 
             <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerClass}`} />
 
-            {/* Playback Rate & Voice Source */}
+            {/* Playback Rate & Quick Pronunciation Rule */}
             <button
               type="button"
               data-testid="speech-rate-btn"
@@ -307,12 +300,18 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
               {speechPrefs.rate.toFixed(speechPrefs.rate % 1 === 0 ? 1 : 2).replace(/\.00$/, '.0')}×
             </button>
 
-            <span
-              data-testid="speech-voice-source-label"
-              className="hidden sm:inline-block text-[11px] font-medium opacity-75 px-1.5 whitespace-nowrap shrink-0"
-            >
-              {resolvedSourceLabel}
-            </span>
+            {onOpenRuleComposer && (
+              <button
+                type="button"
+                data-testid="dock-add-speech-rule-btn"
+                aria-label="Add pronunciation reading rule"
+                onClick={onOpenRuleComposer}
+                className={`h-11 min-w-[44px] px-2.5 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${subtlePillClass}`}
+              >
+                <AudioLines className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>+ Rule</span>
+              </button>
+            )}
           </>
         ) : (
           <>
@@ -415,7 +414,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
         <button
           type="button"
           data-testid="pacer-close-btn"
-          aria-label="Turn off word glow dock"
+          aria-label="Turn off Follow & Listen dock"
           onClick={onClose}
           className={`h-11 min-w-[38px] sm:min-w-[42px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${ghostBtnClass}`}
         >

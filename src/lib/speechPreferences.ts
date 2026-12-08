@@ -1,10 +1,8 @@
 /**
  * Persistent preferences and user-extensible Custom Pronunciation Dictionary
- * for Vade Smart Medical Text-to-Speech.
+ * for Vade On-Device Smart Medical Text-to-Speech.
  */
 
-export type NeuralTtsVoice = 'Kore' | 'Zephyr' | 'Charon' | 'Puck' | 'Fenrir';
-export type SpeechEngineMode = 'hybrid' | 'offline-only';
 export type WordGlowDockMode = 'pacer' | 'speech';
 
 export interface CustomPronunciationRule {
@@ -16,9 +14,12 @@ export interface CustomPronunciationRule {
 }
 
 export interface SpeechPreferences {
-  engineMode: SpeechEngineMode;
-  neuralVoice: NeuralTtsVoice;
+  /** Selected installed voice identifier (voiceURI on Web, Voice.getName() on Android), or null for system/locale default. */
+  voiceId: string | null;
+  /** Selected Android TTS engine package name (e.g. com.google.android.tts), or null for system default engine. */
+  androidEnginePackage: string | null;
   rate: number;
+  pitch: number;
   autoAdvancePages: boolean;
   autoReadReviewCards: boolean;
   expandClinicalNotation: boolean;
@@ -32,22 +33,15 @@ export const MIN_SPEECH_RATE = 0.75;
 export const MAX_SPEECH_RATE = 2.0;
 export const SPEECH_RATE_OPTIONS: ReadonlyArray<number> = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
-export const NEURAL_VOICE_OPTIONS: ReadonlyArray<{
-  id: NeuralTtsVoice;
-  label: string;
-  description: string;
-}> = [
-  { id: 'Kore', label: 'Kore', description: 'Calm, clear clinical lecturer' },
-  { id: 'Zephyr', label: 'Zephyr', description: 'Bright, natural conversational' },
-  { id: 'Charon', label: 'Charon', description: 'Warm, grounded baritone' },
-  { id: 'Puck', label: 'Puck', description: 'Crisp, brisk study cadence' },
-  { id: 'Fenrir', label: 'Fenrir', description: 'Steady, resonant narrator' },
-];
+export const MIN_SPEECH_PITCH = 0.7;
+export const MAX_SPEECH_PITCH = 1.5;
+export const SPEECH_PITCH_OPTIONS: ReadonlyArray<number> = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4];
 
 export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
-  engineMode: 'hybrid',
-  neuralVoice: 'Kore',
+  voiceId: null,
+  androidEnginePackage: null,
   rate: 1.0,
+  pitch: 1.0,
   autoAdvancePages: true,
   autoReadReviewCards: false,
   expandClinicalNotation: true,
@@ -55,11 +49,15 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   customPronunciations: [],
 };
 
-const VALID_VOICES = new Set<NeuralTtsVoice>(['Kore', 'Zephyr', 'Charon', 'Puck', 'Fenrir']);
-
 export function clampSpeechRate(rate: number): number {
   if (!Number.isFinite(rate)) return DEFAULT_SPEECH_PREFERENCES.rate;
   const clamped = Math.min(MAX_SPEECH_RATE, Math.max(MIN_SPEECH_RATE, rate));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function clampSpeechPitch(pitch: number): number {
+  if (!Number.isFinite(pitch)) return DEFAULT_SPEECH_PREFERENCES.pitch;
+  const clamped = Math.min(MAX_SPEECH_PITCH, Math.max(MIN_SPEECH_PITCH, pitch));
   return Math.round(clamped * 100) / 100;
 }
 
@@ -69,6 +67,14 @@ export function stepSpeechRate(currentRate: number): number {
     if (opt > safe + 0.04) return opt;
   }
   return SPEECH_RATE_OPTIONS[0];
+}
+
+export function stepSpeechPitch(currentPitch: number): number {
+  const safe = clampSpeechPitch(currentPitch);
+  for (const opt of SPEECH_PITCH_OPTIONS) {
+    if (opt > safe + 0.04) return opt;
+  }
+  return SPEECH_PITCH_OPTIONS[0];
 }
 
 export function sanitizeCustomPronunciationRules(
@@ -114,22 +120,28 @@ export function sanitizeSpeechPreferences(raw: unknown): SpeechPreferences {
     return { ...DEFAULT_SPEECH_PREFERENCES, customPronunciations: [] };
   }
   const obj = raw as Record<string, unknown>;
-  const engineMode: SpeechEngineMode =
-    obj.engineMode === 'offline-only' ? 'offline-only' : 'hybrid';
-  const neuralVoice: NeuralTtsVoice =
-    typeof obj.neuralVoice === 'string' && VALID_VOICES.has(obj.neuralVoice as NeuralTtsVoice)
-      ? (obj.neuralVoice as NeuralTtsVoice)
-      : DEFAULT_SPEECH_PREFERENCES.neuralVoice;
+  const voiceId =
+    typeof obj.voiceId === 'string' && obj.voiceId.trim().length > 0
+      ? obj.voiceId.trim().slice(0, 200)
+      : null;
+  const androidEnginePackage =
+    typeof obj.androidEnginePackage === 'string' && obj.androidEnginePackage.trim().length > 0
+      ? obj.androidEnginePackage.trim().slice(0, 200)
+      : null;
   const dockMode: WordGlowDockMode =
     obj.dockMode === 'speech' ? 'speech' : 'pacer';
 
   return {
-    engineMode,
-    neuralVoice,
+    voiceId,
+    androidEnginePackage,
     rate:
       typeof obj.rate === 'number'
         ? clampSpeechRate(obj.rate)
         : DEFAULT_SPEECH_PREFERENCES.rate,
+    pitch:
+      typeof obj.pitch === 'number'
+        ? clampSpeechPitch(obj.pitch)
+        : DEFAULT_SPEECH_PREFERENCES.pitch,
     autoAdvancePages:
       typeof obj.autoAdvancePages === 'boolean'
         ? obj.autoAdvancePages
