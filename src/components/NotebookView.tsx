@@ -6,9 +6,11 @@ import {
   Download,
   Highlighter,
   Layers,
+  Plus,
   Search,
   SlidersHorizontal,
   Sparkles,
+  StickyNote,
   Trash2,
 } from 'lucide-react';
 import type { HighlightColor, PdfAnnotation, TextbookMeta } from '../types/vade';
@@ -25,6 +27,8 @@ import {
   saveTextFileWithAndroidSafFallback,
 } from '../lib/nativeSafBridge';
 import { copyTextWithFallback } from '../lib/clipboard';
+import { MarkdownContent } from './MarkdownContent';
+import { MarkdownEditorField } from './MarkdownEditorField';
 
 import type { EnqueueToastOptions } from '../lib/toastQueue';
 
@@ -34,6 +38,8 @@ interface NotebookViewProps {
   onOpenLocation: (bookId: string, pageNumber: number, topicId?: string) => void;
   onCreateCardFromEntry: (entry: NotebookEntry) => void;
   onOpenSmartClozeFromEntry?: (entry: NotebookEntry) => void;
+  onAddAnnotation?: (annotation: PdfAnnotation) => void;
+  onUpdateAnnotation?: (annotation: PdfAnnotation) => void;
   onDeleteAnnotation: (annotationId: string) => void;
   onNotify?: (toast: EnqueueToastOptions) => void;
 }
@@ -47,6 +53,8 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
   onOpenLocation,
   onCreateCardFromEntry,
   onOpenSmartClozeFromEntry,
+  onAddAnnotation,
+  onUpdateAnnotation,
   onDeleteAnnotation,
   onNotify,
 }) => {
@@ -60,6 +68,15 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [cardCreatedId, setCardCreatedId] = useState<string | null>(null);
+  const [showAddNoteForm, setShowAddNoteForm] = useState(false);
+  const [newNoteTitle, setNewNoteTitle] = useState('');
+  const [newNoteBody, setNewNoteBody] = useState('');
+  const [newNoteBookId, setNewNoteBookId] = useState<string>(() => books[0]?.id ?? 'manual');
+  const [newNotePage, setNewNotePage] = useState<string>('1');
+  const [newNoteColor, setNewNoteColor] = useState<HighlightColor>('amber');
+  const [newNoteError, setNewNoteError] = useState('');
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [editingNoteDraft, setEditingNoteDraft] = useState('');
   const copiedTimerRef = useRef<number | null>(null);
   const cardCreatedTimerRef = useRef<number | null>(null);
 
@@ -182,6 +199,50 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (newNoteBookId !== 'manual' && !books.some((b) => b.id === newNoteBookId)) {
+      setNewNoteBookId(books[0]?.id ?? 'manual');
+    }
+  }, [books, newNoteBookId]);
+
+  const handleSaveNewNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddAnnotation) return;
+    const trimmedBody = newNoteBody.trim();
+    if (trimmedBody.length < 2) {
+      setNewNoteError('Enter a clinical note, Markdown list, or table.');
+      return;
+    }
+    const targetBook = books.find((b) => b.id === newNoteBookId);
+    const parsedPage = Math.max(
+      1,
+      Math.min(targetBook?.totalPages ?? 9999, Number.parseInt(newNotePage, 10) || 1)
+    );
+    const now = Date.now();
+    onAddAnnotation({
+      id: `ann_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      bookId: targetBook ? targetBook.id : 'manual',
+      pageNumber: targetBook ? parsedPage : 1,
+      kind: 'note',
+      color: newNoteColor,
+      rects: [],
+      selectedText: newNoteTitle.trim() || undefined,
+      noteText: trimmedBody,
+      createdAt: now,
+      updatedAt: now,
+      syncedToPdf: false,
+      source: 'vade',
+    });
+    setNewNoteTitle('');
+    setNewNoteBody('');
+    setNewNoteError('');
+    setShowAddNoteForm(false);
+    onNotify?.({
+      tone: 'success',
+      message: 'Markdown clinical note saved to Notebook.',
+    });
+  };
+
   return (
     <div
       data-testid="notebook-view"
@@ -202,6 +263,21 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 max-w-full">
+          {onAddAnnotation && (
+            <button
+              type="button"
+              data-testid="notebook-new-note-btn"
+              onClick={() => {
+                setShowAddNoteForm((v) => !v);
+                setNewNoteError('');
+              }}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white eink:bg-white eink-dark:bg-black vade-fluid-btn font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1A2129] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>New Note</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={entries.length === 0}
@@ -229,6 +305,142 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
           </button>
         </div>
       </div>
+
+      {showAddNoteForm && onAddAnnotation && (
+        <form
+          onSubmit={handleSaveNewNote}
+          data-testid="notebook-new-note-form"
+          className="mt-5 rounded-2xl bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+              Add Clinical Markdown Note
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowAddNoteForm(false)}
+              className="min-h-[40px] px-2.5 text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6">
+              <label
+                htmlFor="notebook-note-title"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+              >
+                Title or Summary (optional)
+              </label>
+              <input
+                id="notebook-note-title"
+                type="text"
+                value={newNoteTitle}
+                onChange={(e) => setNewNoteTitle(e.target.value)}
+                placeholder="e.g. Vasopressor Dosing Comparison"
+                className="mt-1.5 w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400"
+              />
+            </div>
+
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="notebook-note-book"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+              >
+                Volume
+              </label>
+              <select
+                id="notebook-note-book"
+                value={newNoteBookId}
+                onChange={(e) => setNewNoteBookId(e.target.value)}
+                className="mt-1.5 w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
+              >
+                <option value="manual">Personal Clinical Notes</option>
+                {books.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="notebook-note-page"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
+              >
+                Page
+              </label>
+              <input
+                id="notebook-note-page"
+                type="number"
+                min={1}
+                disabled={newNoteBookId === 'manual'}
+                value={newNoteBookId === 'manual' ? '1' : newNotePage}
+                onChange={(e) => setNewNotePage(e.target.value)}
+                className="mt-1.5 w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-sm font-mono-num text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {COLOR_ORDER.map((colorKey) => {
+              const meta = HIGHLIGHT_SEMANTIC_META[colorKey];
+              const active = newNoteColor === colorKey;
+              return (
+                <button
+                  key={colorKey}
+                  type="button"
+                  onClick={() => setNewNoteColor(colorKey)}
+                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-xl text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-[#14191F] border-[#14191F] text-white dark:bg-[#F1F5F9] dark:border-[#F1F5F9] dark:text-[#0B0E11] eink:bg-black eink:border-black eink:text-white eink-dark:bg-white eink-dark:border-white eink-dark:text-black'
+                      : 'bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-slate-700 dark:text-slate-300 eink:text-black eink-dark:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/20"
+                    style={{ backgroundColor: meta.swatchHex }}
+                    aria-hidden="true"
+                  />
+                  <span>{meta.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <MarkdownEditorField
+            id="notebook-note-body"
+            label="Clinical Note (Markdown & Tables)"
+            rows={5}
+            value={newNoteBody}
+            onChange={(val) => {
+              setNewNoteBody(val);
+              setNewNoteError('');
+            }}
+            dataTestId="notebook-new-note-body"
+            placeholder="Write **key pearls**, bullet lists, or tap Table to insert a comparison table..."
+            previewVariant="note"
+          />
+
+          {newNoteError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white">
+              {newNoteError}
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              data-testid="notebook-save-new-note-btn"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink:hover:bg-neutral-800 eink-dark:bg-white eink-dark:hover:bg-neutral-200 text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-sm font-semibold transition-colors"
+            >
+              Save Note
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Filter & Grouping Controls (Search + Mobile Collapsible Filter Disclosure) */}
       <div className="mt-5 space-y-3">
@@ -471,36 +683,113 @@ export const NotebookView: React.FC<NotebookViewProps> = ({
 
                         {entry.excerpt ? (
                           <blockquote className="mt-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-200 eink:text-black eink-dark:text-white break-words">
-                            &ldquo;{entry.excerpt}&rdquo;
+                            {entry.annotation.kind === 'note' ? entry.excerpt : `“${entry.excerpt}”`}
                           </blockquote>
-                        ) : (
+                        ) : entry.noteText ? null : (
                           <p className="mt-2.5 text-xs italic text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
                             Highlighted passage on page {entry.pageNumber}
                           </p>
                         )}
 
-                        {entry.noteText && (
-                          <p className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white text-xs leading-relaxed text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white break-words">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
-                              Note:
-                            </span>{' '}
-                            {entry.noteText}
-                          </p>
+                        {editingEntryId === entry.annotation.id && onUpdateAnnotation ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const trimmed = editingNoteDraft.trim();
+                              onUpdateAnnotation({
+                                ...entry.annotation,
+                                noteText: trimmed.length > 0 ? trimmed : undefined,
+                                updatedAt: Date.now(),
+                                syncedToPdf: false,
+                              });
+                              setEditingEntryId(null);
+                              onNotify?.({
+                                tone: 'success',
+                                message: 'Note updated.',
+                              });
+                            }}
+                            className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-2"
+                          >
+                            <MarkdownEditorField
+                              compact
+                              rows={4}
+                              value={editingNoteDraft}
+                              onChange={setEditingNoteDraft}
+                              ariaLabel="Edit clinical note"
+                              dataTestId={`notebook-edit-note-input-${entry.annotation.id}`}
+                              placeholder="Write Markdown notes or insert a table..."
+                              previewVariant="note"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntryId(null)}
+                                className="min-h-[38px] px-3 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                data-testid={`notebook-save-note-btn-${entry.annotation.id}`}
+                                className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
+                              >
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          entry.noteText && (
+                            <div
+                              data-testid={`notebook-note-markdown-${entry.annotation.id}`}
+                              className={
+                                entry.excerpt
+                                  ? 'mt-3 pt-2.5 border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white space-y-1.5'
+                                  : 'mt-2.5 space-y-1.5'
+                              }
+                            >
+                              {entry.excerpt && (
+                                <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                                  Note
+                                </p>
+                              )}
+                              <MarkdownContent text={entry.noteText} variant="note" />
+                            </div>
+                          )
                         )}
                       </div>
 
                       <div className="pt-2.5 border-t border-slate-100 dark:border-[#1E252D] eink:border-black eink-dark:border-white flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenLocation(entry.bookId, entry.pageNumber, entry.topicId)
-                            }
-                            className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] min-w-0"
-                          >
-                            <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span className="font-mono-num truncate">p.{entry.pageNumber}</span>
-                          </button>
+                          {entry.bookId !== 'manual' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenLocation(entry.bookId, entry.pageNumber, entry.topicId)
+                              }
+                              className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] min-w-0"
+                            >
+                              <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span className="font-mono-num truncate">p.{entry.pageNumber}</span>
+                            </button>
+                          )}
+
+                          {onUpdateAnnotation &&
+                            entry.annotation.source === 'vade' &&
+                            editingEntryId !== entry.annotation.id && (
+                              <button
+                                type="button"
+                                data-testid={`notebook-edit-note-btn-${entry.annotation.id}`}
+                                onClick={() => {
+                                  setEditingEntryId(entry.annotation.id);
+                                  setEditingNoteDraft(entry.noteText);
+                                }}
+                                className="inline-flex items-center gap-1 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-black eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B] whitespace-nowrap"
+                              >
+                                <StickyNote className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{entry.noteText ? 'Edit Note' : '+ Note'}</span>
+                              </button>
+                            )}
 
                           {onOpenSmartClozeFromEntry && (entry.excerpt || entry.noteText) && (
                             <button

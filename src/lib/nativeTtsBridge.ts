@@ -3,7 +3,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 export type NativeSpeechMediaAction = 'play' | 'pause' | 'next' | 'prev' | 'stop';
 
 export interface NativeTtsEngineInfo {
-  name: string;
+  packageName: string;
   label: string;
   isDefault: boolean;
 }
@@ -11,20 +11,16 @@ export interface NativeTtsEngineInfo {
 export interface NativeTtsVoiceInfo {
   id: string;
   name: string;
-  locale: string;
-  languageLabel: string;
-  requiresNetwork: boolean;
-  quality: number;
+  lang: string;
+  isOffline: boolean;
+  isDefault: boolean;
 }
 
 export interface NativeTtsCapabilities {
   available: boolean;
-  needsTtsSetup: boolean;
-  errorReason?: string;
   enginePackage?: string;
   defaultEnginePackage?: string;
-  activeVoiceId?: string;
-  activeLocale?: string;
+  missingDataReason?: string;
   engines: NativeTtsEngineInfo[];
   voices: NativeTtsVoiceInfo[];
 }
@@ -42,8 +38,7 @@ export interface NativeTtsSpeakOptions {
 
 export interface NativeTtsSpeakResult {
   started: boolean;
-  needsTtsSetup: boolean;
-  errorReason?: string;
+  missingDataReason?: string;
 }
 
 export interface NativeTtsMediaMetaOptions {
@@ -53,25 +48,12 @@ export interface NativeTtsMediaMetaOptions {
 }
 
 interface NativeTtsPluginInterface {
-  isAvailable(): Promise<{
-    available: boolean;
-    needsTtsSetup?: boolean;
-    errorReason?: string;
-    enginePackage?: string;
-  }>;
+  isAvailable(): Promise<NativeTtsCapabilities>;
   getCapabilities(): Promise<NativeTtsCapabilities>;
-  setEngine(options: { enginePackage: string }): Promise<NativeTtsCapabilities>;
+  setEngine(options: { enginePackage: string | null }): Promise<NativeTtsCapabilities>;
   openTtsSettings(): Promise<{ opened: boolean }>;
-  speak(options: {
-    utteranceId: string;
-    text: string;
-    rate: number;
-    pitch?: number;
-    voiceId?: string;
-    enginePackage?: string;
-    title?: string;
-    subtitle?: string;
-  }): Promise<{ started: boolean; needsTtsSetup?: boolean; errorReason?: string }>;
+  installTtsData(): Promise<{ opened: boolean }>;
+  speak(options: NativeTtsSpeakOptions): Promise<NativeTtsSpeakResult>;
   stop(): Promise<void>;
   startMediaSession(options: NativeTtsMediaMetaOptions): Promise<void>;
   updateMediaSession(options: NativeTtsMediaMetaOptions): Promise<void>;
@@ -100,6 +82,17 @@ export function isAndroidNativeTtsSupported(): boolean {
   }
 }
 
+function normalizeCapabilities(raw: Partial<NativeTtsCapabilities> | null | undefined): NativeTtsCapabilities {
+  return {
+    available: Boolean(raw?.available),
+    enginePackage: raw?.enginePackage,
+    defaultEnginePackage: raw?.defaultEnginePackage,
+    missingDataReason: raw?.missingDataReason,
+    engines: Array.isArray(raw?.engines) ? raw.engines : [],
+    voices: Array.isArray(raw?.voices) ? raw.voices : [],
+  };
+}
+
 export async function nativeTtsIsAvailable(): Promise<boolean> {
   if (!isAndroidNativeTtsSupported()) return false;
   try {
@@ -114,19 +107,14 @@ export async function nativeTtsGetCapabilities(): Promise<NativeTtsCapabilities 
   if (!isAndroidNativeTtsSupported()) return null;
   try {
     const res = await NativeTtsPlugin.getCapabilities();
-    return {
-      available: Boolean(res?.available),
-      needsTtsSetup: Boolean(res?.needsTtsSetup),
-      errorReason: res?.errorReason,
-      enginePackage: res?.enginePackage,
-      defaultEnginePackage: res?.defaultEnginePackage,
-      activeVoiceId: res?.activeVoiceId,
-      activeLocale: res?.activeLocale,
-      engines: Array.isArray(res?.engines) ? res.engines : [],
-      voices: Array.isArray(res?.voices) ? res.voices : [],
-    };
+    return normalizeCapabilities(res);
   } catch {
-    return null;
+    return {
+      available: false,
+      missingDataReason: 'Could not query Android Text-to-Speech services on this device.',
+      engines: [],
+      voices: [],
+    };
   }
 }
 
@@ -135,22 +123,15 @@ export async function nativeTtsSetEngine(
 ): Promise<NativeTtsCapabilities | null> {
   if (!isAndroidNativeTtsSupported()) return null;
   try {
-    const res = await NativeTtsPlugin.setEngine({
-      enginePackage: enginePackage ?? '',
-    });
-    return {
-      available: Boolean(res?.available),
-      needsTtsSetup: Boolean(res?.needsTtsSetup),
-      errorReason: res?.errorReason,
-      enginePackage: res?.enginePackage,
-      defaultEnginePackage: res?.defaultEnginePackage,
-      activeVoiceId: res?.activeVoiceId,
-      activeLocale: res?.activeLocale,
-      engines: Array.isArray(res?.engines) ? res.engines : [],
-      voices: Array.isArray(res?.voices) ? res.voices : [],
-    };
+    const res = await NativeTtsPlugin.setEngine({ enginePackage });
+    return normalizeCapabilities(res);
   } catch {
-    return null;
+    return {
+      available: false,
+      missingDataReason: 'Failed to switch Android Text-to-Speech engine.',
+      engines: [],
+      voices: [],
+    };
   }
 }
 
@@ -164,44 +145,31 @@ export async function nativeTtsOpenSettings(): Promise<boolean> {
   }
 }
 
+export async function nativeTtsInstallData(): Promise<boolean> {
+  if (!isAndroidNativeTtsSupported()) return false;
+  try {
+    const res = await NativeTtsPlugin.installTtsData();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
 export async function nativeTtsSpeak(
   options: NativeTtsSpeakOptions
 ): Promise<NativeTtsSpeakResult> {
-  if (!isAndroidNativeTtsSupported()) {
-    return { started: false, needsTtsSetup: false, errorReason: 'not_android' };
-  }
+  if (!isAndroidNativeTtsSupported()) return { started: false };
   try {
-    const payload: {
-      utteranceId: string;
-      text: string;
-      rate: number;
-      pitch?: number;
-      voiceId?: string;
-      enginePackage?: string;
-      title?: string;
-      subtitle?: string;
-    } = {
-      utteranceId: options.utteranceId,
-      text: options.text,
-      rate: options.rate,
-      pitch: options.pitch,
-      title: options.title,
-      subtitle: options.subtitle,
-    };
-    if (options.voiceId) {
-      payload.voiceId = options.voiceId;
-    }
-    if (options.enginePackage !== undefined) {
-      payload.enginePackage = options.enginePackage ?? '';
-    }
-    const res = await NativeTtsPlugin.speak(payload);
+    const res = await NativeTtsPlugin.speak(options);
     return {
       started: Boolean(res?.started),
-      needsTtsSetup: Boolean(res?.needsTtsSetup),
-      errorReason: res?.errorReason,
+      missingDataReason: res?.missingDataReason,
     };
   } catch {
-    return { started: false, needsTtsSetup: true, errorReason: 'bridge_error' };
+    return {
+      started: false,
+      missingDataReason: 'Android Text-to-Speech failed to start playback.',
+    };
   }
 }
 

@@ -1,10 +1,10 @@
 /**
- * On-Device Smart Medical Speech Engine.
+ * 100% Offline On-Device Medical Speech Engine.
  *
  * Coordinates:
- * - Native Android TextToSpeech (engine selection, installed device voices, pitch, speed, locale fallback)
- * - Web / PWA SpeechSynthesis (installed system voices, pitch, speed, locale fallback)
- * - Word-by-word progress emission for synced Word Glow highlighting
+ * - Native Android `android.speech.tts.TextToSpeech` (multi-engine, voice selection, pitch, rate, locale fallback)
+ * - Cross-browser Web Speech API (`window.speechSynthesis`) with async voice loading, keepalive, & stalled-utterance recovery
+ * - Word-by-word progress emission for synced Word Glow highlighting (native char offsets + adaptive timer fallback)
  * - OS Lock-Screen & Bluetooth MediaSession + Android foreground mediaPlayback lifecycle
  */
 
@@ -15,12 +15,14 @@ import {
   sliceSpeechChunkFromWord,
   type SpeechSentenceChunk,
 } from './clinicalSpeechNormalizer';
+import { markdownToSpeechText } from './clinicalMarkdown';
 import {
   isAndroidNativeTtsSupported,
   nativeStartMediaSession,
   nativeStartOrUpdateMediaSession,
   nativeStopMediaSession,
   nativeTtsGetCapabilities,
+  nativeTtsInstallData,
   nativeTtsOpenSettings,
   nativeTtsSetEngine,
   nativeTtsSpeak,
@@ -29,12 +31,37 @@ import {
 } from './nativeTtsBridge';
 import type { SpeechPreferences } from './speechPreferences';
 
-export type SpeechEngineSource = 'device';
+export type SpeechEngineSource = 'android-native' | 'web-speech';
 export type SpeechPlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused';
 
 export interface SpeechMediaContext {
   title: string;
   subtitle: string;
+}
+
+export interface DeviceSpeechEngineOption {
+  packageName: string;
+  label: string;
+  isDefault: boolean;
+}
+
+export interface DeviceSpeechVoiceOption {
+  id: string;
+  name: string;
+  lang: string;
+  isOffline: boolean;
+  isDefault: boolean;
+}
+
+export interface DeviceSpeechCapabilities {
+  platform: 'android-native' | 'web-speech' | 'unsupported';
+  supported: boolean;
+  available: boolean;
+  enginePackage: string | null;
+  defaultEnginePackage: string | null;
+  missingDataReason?: string;
+  engines: DeviceSpeechEngineOption[];
+  voices: DeviceSpeechVoiceOption[];
 }
 
 export interface SpeechStatusSnapshot {
@@ -44,13 +71,8 @@ export interface SpeechStatusSnapshot {
   chunkIndex: number;
   wordIndex: number | null;
   fallbackNotice?: string;
-}
-
-export interface SpeechUnavailableInfo {
-  platform: 'android' | 'web';
-  needsTtsSetup: boolean;
-  reason?: string;
-  message: string;
+  unavailableReason?: string;
+  canOpenAndroidSettings?: boolean;
 }
 
 export interface PlayChunkSequenceCallbacks {
@@ -58,277 +80,8 @@ export interface PlayChunkSequenceCallbacks {
   onWordChange?: (pageNumber: number, wordIndex: number) => void;
   onChunkStart?: (chunk: SpeechSentenceChunk, source: SpeechEngineSource) => void;
   onSequenceComplete?: () => void;
-  onSpeechUnavailable?: (info: SpeechUnavailableInfo) => void;
   onRequestPrevTrack?: () => void;
   onRequestNextTrack?: () => void;
-}
-
-export interface DeviceVoiceOption {
-  id: string;
-  name: string;
-  locale: string;
-  label: string;
-  languageLabel: string;
-  requiresNetwork: boolean;
-}
-
-export interface DeviceTtsEngineOption {
-  name: string;
-  label: string;
-  isDefault: boolean;
-}
-
-export interface DeviceSpeechCapabilities {
-  platform: 'android' | 'web';
-  available: boolean;
-  needsTtsSetup: boolean;
-  errorReason?: string;
-  enginePackage: string | null;
-  engines: DeviceTtsEngineOption[];
-  voices: DeviceVoiceOption[];
-  activeVoiceId: string | null;
-  activeLocale: string | null;
-}
-
-export interface WebVoiceLike {
-  voiceURI?: string;
-  name: string;
-  lang: string;
-  localService?: boolean;
-  default?: boolean;
-}
-
-function formatAndroidVoiceDisplayLabel(name: string, languageLabel: string, locale: string): string {
-  const cleanLoc = locale || languageLabel || '';
-  const suffix = cleanLoc ? ` (${cleanLoc})` : '';
-  // Turn cryptic Google TTS names like "en-us-x-sfg-local" into readable tags while preserving uniqueness
-  const cleanName = name
-    .replace(/-local$/i, '')
-    .replace(/-network$/i, ' · Online');
-  if (cleanLoc && cleanName.toLowerCase().startsWith(cleanLoc.toLowerCase())) {
-    return `${languageLabel || cleanLoc} · ${cleanName}`;
-  }
-  return `${cleanName}${suffix}`;
-}
-
-/**
- * Resolves the best Web SpeechSynthesis voice & BCP-47 language tag, falling back beyond US English
- * to device default locale, other English variants, or any installed voice.
- */
-export function resolveWebSpeechVoiceAndLang<T extends WebVoiceLike>(
-  voices: ReadonlyArray<T>,
-  preferredVoiceId: string | null | undefined,
-  navigatorLang?: string | null
-): { voice: T | null; lang: string } {
-  const cleanNavLang = (navigatorLang ?? '').trim();
-
-  if (preferredVoiceId) {
-    const exact = voices.find(
-      (v) => (v.voiceURI && v.voiceURI === preferredVoiceId) || v.name === preferredVoiceId
-    );
-    if (exact) {
-      return { voice: exact, lang: exact.lang || cleanNavLang || 'en-US' };
-    }
-  }
-
-  if (voices.length === 0) {
-    return { voice: null, lang: cleanNavLang || 'en-US' };
-  }
-
-  const candidates: string[] = [];
-  if (cleanNavLang && /^en(?:-|$)/i.test(cleanNavLang)) {
-    candidates.push(cleanNavLang);
-  }
-  candidates.push('en-US', 'en-GB', 'en-AU', 'en-CA', 'en-IN', 'en');
-  if (cleanNavLang && !/^en(?:-|$)/i.test(cleanNavLang)) {
-    candidates.push(cleanNavLang);
-  }
-
-  // Sort offline/local voices ahead of remote voices within same match tier
-  const localFirst = [...voices].sort((a, b) => {
-    const aLocal = a.localService !== false ? 0 : 1;
-    const bLocal = b.localService !== false ? 0 : 1;
-    if (aLocal !== bLocal) return aLocal - bLocal;
-    if (a.default !== b.default) return a.default ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  for (const tag of candidates) {
-    const lowerTag = tag.toLowerCase();
-    const base = lowerTag.split('-')[0];
-    const exactMatch = localFirst.find((v) => (v.lang ?? '').toLowerCase() === lowerTag);
-    if (exactMatch) {
-      return { voice: exactMatch, lang: exactMatch.lang || tag };
-    }
-    const prefixMatch = localFirst.find((v) => {
-      const vl = (v.lang ?? '').toLowerCase();
-      return vl === base || vl.startsWith(`${base}-`) || vl.startsWith(`${base}_`);
-    });
-    if (prefixMatch) {
-      return { voice: prefixMatch, lang: prefixMatch.lang || tag };
-    }
-  }
-
-  const defVoice = localFirst.find((v) => v.default) ?? localFirst[0];
-  return {
-    voice: defVoice ?? null,
-    lang: defVoice?.lang || cleanNavLang || 'en-US',
-  };
-}
-
-function listWebSpeechVoices(): DeviceVoiceOption[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
-  let raw: SpeechSynthesisVoice[] = [];
-  try {
-    raw = window.speechSynthesis.getVoices() ?? [];
-  } catch {
-    return [];
-  }
-  const seen = new Set<string>();
-  const navLang = (typeof navigator !== 'undefined' ? navigator.language : 'en-US') || 'en-US';
-  const navBase = navLang.toLowerCase().split('-')[0];
-
-  const unique: SpeechSynthesisVoice[] = [];
-  for (const v of raw) {
-    const id = v.voiceURI || v.name;
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    unique.push(v);
-  }
-
-  unique.sort((a, b) => {
-    const aLang = (a.lang || '').toLowerCase();
-    const bLang = (b.lang || '').toLowerCase();
-    const aPrio = aLang.startsWith('en') ? 0 : aLang.startsWith(navBase) ? 1 : 2;
-    const bPrio = bLang.startsWith('en') ? 0 : bLang.startsWith(navBase) ? 1 : 2;
-    if (aPrio !== bPrio) return aPrio - bPrio;
-    if (a.localService !== b.localService) return a.localService ? -1 : 1;
-    const langCmp = aLang.localeCompare(bLang);
-    if (langCmp !== 0) return langCmp;
-    return a.name.localeCompare(b.name);
-  });
-
-  return unique.map((v) => ({
-    id: v.voiceURI || v.name,
-    name: v.name,
-    locale: v.lang || 'default',
-    label: v.lang ? `${v.name} (${v.lang})` : v.name,
-    languageLabel: v.lang || 'System Default',
-    requiresNetwork: !v.localService,
-  }));
-}
-
-/**
- * Fetches installed speech engines (Android) and installed device voices (Android or Web).
- */
-export async function getDeviceSpeechCapabilities(): Promise<DeviceSpeechCapabilities> {
-  if (isAndroidNativeTtsSupported()) {
-    const nativeCaps = await nativeTtsGetCapabilities();
-    if (!nativeCaps) {
-      return {
-        platform: 'android',
-        available: false,
-        needsTtsSetup: true,
-        errorReason: 'missing_engine',
-        enginePackage: null,
-        engines: [],
-        voices: [],
-        activeVoiceId: null,
-        activeLocale: null,
-      };
-    }
-    return {
-      platform: 'android',
-      available: nativeCaps.available,
-      needsTtsSetup: nativeCaps.needsTtsSetup,
-      errorReason: nativeCaps.errorReason,
-      enginePackage: nativeCaps.enginePackage ?? nativeCaps.defaultEnginePackage ?? null,
-      engines: nativeCaps.engines,
-      voices: nativeCaps.voices.map((v) => ({
-        id: v.id,
-        name: v.name,
-        locale: v.locale,
-        label: formatAndroidVoiceDisplayLabel(v.name, v.languageLabel, v.locale),
-        languageLabel: v.languageLabel || v.locale,
-        requiresNetwork: v.requiresNetwork,
-      })),
-      activeVoiceId: nativeCaps.activeVoiceId ?? null,
-      activeLocale: nativeCaps.activeLocale ?? null,
-    };
-  }
-
-  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
-  const webVoices = listWebSpeechVoices();
-  const navLang = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
-  const picked = resolveWebSpeechVoiceAndLang(webVoices.map((v) => ({
-    voiceURI: v.id,
-    name: v.name,
-    lang: v.locale,
-    localService: !v.requiresNetwork,
-  })), null, navLang);
-
-  return {
-    platform: 'web',
-    available: supported,
-    needsTtsSetup: !supported,
-    errorReason: supported ? undefined : 'speech_synthesis_unsupported',
-    enginePackage: null,
-    engines: [],
-    voices: webVoices,
-    activeVoiceId: picked.voice?.voiceURI ?? picked.voice?.name ?? null,
-    activeLocale: picked.lang,
-  };
-}
-
-/**
- * Switches Android's active TextToSpeech engine package and refreshes capabilities.
- */
-export async function setAndroidSpeechEngine(
-  enginePackage: string | null
-): Promise<DeviceSpeechCapabilities | null> {
-  if (!isAndroidNativeTtsSupported()) return null;
-  const nativeCaps = await nativeTtsSetEngine(enginePackage);
-  if (!nativeCaps) return null;
-  return {
-    platform: 'android',
-    available: nativeCaps.available,
-    needsTtsSetup: nativeCaps.needsTtsSetup,
-    errorReason: nativeCaps.errorReason,
-    enginePackage: nativeCaps.enginePackage ?? nativeCaps.defaultEnginePackage ?? null,
-    engines: nativeCaps.engines,
-    voices: nativeCaps.voices.map((v) => ({
-      id: v.id,
-      name: v.name,
-      locale: v.locale,
-      label: formatAndroidVoiceDisplayLabel(v.name, v.languageLabel, v.locale),
-      languageLabel: v.languageLabel || v.locale,
-      requiresNetwork: v.requiresNetwork,
-    })),
-    activeVoiceId: nativeCaps.activeVoiceId ?? null,
-    activeLocale: nativeCaps.activeLocale ?? null,
-  };
-}
-
-/**
- * Opens Android system Text-to-Speech settings so the user can install or select an engine/voice pack.
- */
-export async function openAndroidTtsSettings(): Promise<boolean> {
-  return nativeTtsOpenSettings();
-}
-
-export function subscribeDeviceVoicesChanged(onVoicesChanged: () => void): () => void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    return () => {};
-  }
-  const ss = window.speechSynthesis;
-  const handler = () => onVoicesChanged();
-  if (typeof ss.addEventListener === 'function') {
-    ss.addEventListener('voiceschanged', handler);
-    return () => {
-      ss.removeEventListener('voiceschanged', handler);
-    };
-  }
-  return () => {};
 }
 
 /**
@@ -358,6 +111,8 @@ export function estimateUtteranceDurationMs(
 }
 
 let activeSessionStopFn: (() => void) | null = null;
+// Retain utterance reference while speaking so Chromium/WebKit GC never drops event handlers
+let retainedWebUtterance: SpeechSynthesisUtterance | null = null;
 
 export function stopAllActiveVadeSpeech(): void {
   if (activeSessionStopFn) {
@@ -365,6 +120,7 @@ export function stopAllActiveVadeSpeech(): void {
     activeSessionStopFn = null;
     fn();
   }
+  retainedWebUtterance = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -374,6 +130,216 @@ export function stopAllActiveVadeSpeech(): void {
   }
   void nativeTtsStop();
   void nativeStopMediaSession();
+}
+
+function getSafeWebVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const synth = window.speechSynthesis;
+  if (!synth || typeof synth.getVoices !== 'function') return [];
+  try {
+    const list = synth.getVoices();
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function loadWebSpeechVoices(timeoutMs = 900): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const synth = window.speechSynthesis;
+  if (!synth || typeof synth.getVoices !== 'function') return [];
+
+  const initial = getSafeWebVoices();
+  if (initial.length > 0) return initial;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timerId: number | null = null;
+    let pollId: number | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (pollId !== null) window.clearInterval(pollId);
+      try {
+        if (typeof synth.removeEventListener === 'function') {
+          synth.removeEventListener('voiceschanged', onVoicesChanged);
+        }
+      } catch {
+        // Ignore
+      }
+      resolve(getSafeWebVoices());
+    };
+
+    const onVoicesChanged = () => {
+      if (getSafeWebVoices().length > 0) {
+        finish();
+      }
+    };
+
+    try {
+      if (typeof synth.addEventListener === 'function') {
+        synth.addEventListener('voiceschanged', onVoicesChanged);
+      }
+    } catch {
+      // Ignore
+    }
+
+    pollId = window.setInterval(() => {
+      if (getSafeWebVoices().length > 0) {
+        finish();
+      }
+    }, 80);
+
+    timerId = window.setTimeout(finish, timeoutMs);
+  });
+}
+
+function sortWebVoices(voices: ReadonlyArray<SpeechSynthesisVoice>): SpeechSynthesisVoice[] {
+  return [...voices].sort((a, b) => {
+    const aOffline = a.localService ? 1 : 0;
+    const bOffline = b.localService ? 1 : 0;
+    if (aOffline !== bOffline) return bOffline - aOffline;
+
+    const aEn = (a.lang || '').toLowerCase().startsWith('en') ? 1 : 0;
+    const bEn = (b.lang || '').toLowerCase().startsWith('en') ? 1 : 0;
+    if (aEn !== bEn) return bEn - aEn;
+
+    const langCmp = (a.lang || '').localeCompare(b.lang || '');
+    if (langCmp !== 0) return langCmp;
+    return (a.name || '').localeCompare(b.name || '');
+  });
+}
+
+export function resolveWebSpeechVoice(
+  voices: ReadonlyArray<SpeechSynthesisVoice>,
+  preferredVoiceId?: string | null
+): SpeechSynthesisVoice | null {
+  if (!voices || voices.length === 0) return null;
+  if (preferredVoiceId) {
+    const exact = voices.find(
+      (v) => v.voiceURI === preferredVoiceId || v.name === preferredVoiceId
+    );
+    if (exact) return exact;
+  }
+
+  const navLang =
+    typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+      ? navigator.language.toLowerCase()
+      : '';
+  const navBase = navLang.split('-')[0];
+
+  const candidates: Array<(v: SpeechSynthesisVoice) => boolean> = [
+    (v) => Boolean(v.localService) && navBase === 'en' && (v.lang || '').toLowerCase().startsWith(navLang),
+    (v) => Boolean(v.localService) && (v.lang || '').toLowerCase().startsWith('en-us'),
+    (v) => Boolean(v.localService) && (v.lang || '').toLowerCase().startsWith('en-gb'),
+    (v) => Boolean(v.localService) && (v.lang || '').toLowerCase().startsWith('en'),
+    (v) => Boolean(v.default),
+    (v) => (v.lang || '').toLowerCase().startsWith('en'),
+    (v) => Boolean(v.localService),
+  ];
+
+  for (const predicate of candidates) {
+    const hit = voices.find(predicate);
+    if (hit) return hit;
+  }
+
+  return voices[0] ?? null;
+}
+
+export async function getDeviceSpeechCapabilities(
+  preferredAndroidEngine?: string | null
+): Promise<DeviceSpeechCapabilities> {
+  if (isAndroidNativeTtsSupported()) {
+    const caps = preferredAndroidEngine !== undefined
+      ? await nativeTtsSetEngine(preferredAndroidEngine)
+      : await nativeTtsGetCapabilities();
+    if (!caps) {
+      return {
+        platform: 'android-native',
+        supported: true,
+        available: false,
+        enginePackage: null,
+        defaultEnginePackage: null,
+        missingDataReason: 'Android Text-to-Speech could not be reached.',
+        engines: [],
+        voices: [],
+      };
+    }
+    return {
+      platform: 'android-native',
+      supported: true,
+      available: caps.available,
+      enginePackage: caps.enginePackage ?? null,
+      defaultEnginePackage: caps.defaultEnginePackage ?? null,
+      missingDataReason: caps.missingDataReason,
+      engines: caps.engines,
+      voices: caps.voices,
+    };
+  }
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    const rawVoices = await loadWebSpeechVoices(800);
+    const sorted = sortWebVoices(rawVoices);
+    const defaultVoice = resolveWebSpeechVoice(sorted, null);
+    return {
+      platform: 'web-speech',
+      supported: true,
+      available: true,
+      enginePackage: null,
+      defaultEnginePackage: null,
+      engines: [],
+      voices: sorted.map((v) => ({
+        id: v.voiceURI || v.name,
+        name: v.name || v.voiceURI,
+        lang: v.lang || 'en',
+        isOffline: Boolean(v.localService),
+        isDefault: Boolean(defaultVoice && (v.voiceURI === defaultVoice.voiceURI || v.name === defaultVoice.name)),
+      })),
+    };
+  }
+
+  return {
+    platform: 'unsupported',
+    supported: false,
+    available: false,
+    enginePackage: null,
+    defaultEnginePackage: null,
+    missingDataReason: 'On-device speech synthesis is not supported in this browser or WebView.',
+    engines: [],
+    voices: [],
+  };
+}
+
+export async function switchAndroidTtsEngine(
+  enginePackage: string | null
+): Promise<DeviceSpeechCapabilities> {
+  if (!isAndroidNativeTtsSupported()) {
+    return getDeviceSpeechCapabilities();
+  }
+  const caps = await nativeTtsSetEngine(enginePackage);
+  if (!caps) {
+    return getDeviceSpeechCapabilities();
+  }
+  return {
+    platform: 'android-native',
+    supported: true,
+    available: caps.available,
+    enginePackage: caps.enginePackage ?? null,
+    defaultEnginePackage: caps.defaultEnginePackage ?? null,
+    missingDataReason: caps.missingDataReason,
+    engines: caps.engines,
+    voices: caps.voices,
+  };
+}
+
+export async function openAndroidTtsSettings(): Promise<boolean> {
+  return nativeTtsOpenSettings();
+}
+
+export async function installAndroidTtsVoiceData(): Promise<boolean> {
+  return nativeTtsInstallData();
 }
 
 function updateBrowserMediaSession(
@@ -394,7 +360,7 @@ function updateBrowserMediaSession(
     if (meta && typeof MediaMetadata !== 'undefined') {
       ms.metadata = new MediaMetadata({
         title: meta.title || 'Vade Clinical Reader',
-        artist: meta.subtitle || 'Smart Medical Voice',
+        artist: meta.subtitle || 'Offline Clinical Voice',
         album: 'Vade Read Aloud',
       });
     }
@@ -418,10 +384,11 @@ export interface SpeechSessionHandle {
 }
 
 /**
- * Starts a managed multi-chunk on-device speech playback session with word-index tracking,
- * live rate/pitch/voice/engine switching, and OS media session integration.
+ * Starts a managed multi-chunk 100% offline speech playback session with
+ * native Android TextToSpeech or Web Speech Synthesis, word-index tracking,
+ * live pitch/rate/voice switching, and OS media session integration.
  */
-export function startHybridSpeechSession(params: {
+export function startOfflineSpeechSession(params: {
   chunks: ReadonlyArray<SpeechSentenceChunk>;
   startChunkIndex?: number;
   prefs: SpeechPreferences;
@@ -452,12 +419,21 @@ export function startHybridSpeechSession(params: {
   let pendingSliceWordIdx: number | null = null;
   let observedDeviceRateScale = 1.0;
   let notationDirty = false;
+  let cachedWebVoices: SpeechSynthesisVoice[] | null = null;
+
+  const activeSource: SpeechEngineSource = isAndroidNativeTtsSupported()
+    ? 'android-native'
+    : 'web-speech';
 
   const emitStatus = (
     status: SpeechPlaybackStatus,
     source: SpeechEngineSource | null,
     wordIndex: number | null,
-    fallbackNotice?: string
+    extra?: {
+      fallbackNotice?: string;
+      unavailableReason?: string;
+      canOpenAndroidSettings?: boolean;
+    }
   ) => {
     if (destroyed) return;
     const chunk = chunks[currentIdx];
@@ -467,7 +443,9 @@ export function startHybridSpeechSession(params: {
       pageNumber: chunk?.pageNumber ?? null,
       chunkIndex: currentIdx,
       wordIndex,
-      fallbackNotice,
+      fallbackNotice: extra?.fallbackNotice,
+      unavailableReason: extra?.unavailableReason,
+      canOpenAndroidSettings: extra?.canOpenAndroidSettings,
     });
   };
 
@@ -481,6 +459,7 @@ export function startHybridSpeechSession(params: {
       activeChunkAbort = null;
       fn();
     }
+    retainedWebUtterance = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -557,23 +536,14 @@ export function startHybridSpeechSession(params: {
     }
   };
 
-  const buildAndroidUnavailableMessage = (reason?: string): string => {
-    if (reason === 'missing_engine') {
-      return 'No Android speech engine found. Open Android TTS settings to install or enable one.';
-    }
-    if (reason === 'missing_voice_data') {
-      return 'No voice data installed for Android TTS. Open Android TTS settings to download a voice.';
-    }
-    return 'Android speech engine is not ready. Check Android TTS settings.';
-  };
-
-  const playDeviceVoiceChunk = (
+  const playDeviceVoiceChunk = async (
     chunk: SpeechSentenceChunk,
     sessionRunToken: { cancelled: boolean }
-  ): Promise<'completed' | 'cancelled' | 'unavailable'> => {
+  ): Promise<{ outcome: 'completed' | 'cancelled' | 'unavailable'; reason?: string; canOpenAndroidSettings?: boolean }> => {
     const deviceSpoken = normalizeClinicalTextForSpeech(chunk.displayText, {
       expandClinicalNotation: currentPrefs.expandClinicalNotation,
       customRules: currentPrefs.customPronunciations,
+      targetEngine: 'device',
     });
     const textToSpeak = deviceSpoken || chunk.spokenText;
     const baseDurationAtCurrentRate = estimateUtteranceDurationMs(
@@ -607,24 +577,37 @@ export function startHybridSpeechSession(params: {
         let hasReliableProgress = false;
         let settled = false;
         let startFallbackTimer: number | null = null;
+        let stallWatchdogTimer: number | null = null;
+        let unsubLocal: (() => void) | null = null;
 
-        const finish = (res: 'completed' | 'cancelled' | 'unavailable') => {
+        const finish = (
+          outcome: 'completed' | 'cancelled' | 'unavailable',
+          reason?: string
+        ) => {
           if (settled) return;
           settled = true;
           if (startFallbackTimer !== null && typeof window !== 'undefined') {
             window.clearTimeout(startFallbackTimer);
             startFallbackTimer = null;
           }
+          if (stallWatchdogTimer !== null && typeof window !== 'undefined') {
+            window.clearTimeout(stallWatchdogTimer);
+            stallWatchdogTimer = null;
+          }
           if (progressIntervalId !== null && typeof window !== 'undefined') {
             window.clearInterval(progressIntervalId);
             progressIntervalId = null;
           }
-          resolve(res);
+          unsubLocal?.();
+          resolve({
+            outcome,
+            reason,
+            canOpenAndroidSettings: outcome === 'unavailable',
+          });
         };
 
         activeChunkAbort = () => finish('cancelled');
 
-        let unsubLocal: (() => void) | null = null;
         void subscribeNativeTtsEvents({
           onProgress: (ev) => {
             if (sessionRunToken.cancelled || ev.utteranceId !== uttId || settled) return;
@@ -648,41 +631,29 @@ export function startHybridSpeechSession(params: {
             if (wordIdx !== lastWordIdx) {
               lastWordIdx = wordIdx;
               callbacks.onWordChange?.(chunk.pageNumber, wordIdx);
-              emitStatus('playing', 'device', wordIdx);
+              emitStatus('playing', 'android-native', wordIdx);
             }
           },
           onDone: (ev) => {
             if (ev.utteranceId !== uttId) return;
-            unsubLocal?.();
-            if (sessionRunToken.cancelled) {
-              finish('cancelled');
+            if (ev.error === 'tts_init_failed') {
+              finish(
+                sessionRunToken.cancelled ? 'cancelled' : 'unavailable',
+                'Android offline voice data is missing or disabled for this speech engine.'
+              );
               return;
             }
-            if (
-              !ev.completed &&
-              (ev.error === 'tts_init_failed' ||
-                ev.error === 'missing_engine' ||
-                ev.error === 'missing_voice_data' ||
-                ev.error === 'init_failed')
-            ) {
-              callbacks.onSpeechUnavailable?.({
-                platform: 'android',
-                needsTtsSetup: true,
-                reason: ev.error,
-                message: buildAndroidUnavailableMessage(ev.error),
-              });
-              finish('unavailable');
-              return;
+            if (!sessionRunToken.cancelled && ev.completed) {
+              recordCompletedDuration(speechStartedAt);
             }
-            recordCompletedDuration(speechStartedAt);
-            finish('completed');
+            finish(sessionRunToken.cancelled ? 'cancelled' : 'completed');
           },
         }).then((unsub) => {
           unsubLocal = unsub;
           if (settled || sessionRunToken.cancelled) unsub();
         });
 
-        // Smooth timer fallback if device TTS engine omits onRangeStart or pauses callbacks
+        // Smooth timer fallback if OEM Android TTS engine omits onRangeStart or pauses callbacks
         if (typeof window !== 'undefined') {
           progressIntervalId = window.setInterval(() => {
             if (sessionRunToken.cancelled || settled || speechStartedAt === 0) return;
@@ -696,9 +667,16 @@ export function startHybridSpeechSession(params: {
             if (wordIdx !== lastWordIdx) {
               lastWordIdx = wordIdx;
               callbacks.onWordChange?.(chunk.pageNumber, wordIdx);
-              emitStatus('playing', 'device', wordIdx);
+              emitStatus('playing', 'android-native', wordIdx);
             }
           }, 70);
+
+          const maxStallMs = Math.max(12_000, Math.round(estDurationMs * 3.2));
+          stallWatchdogTimer = window.setTimeout(() => {
+            if (!settled && !sessionRunToken.cancelled) {
+              finish('completed');
+            }
+          }, maxStallMs);
         }
 
         void nativeTtsSpeak({
@@ -710,16 +688,13 @@ export function startHybridSpeechSession(params: {
           enginePackage: currentPrefs.androidEnginePackage,
           title: currentMedia.title,
           subtitle: currentMedia.subtitle,
-        }).then((speakResult) => {
-          if (!speakResult.started && !settled) {
-            unsubLocal?.();
-            callbacks.onSpeechUnavailable?.({
-              platform: 'android',
-              needsTtsSetup: Boolean(speakResult.needsTtsSetup),
-              reason: speakResult.errorReason,
-              message: buildAndroidUnavailableMessage(speakResult.errorReason),
-            });
-            finish('unavailable');
+        }).then((res) => {
+          if (!res.started && !settled) {
+            finish(
+              'unavailable',
+              res.missingDataReason ||
+                'Offline Text-to-Speech voice data is not ready on this Android device.'
+            );
             return;
           }
           if (!settled && speechStartedAt === 0 && typeof window !== 'undefined') {
@@ -733,33 +708,43 @@ export function startHybridSpeechSession(params: {
       });
     }
 
-    // 2. Web / PWA SpeechSynthesis
-    return new Promise((resolve) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        callbacks.onSpeechUnavailable?.({
-          platform: 'web',
-          needsTtsSetup: true,
-          reason: 'speech_synthesis_unsupported',
-          message: 'Speech synthesis is not supported by this browser.',
-        });
-        resolve('unavailable');
-        return;
-      }
+    // 2. Web / Desktop / iOS / Android Chrome Browser SpeechSynthesis driver
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return {
+        outcome: 'unavailable',
+        reason: 'On-device speech synthesis is not supported by this browser.',
+        canOpenAndroidSettings: false,
+      };
+    }
 
+    if (cachedWebVoices === null) {
+      cachedWebVoices = await loadWebSpeechVoices(600);
+      if (sessionRunToken.cancelled || destroyed) {
+        return { outcome: 'cancelled' };
+      }
+    }
+
+    return new Promise((resolve) => {
+      const synth = window.speechSynthesis;
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      retainedWebUtterance = utterance;
       utterance.rate = currentPrefs.rate;
       utterance.pitch = currentPrefs.pitch;
 
-      try {
-        const availableVoices = window.speechSynthesis.getVoices?.() ?? [];
-        const navLang = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
-        const picked = resolveWebSpeechVoiceAndLang(availableVoices, currentPrefs.voiceId, navLang);
-        if (picked.voice) {
-          utterance.voice = picked.voice;
+      const matchedVoice = resolveWebSpeechVoice(
+        cachedWebVoices && cachedWebVoices.length > 0 ? cachedWebVoices : getSafeWebVoices(),
+        currentPrefs.voiceId
+      );
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+        if (matchedVoice.lang) {
+          utterance.lang = matchedVoice.lang;
         }
-        utterance.lang = picked.lang;
-      } catch {
-        // Use browser defaults when voice enumeration throws
+      } else {
+        utterance.lang =
+          typeof navigator !== 'undefined' && navigator.language
+            ? navigator.language
+            : 'en-US';
       }
 
       let speechStartedAt = 0;
@@ -770,10 +755,18 @@ export function startHybridSpeechSession(params: {
       let settled = false;
       let speakDelayTimer: number | null = null;
       let startFallbackTimer: number | null = null;
+      let stallWatchdogTimer: number | null = null;
+      let keepAliveTicks = 0;
 
-      const finish = (res: 'completed' | 'cancelled' | 'unavailable') => {
+      const finish = (
+        outcome: 'completed' | 'cancelled' | 'unavailable',
+        reason?: string
+      ) => {
         if (settled) return;
         settled = true;
+        if (retainedWebUtterance === utterance) {
+          retainedWebUtterance = null;
+        }
         if (speakDelayTimer !== null) {
           window.clearTimeout(speakDelayTimer);
           speakDelayTimer = null;
@@ -782,16 +775,20 @@ export function startHybridSpeechSession(params: {
           window.clearTimeout(startFallbackTimer);
           startFallbackTimer = null;
         }
+        if (stallWatchdogTimer !== null) {
+          window.clearTimeout(stallWatchdogTimer);
+          stallWatchdogTimer = null;
+        }
         if (progressIntervalId !== null) {
           window.clearInterval(progressIntervalId);
           progressIntervalId = null;
         }
-        resolve(res);
+        resolve({ outcome, reason, canOpenAndroidSettings: false });
       };
 
       activeChunkAbort = () => {
         try {
-          window.speechSynthesis.cancel();
+          synth.cancel();
         } catch {
           // Ignore
         }
@@ -825,7 +822,7 @@ export function startHybridSpeechSession(params: {
         if (wordIdx !== lastWordIdx) {
           lastWordIdx = wordIdx;
           callbacks.onWordChange?.(chunk.pageNumber, wordIdx);
-          emitStatus('playing', 'device', wordIdx);
+          emitStatus('playing', 'web-speech', wordIdx);
         }
       };
 
@@ -835,12 +832,43 @@ export function startHybridSpeechSession(params: {
         }
         finish(sessionRunToken.cancelled ? 'cancelled' : 'completed');
       };
-      utterance.onerror = () => {
-        finish(sessionRunToken.cancelled ? 'cancelled' : 'completed');
+
+      utterance.onerror = (ev) => {
+        const errCode = (ev as { error?: string } | undefined)?.error;
+        if (sessionRunToken.cancelled || errCode === 'canceled' || errCode === 'interrupted') {
+          finish('cancelled');
+          return;
+        }
+        if (errCode === 'synthesis-unavailable' || errCode === 'audio-hardware' || errCode === 'not-allowed') {
+          finish(
+            'unavailable',
+            errCode === 'not-allowed'
+              ? 'Browser blocked audio playback. Tap Listen again or check site audio permissions.'
+              : 'No offline device speech voice is available in this browser.'
+          );
+          return;
+        }
+        finish('completed');
       };
 
       progressIntervalId = window.setInterval(() => {
         if (sessionRunToken.cancelled || settled || speechStartedAt === 0) return;
+
+        // Chrome desktop 15-second pause bug keepalive
+        keepAliveTicks += 1;
+        if (
+          keepAliveTicks % 140 === 0 &&
+          !paused &&
+          typeof synth.resume === 'function' &&
+          synth.paused
+        ) {
+          try {
+            synth.resume();
+          } catch {
+            // Ignore
+          }
+        }
+
         const watchdogMs = Math.max(650, Math.round(900 / Math.max(0.5, currentPrefs.rate)));
         if (hasReliableBoundary && Date.now() - lastBoundaryAt < watchdogMs) {
           return;
@@ -851,7 +879,7 @@ export function startHybridSpeechSession(params: {
         if (wordIdx !== lastWordIdx) {
           lastWordIdx = wordIdx;
           callbacks.onWordChange?.(chunk.pageNumber, wordIdx);
-          emitStatus('playing', 'device', wordIdx);
+          emitStatus('playing', 'web-speech', wordIdx);
         }
       }, 70);
 
@@ -862,17 +890,33 @@ export function startHybridSpeechSession(params: {
             speechStartedAt = Date.now();
           }
         }, 350);
+
+        const maxStallMs = Math.max(12_000, Math.round(estDurationMs * 3.2));
+        stallWatchdogTimer = window.setTimeout(() => {
+          if (!settled && !sessionRunToken.cancelled) {
+            try {
+              synth.cancel();
+            } catch {
+              // Ignore
+            }
+            finish('completed');
+          }
+        }, maxStallMs);
+
         try {
-          window.speechSynthesis.speak(utterance);
+          synth.speak(utterance);
         } catch {
-          finish('completed');
+          finish(
+            'unavailable',
+            'Device speech synthesis could not start in this browser.'
+          );
         }
       };
 
       // Avoid Chromium speechSynthesis.cancel() immediately followed by speak() dropping utterance
-      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+      if (synth.speaking || synth.pending) {
         try {
-          window.speechSynthesis.cancel();
+          synth.cancel();
         } catch {
           // Ignore
         }
@@ -894,6 +938,7 @@ export function startHybridSpeechSession(params: {
           ? sliceSpeechChunkFromWord(baseChunk, sliceFromWord, {
               expandClinicalNotation: currentPrefs.expandClinicalNotation,
               customRules: currentPrefs.customPronunciations,
+              targetEngine: 'device',
             }) ?? baseChunk
           : baseChunk;
       const effectiveChunk =
@@ -904,6 +949,7 @@ export function startHybridSpeechSession(params: {
                 normalizeClinicalTextForSpeech(slicedOrBase.displayText, {
                   expandClinicalNotation: currentPrefs.expandClinicalNotation,
                   customRules: currentPrefs.customPronunciations,
+                  targetEngine: 'device',
                 }) || slicedOrBase.spokenText,
             }
           : slicedOrBase;
@@ -913,18 +959,33 @@ export function startHybridSpeechSession(params: {
 
       syncMediaTransport(true);
       lastWordIdx = effectiveChunk.startWordIndex;
-      callbacks.onChunkStart?.(effectiveChunk, 'device');
+      callbacks.onChunkStart?.(effectiveChunk, activeSource);
       callbacks.onWordChange?.(effectiveChunk.pageNumber, effectiveChunk.startWordIndex);
-      emitStatus('playing', 'device', effectiveChunk.startWordIndex);
+      emitStatus('playing', activeSource, effectiveChunk.startWordIndex);
 
-      const outcome = await playDeviceVoiceChunk(effectiveChunk, runToken);
+      const res = await playDeviceVoiceChunk(effectiveChunk, runToken);
 
-      if (outcome === 'unavailable') {
-        destroySession();
+      if (res.outcome === 'unavailable') {
+        destroyed = true;
+        cleanupCurrentPlayback();
+        if (nativeSessionStarted) {
+          nativeSessionStarted = false;
+          void nativeStopMediaSession();
+        }
+        updateBrowserMediaSession(undefined, 'none');
+        callbacks.onStatusChange?.({
+          status: 'idle',
+          source: null,
+          pageNumber: effectiveChunk.pageNumber,
+          chunkIndex: currentIdx,
+          wordIndex: null,
+          unavailableReason: res.reason,
+          canOpenAndroidSettings: res.canOpenAndroidSettings,
+        });
         return;
       }
 
-      if (destroyed || paused || myGeneration !== loopGeneration || outcome === 'cancelled') {
+      if (destroyed || paused || myGeneration !== loopGeneration || res.outcome === 'cancelled') {
         break;
       }
       if (currentIdx === prevIdx) {
@@ -964,7 +1025,7 @@ export function startHybridSpeechSession(params: {
     pausedWordIdx = lastWordIdx;
     cleanupCurrentPlayback();
     syncMediaTransport(false);
-    emitStatus('paused', 'device', lastWordIdx);
+    emitStatus('paused', activeSource, lastWordIdx);
   };
 
   const resume = () => {
@@ -1042,11 +1103,14 @@ export function startHybridSpeechSession(params: {
   };
 }
 
+/** Alias kept for drop-in caller compatibility. */
+export const startHybridSpeechSession = startOfflineSpeechSession;
+
 const MAX_PASSAGE_SEGMENT_CHARS = 240;
 
 /**
  * Splits arbitrary clinical prose (including long bullet lists or tables without periods)
- * into sentence- or clause-bounded chunks within the TTS engine's length budget.
+ * into sentence- or clause-bounded chunks within the device TTS engine's length budget.
  */
 export function splitTextIntoSpeechSegments(
   rawText: string,
@@ -1122,12 +1186,14 @@ export function speakClinicalPassage(params: {
   pageNumber?: number;
   prefs: SpeechPreferences;
   maskCloze?: boolean;
+  stripMarkdown?: boolean;
   mediaContext?: SpeechMediaContext;
   onStatusChange?: (snap: SpeechStatusSnapshot) => void;
-  onSpeechUnavailable?: (info: SpeechUnavailableInfo) => void;
   onComplete?: () => void;
+  onUnavailable?: (reason: string, canOpenAndroidSettings: boolean) => void;
 }): SpeechSessionHandle {
-  const rawSentences = splitTextIntoSpeechSegments(params.text);
+  const sourceText = params.stripMarkdown ? markdownToSpeechText(params.text) : params.text;
+  const rawSentences = splitTextIntoSpeechSegments(sourceText);
 
   const chunks: SpeechSentenceChunk[] = [];
   for (let i = 0; i < rawSentences.length; i++) {
@@ -1136,6 +1202,7 @@ export function speakClinicalPassage(params: {
       expandClinicalNotation: params.prefs.expandClinicalNotation,
       customRules: params.prefs.customPronunciations,
       maskCloze: params.maskCloze,
+      targetEngine: 'device',
     });
     if (!spoken) continue;
     const maskedRaw = params.maskCloze
@@ -1167,15 +1234,20 @@ export function speakClinicalPassage(params: {
     };
   }
 
-  return startHybridSpeechSession({
+  return startOfflineSpeechSession({
     chunks,
     prefs: params.prefs,
     mediaContext: params.mediaContext,
     callbacks: {
-      onStatusChange: params.onStatusChange,
-      onSpeechUnavailable: (info) => {
-        params.onSpeechUnavailable?.(info);
-        params.onComplete?.();
+      onStatusChange: (snap) => {
+        params.onStatusChange?.(snap);
+        if (snap.unavailableReason) {
+          params.onUnavailable?.(
+            snap.unavailableReason,
+            Boolean(snap.canOpenAndroidSettings)
+          );
+          params.onComplete?.();
+        }
       },
       onSequenceComplete: () => {
         stopAllActiveVadeSpeech();

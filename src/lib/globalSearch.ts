@@ -1,4 +1,5 @@
 import type { PdfAnnotation, StudyCard, TextbookMeta } from '../types/vade';
+import { markdownToPlainText } from './clinicalMarkdown';
 
 export type SearchResultKind = 'topic' | 'page_text' | 'annotation' | 'card';
 
@@ -138,7 +139,8 @@ export function searchWorkspace(params: {
   // 2. Highlights & Notes
   if (filter === 'all' || filter === 'annotations') {
     for (const ann of params.annotations) {
-      const content = `${ann.selectedText ?? ''} ${ann.noteText ?? ''}`.trim();
+      const notePlain = ann.noteText ? markdownToPlainText(ann.noteText) : '';
+      const content = `${ann.selectedText ?? ''} ${notePlain}`.trim();
       if (!content) continue;
       const score = scoreTextMatch(content, normalized, terms);
       if (score > 0) {
@@ -147,9 +149,12 @@ export function searchWorkspace(params: {
           id: `ann_${ann.id}`,
           kind: 'annotation',
           bookId: ann.bookId,
-          bookTitle: book?.title ?? 'Textbook',
+          bookTitle: book?.title ?? (ann.bookId === 'manual' ? 'Personal Clinical Notes' : 'Textbook'),
           pageNumber: ann.pageNumber,
-          title: `Highlight · p. ${ann.pageNumber}`,
+          title:
+            ann.kind === 'note'
+              ? ann.selectedText?.trim() || `Clinical Note · p. ${ann.pageNumber}`
+              : `Highlight · p. ${ann.pageNumber}`,
           snippet: buildMatchSnippet(content, normalized),
           score: score + 5,
           annotationId: ann.id,
@@ -161,7 +166,9 @@ export function searchWorkspace(params: {
   // 3. Flashcards (Clinical Pearls)
   if (filter === 'all' || filter === 'cards') {
     for (const card of params.cards) {
-      const combined = `${card.front} ${card.back} ${card.topicTitle} ${card.bookTitle}`;
+      const frontPlain = markdownToPlainText(card.front);
+      const backPlain = markdownToPlainText(card.back);
+      const combined = `${frontPlain} ${backPlain} ${card.topicTitle} ${card.bookTitle}`;
       const score = scoreTextMatch(combined, normalized, terms);
       if (score > 0) {
         results.push({
@@ -171,8 +178,8 @@ export function searchWorkspace(params: {
           bookTitle: card.bookTitle,
           pageNumber: card.pageNumber,
           topicId: card.topicId,
-          title: card.front,
-          snippet: buildMatchSnippet(card.back, normalized),
+          title: frontPlain || card.front,
+          snippet: buildMatchSnippet(backPlain || card.back, normalized),
           score: score + 8,
           cardId: card.id,
         });

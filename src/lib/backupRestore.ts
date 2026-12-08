@@ -41,21 +41,6 @@ export interface VadeBackupPayload extends VadeWorkspaceSnapshot {
 
 export type RestoreMode = 'merge' | 'replace';
 
-/**
- * Formats a local filesystem-safe timestamp (`YYYY-MM-DD_HH-mm-ss`) for backup filenames
- * so multiple exports on the same day are distinguishable by exact date and time.
- */
-export function formatBackupTimestampSlug(nowMs: number = Date.now()): string {
-  const d = new Date(nowMs);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  return `${y}-${m}-${day}_${hh}-${mm}-${ss}`;
-}
-
 export function buildVadeBackupPayload(
   snapshot: VadeWorkspaceSnapshot,
   nowMs: number = Date.now()
@@ -238,138 +223,6 @@ export async function streamSerializeVadeBackupToSink(
   return { bytesWritten, exportedIndexPages, exportedIndexBooks };
 }
 
-function isGzipMagicBytes(bytes: Uint8Array): boolean {
-  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-}
-
-const GZIP_STREAM_CHUNK_BYTES = 256 * 1024;
-
-async function writeUint8ChunksAndClose(
-  writer: WritableStreamDefaultWriter<BufferSource>,
-  bytes: Uint8Array
-): Promise<void> {
-  for (let offset = 0; offset < bytes.byteLength; offset += GZIP_STREAM_CHUNK_BYTES) {
-    const slice = bytes.subarray(
-      offset,
-      Math.min(bytes.byteLength, offset + GZIP_STREAM_CHUNK_BYTES)
-    );
-    await writer.write(slice as unknown as BufferSource);
-  }
-  await writer.close();
-}
-
-async function readReadableStreamToBytes(
-  stream: ReadableStream<Uint8Array>
-): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-/**
- * Streams a combined workspace + optional search-index backup through `CompressionStream('gzip')`
- * directly into `onChunk`, producing a compact `.vade.json.gz` archive (~70-75% smaller than JSON)
- * without holding the entire uncompressed payload in JS or Android Java heap. Falls back cleanly
- * to uncompressed UTF-8 `.json` only if `CompressionStream` is unavailable.
- */
-export async function streamSerializeVadeBackupToGzipSink(
-  snapshot: Omit<VadeWorkspaceSnapshot, 'searchIndex'>,
-  onChunk: (chunk: Uint8Array) => Promise<void> | void,
-  options?: Parameters<typeof streamSerializeVadeBackupToSink>[2] & {
-    preferGzip?: boolean;
-  }
-): Promise<{
-  bytesWritten: number;
-  exportedIndexPages: number;
-  exportedIndexBooks: number;
-  compressed: boolean;
-  mimeType: string;
-  extension: string;
-}> {
-  const wantGzip = (options?.preferGzip ?? true) && typeof CompressionStream === 'function';
-  let gzipStream: CompressionStream | null = null;
-  if (wantGzip) {
-    try {
-      gzipStream = new CompressionStream('gzip');
-    } catch {
-      gzipStream = null;
-    }
-  }
-
-  if (gzipStream) {
-    const cs = gzipStream;
-    const writer = cs.writable.getWriter();
-    const reader = cs.readable.getReader();
-    let bytesWritten = 0;
-    let stats = { bytesWritten: 0, exportedIndexPages: 0, exportedIndexBooks: 0 };
-
-    const pumpInput = (async () => {
-      try {
-        stats = await streamSerializeVadeBackupToSink(
-          snapshot,
-          async (chunk) => {
-            if (chunk.byteLength > 0) {
-              await writer.write(chunk as unknown as BufferSource);
-            }
-          },
-          options
-        );
-        await writer.close();
-      } catch (err) {
-        await writer.abort(err).catch(() => {});
-        throw err;
-      }
-    })();
-
-    const pumpOutput = (async () => {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          bytesWritten += value.byteLength;
-          await onChunk(value);
-        }
-      }
-    })();
-
-    await Promise.all([pumpInput, pumpOutput]);
-
-    return {
-      bytesWritten,
-      exportedIndexPages: stats.exportedIndexPages,
-      exportedIndexBooks: stats.exportedIndexBooks,
-      compressed: true,
-      mimeType: 'application/gzip',
-      extension: '.vade.json.gz',
-    };
-  }
-
-  const rawStats = await streamSerializeVadeBackupToSink(snapshot, onChunk, options);
-  return {
-    bytesWritten: rawStats.bytesWritten,
-    exportedIndexPages: rawStats.exportedIndexPages,
-    exportedIndexBooks: rawStats.exportedIndexBooks,
-    compressed: false,
-    mimeType: 'application/json;charset=utf-8',
-    extension: '.json',
-  };
-}
-
 const SAFE_RASTER_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -522,47 +375,6 @@ export function parseAndValidateVadeBackup(rawJson: string): VadeBackupPayload {
     ...(searchIndex ? { searchIndex } : {}),
     ...(speechCustomRules.length > 0 ? { speechCustomRules } : {}),
   };
-}
-
-/**
- * Parses and validates either a plain UTF-8 `.json` Vade backup or a gzip-compressed
- * `.vade.json.gz` combined workspace archive.
- */
-export async function parseAndValidateVadeBackupInput(
-  input: string | Uint8Array | ArrayBuffer
-): Promise<VadeBackupPayload> {
-  if (typeof input === 'string') {
-    return parseAndValidateVadeBackup(input);
-  }
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  if (bytes.byteLength === 0) {
-    throw new Error('Selected backup file is empty.');
-  }
-
-  if (isGzipMagicBytes(bytes)) {
-    if (typeof DecompressionStream !== 'function') {
-      throw new Error(
-        'This browser does not support native gzip decompression. Please open in an updated browser or export an uncompressed JSON backup.'
-      );
-    }
-    let decompressed: Uint8Array;
-    try {
-      const ds = new DecompressionStream('gzip');
-      const writer = ds.writable.getWriter();
-      const writePromise = writeUint8ChunksAndClose(writer, bytes);
-      const readPromise = readReadableStreamToBytes(ds.readable);
-      [, decompressed] = await Promise.all([writePromise, readPromise]);
-    } catch {
-      throw new Error(
-        'Could not decompress this gzip backup file. The archive may be incomplete or corrupted.'
-      );
-    }
-    const text = new TextDecoder('utf-8').decode(decompressed);
-    return parseAndValidateVadeBackup(text);
-  }
-
-  const text = new TextDecoder('utf-8').decode(bytes);
-  return parseAndValidateVadeBackup(text);
 }
 
 /**

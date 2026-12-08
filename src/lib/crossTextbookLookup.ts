@@ -5,6 +5,7 @@ import type {
   TextbookMeta,
 } from '../types/vade';
 import { HIGHLIGHT_SEMANTIC_META } from './clinicalNotebook';
+import { markdownToPlainText } from './clinicalMarkdown';
 import { BOOKMARK_CATEGORY_META } from './readerBookmarks';
 import {
   detectReferenceOrIndexPage,
@@ -858,7 +859,8 @@ export function buildCrossTextbookLookup(params: {
   for (const ann of annotations) {
     const isOtherBook = ann.bookId !== activeBookId;
     if (onlyOtherBooks && !isOtherBook) continue;
-    const content = cleanSpaces(`${ann.selectedText ?? ''} ${ann.noteText ?? ''}`);
+    const notePlain = ann.noteText ? markdownToPlainText(ann.noteText) : '';
+    const content = cleanSpaces(`${ann.selectedText ?? ''} ${notePlain}`);
     if (!content) continue;
     const evalRes = evaluateTextMatches(content, compiledMatchers);
     if (evalRes.matchedLabels.length === 0) continue;
@@ -870,11 +872,11 @@ export function buildCrossTextbookLookup(params: {
       id: `xref-ann-${ann.id}`,
       kind: 'annotation',
       bookId: ann.bookId,
-      bookTitle: book?.title ?? 'Textbook',
+      bookTitle: book?.title ?? (ann.bookId === 'manual' ? 'Personal Clinical Notes' : 'Textbook'),
       isOtherBook,
       pageNumber: ann.pageNumber,
-      title: ann.noteText?.trim()
-        ? ann.noteText.trim().slice(0, 84)
+      title: notePlain
+        ? notePlain.slice(0, 84)
         : `${colorMeta.shortLabel} Highlight`,
       snippet,
       snippetSegments: segments,
@@ -890,11 +892,13 @@ export function buildCrossTextbookLookup(params: {
   for (const card of cards) {
     const isOtherBook = card.bookId !== activeBookId && card.bookId !== 'manual';
     if (onlyOtherBooks && !isOtherBook) continue;
-    const haystack = `${card.front} ${card.back} ${card.topicTitle}`;
+    const frontPlain = markdownToPlainText(card.front);
+    const backPlain = markdownToPlainText(card.back);
+    const haystack = `${frontPlain} ${backPlain} ${card.topicTitle}`;
     const evalRes = evaluateTextMatches(haystack, compiledMatchers);
     if (evalRes.matchedLabels.length === 0) continue;
 
-    const { snippet, segments } = buildClinicalMatchSnippet(card.back, evalRes.matchedPatterns, 200);
+    const { snippet, segments } = buildClinicalMatchSnippet(backPlain || card.back, evalRes.matchedPatterns, 200);
     rawHits.push({
       id: `xref-card-${card.id}`,
       kind: 'card',
@@ -903,7 +907,7 @@ export function buildCrossTextbookLookup(params: {
       isOtherBook,
       pageNumber: card.pageNumber,
       topicId: card.topicId,
-      title: card.front,
+      title: frontPlain || card.front,
       snippet,
       snippetSegments: segments,
       matchedTerms: evalRes.matchedLabels,

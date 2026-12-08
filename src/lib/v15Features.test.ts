@@ -135,6 +135,28 @@ test('clinicalNotebook filters, groups by color/book/chapter, and exports Obsidi
   assert.match(md, /#red-flag/);
   assert.match(md, /CPP = MAP - ICP/);
   assert.match(md, /Avoid permissive hypotension/);
+
+  const tableNoteAnnot: PdfAnnotation = {
+    id: 'a-table',
+    bookId: 'book-1',
+    pageNumber: 12,
+    kind: 'note',
+    color: 'violet',
+    rects: [],
+    selectedText: 'Vasopressor Comparison',
+    noteText: '| Agent | Receptor |\n| --- | --- |\n| Norepinephrine | alpha-1 > beta-1 |',
+    createdAt: 5000,
+    syncedToPdf: false,
+    source: 'vade',
+  };
+  const withTable = filterAndGroupNotebookEntries({
+    annotations: [tableNoteAnnot],
+    books: sampleBooks,
+    groupBy: 'book',
+  });
+  const tableMd = exportNotebookToMarkdown(withTable.groups);
+  assert.match(tableMd, /\| Agent \| Receptor \|/);
+  assert.match(tableMd, /\| Norepinephrine \| alpha-1 > beta-1 \|/);
 });
 
 test('pdfSmartViewport detects white textbook margins, snaps 2-column zoom, hit-tests ink eraser, and builds straight-line highlights', () => {

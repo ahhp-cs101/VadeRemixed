@@ -933,6 +933,24 @@ export function useStudyWorkspace() {
     [handleAddCard]
   );
 
+  const handleUpdateCard = useCallback((cardId: string, front: string, back: string) => {
+    const cleanFront = front.trim();
+    const cleanBack = back.trim();
+    if (!cleanFront || !cleanBack) return;
+    setCards((prev) =>
+      prev.map((c) => {
+        if (c.id !== cardId) return c;
+        const updated: StudyCard = {
+          ...c,
+          front: cleanFront,
+          back: cleanBack,
+        };
+        void saveCard(updated);
+        return updated;
+      })
+    );
+  }, []);
+
   const handleCreateCardFromNotebookEntry = useCallback(
     (entry: NotebookEntry) => {
       const front = entry.noteText
@@ -1276,6 +1294,7 @@ export function useStudyWorkspace() {
     handleAddCard,
     handleAddCards,
     handleAddManualCard,
+    handleUpdateCard,
     handleCreateCardFromNotebookEntry,
     handleGradeCard,
     handleDeleteCard,

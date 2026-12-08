@@ -23,10 +23,9 @@ import type {
   TextbookMeta,
 } from '../types/vade';
 import {
-  formatBackupTimestampSlug,
-  parseAndValidateVadeBackupInput,
+  parseAndValidateVadeBackup,
+  readFileAsUtf8Text,
   type RestoreMode,
-  streamSerializeVadeBackupToGzipSink,
   streamSerializeVadeBackupToSink,
   type VadeBackupPayload,
 } from '../lib/backupRestore';
@@ -116,6 +115,10 @@ function readStoredLastBackupAt(): number | null {
   } catch {
     return null;
   }
+}
+
+function isGzipHeaderBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
 }
 
 function formatTimestamp(ms: number): string {
@@ -215,8 +218,9 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   }, [open, initialTab]);
 
   useEffect(() => {
-    if (!open) return;
-    void onRefreshStorageHealth({ deep: modalTab === 'health' });
+    if (open && modalTab === 'health') {
+      void onRefreshStorageHealth({ deep: true });
+    }
   }, [open, modalTab, onRefreshStorageHealth]);
 
   const pendingIndexPlan: IndexRestorePlan | null = useMemo(() => {
@@ -235,12 +239,11 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    setExportProgressLabel(
-      includeSearchIndex ? 'Compressing combined backup…' : 'Preparing backup…'
-    );
+    setExportProgressLabel('Preparing backup…');
     try {
       const now = Date.now();
-      const timestampSlug = formatBackupTimestampSlug(now);
+      const dateStamp = new Date(now).toISOString().slice(0, 10);
+      const fileName = `vade-backup-${dateStamp}.json`;
       const imageBlobMap = await getAllCardImageBlobs();
       const hasCardImages = Object.keys(imageBlobMap).length > 0;
 
@@ -260,7 +263,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           ? {
               loadBookPages: getIndexedPagesForBook,
               onIndexProgress: (booksDone: number, totalBooks: number) =>
-                setExportProgressLabel(`Compressing search text (${booksDone}/${totalBooks})…`),
+                setExportProgressLabel(`Bundling search text (${booksDone}/${totalBooks})…`),
             }
           : {}),
       };
@@ -273,96 +276,58 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         logs,
         speechCustomRules,
       };
-      let savedLabel = `vade-backup-${timestampSlug}.json`;
+      let savedLabel = fileName;
       let stats: { bytesWritten: number; exportedIndexPages: number; exportedIndexBooks: number };
 
-      if (includeSearchIndex) {
-        if (isNativeAndroid()) {
-          const session = await openNativeChunkedWriteSession();
-          try {
-            const gzStats = await streamSerializeVadeBackupToGzipSink(
-              snapshotCore,
-              async (chunk) => {
-                await session.write(chunk);
-              },
-              { ...streamOptions, preferGzip: true }
-            );
-            stats = gzStats;
-            const fileName = `vade-backup-${timestampSlug}${gzStats.extension}`;
-            const cleanMime = gzStats.mimeType.split(';')[0].trim() || 'application/gzip';
-            const saved = await session.commitAsDocument(fileName, cleanMime);
-            savedLabel = saved.fileName || fileName;
-          } catch (err) {
-            await session.abort();
-            throw err;
-          }
-        } else {
-          const chunks: Uint8Array[] = [];
-          const gzStats = await streamSerializeVadeBackupToGzipSink(
-            snapshotCore,
-            (chunk) => {
-              chunks.push(chunk.slice());
-            },
-            { ...streamOptions, preferGzip: true }
-          );
-          stats = gzStats;
-          const fileName = `vade-backup-${timestampSlug}${gzStats.extension}`;
-          savedLabel = fileName;
-          triggerWebBinaryDownload(fileName, chunks, gzStats.mimeType);
-        }
-      } else {
-        const fileName = `vade-backup-${timestampSlug}.json`;
-        savedLabel = fileName;
-        if (isNativeAndroid()) {
-          const session = await openNativeChunkedWriteSession();
-          try {
-            stats = await streamSerializeVadeBackupToSink(
-              snapshotCore,
-              async (chunk) => {
-                await session.write(chunk);
-              },
-              streamOptions
-            );
-            const saved = await session.commitAsDocument(fileName, 'application/json');
-            savedLabel = saved.fileName || fileName;
-          } catch (err) {
-            await session.abort();
-            throw err;
-          }
-        } else {
-          const parts: BlobPart[] = [];
+      if (isNativeAndroid()) {
+        const session = await openNativeChunkedWriteSession();
+        try {
           stats = await streamSerializeVadeBackupToSink(
             snapshotCore,
-            (chunk) => {
-              const copy = new Uint8Array(chunk.byteLength);
-              copy.set(chunk);
-              parts.push(copy.buffer);
+            async (chunk) => {
+              await session.write(chunk);
             },
             streamOptions
           );
-          const blob = new Blob(parts, { type: 'application/json;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = fileName;
-          a.rel = 'noopener';
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
+          const saved = await session.commitAsDocument(fileName, 'application/json');
+          savedLabel = saved.fileName || fileName;
+        } catch (err) {
+          await session.abort();
+          throw err;
         }
+      } else {
+        const parts: BlobPart[] = [];
+        stats = await streamSerializeVadeBackupToSink(
+          snapshotCore,
+          (chunk) => {
+            const copy = new Uint8Array(chunk.byteLength);
+            copy.set(chunk);
+            parts.push(copy.buffer);
+          },
+          streamOptions
+        );
+        const blob = new Blob(parts, { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
       }
 
       const actionVerb = isNativeAndroid() ? 'Saved backup to' : 'Downloaded';
       if (includeSearchIndex) {
         if (stats.exportedIndexPages > 0) {
           setSuccessMsg(
-            `${actionVerb} ${savedLabel} (${formatFileSize(stats.bytesWritten)} · ${stats.exportedIndexPages.toLocaleString()} indexed pp. across ${stats.exportedIndexBooks} textbook${stats.exportedIndexBooks === 1 ? '' : 's'}).`
+            `${actionVerb} ${savedLabel} (with ${stats.exportedIndexPages.toLocaleString()} indexed pp. across ${stats.exportedIndexBooks} textbook${stats.exportedIndexBooks === 1 ? '' : 's'}).`
           );
         } else {
           setSuccessMsg(
-            `${actionVerb} ${savedLabel} (${formatFileSize(stats.bytesWritten)}). No offline search index pages existed yet, so only workspace data was bundled.`
+            `${actionVerb} ${savedLabel}. No offline search index pages existed yet, so none were bundled.`
           );
         }
       } else {
@@ -385,14 +350,11 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     }
   };
 
-  const handleLoadBackupInput = async (
-    input: string | Uint8Array | ArrayBuffer,
-    fileName: string
-  ) => {
+  const handleLoadBackupText = (text: string, fileName: string) => {
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const payload = await parseAndValidateVadeBackupInput(input);
+      const payload = parseAndValidateVadeBackup(text);
       setPendingPayload(payload);
       setPendingFileName(fileName);
     } catch (err) {
@@ -407,17 +369,22 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       setErrorMsg(null);
       setSuccessMsg(null);
       try {
-        const picked = await pickBackupBytesViaNativeSaf((pct) =>
-          setExportProgressLabel(`Reading backup (${pct}%)…`)
-        );
-        await handleLoadBackupInput(picked.bytes, picked.fileName);
+        const picked = await pickBackupBytesViaNativeSaf();
+        if (isGzipHeaderBytes(picked.bytes)) {
+          setErrorMsg(
+            'This is a compressed Search Index Backup (.vade-index.gz). Open the Search Index & Storage tab and use Restore Index instead.'
+          );
+          setPendingPayload(null);
+          return;
+        }
+        const content = new TextDecoder('utf-8').decode(picked.bytes);
+        handleLoadBackupText(content, picked.fileName);
       } catch (err) {
         if (!isUserCancelledSafError(err)) {
           setErrorMsg(err instanceof Error ? err.message : 'Could not open backup file.');
         }
       } finally {
         setBusy(false);
-        setExportProgressLabel(null);
       }
       return;
     }
@@ -460,7 +427,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setIndexProgressLabel('Exporting search index…');
     try {
       const now = Date.now();
-      const timestampSlug = formatBackupTimestampSlug(now);
+      const dateStamp = new Date(now).toISOString().slice(0, 10);
 
       if (isNativeAndroid()) {
         const session = await openNativeChunkedWriteSession();
@@ -486,7 +453,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             setErrorMsg('No indexed textbook pages found to export yet. Run Index All Books first.');
             return;
           }
-          const fileName = `vade-search-index-${timestampSlug}${stats.extension}`;
+          const fileName = `vade-search-index-${dateStamp}${stats.extension}`;
           const cleanMime = stats.mimeType.split(';')[0].trim() || 'application/octet-stream';
           const saved = await session.commitAsDocument(fileName, cleanMime);
           setSuccessMsg(
@@ -518,7 +485,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           setErrorMsg('No indexed textbook pages found to export yet. Run Index All Books first.');
           return;
         }
-        const fileName = `vade-search-index-${timestampSlug}${stats.extension}`;
+        const fileName = `vade-search-index-${dateStamp}${stats.extension}`;
         triggerWebBinaryDownload(fileName, chunks, stats.mimeType);
         setSuccessMsg(
           `Downloaded ${fileName} (${stats.exportedPages.toLocaleString()} pp. across ${stats.exportedBooks} book${stats.exportedBooks === 1 ? '' : 's'}).`
@@ -780,24 +747,29 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
           </div>
         </div>
 
-        {/* Hidden file input for web workspace restore (.json or .vade.json.gz) */}
+        {/* Hidden file input for web JSON workspace restore */}
         <input
           ref={fileInputRef}
           type="file"
-          accept=".json,.gz,.vade.json.gz,application/json,application/gzip,application/x-gzip,*/*"
+          accept=".json,application/json"
           className="hidden"
           onChange={async (e) => {
             const file = e.target.files?.[0];
             e.target.value = '';
             if (!file) return;
-            setBusy(true);
             try {
-              const buf = await file.arrayBuffer();
-              await handleLoadBackupInput(buf, file.name);
+              const headerBuf = await file.slice(0, 2).arrayBuffer();
+              if (isGzipHeaderBytes(new Uint8Array(headerBuf))) {
+                setErrorMsg(
+                  'This is a compressed Search Index Backup (.vade-index.gz). Open the Search Index & Storage tab and use Restore Index instead.'
+                );
+                setPendingPayload(null);
+                return;
+              }
+              const text = await readFileAsUtf8Text(file);
+              handleLoadBackupText(text, file.name);
             } catch (err) {
               setErrorMsg(err instanceof Error ? err.message : 'Failed to read backup file.');
-            } finally {
-              setBusy(false);
             }
           }}
         />
@@ -859,7 +831,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
               <section className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white">
-                    Workspace Backup (.json / .vade.json.gz)
+                    Workspace Backup (.json)
                   </h3>
                   {lastBackupAt && (
                     <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
@@ -872,29 +844,15 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                   (including diagram occlusion images). Original PDF files stay on your device.
                 </p>
 
-                <div className="space-y-1">
-                  <label className="flex items-center gap-2 min-h-[40px] text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white cursor-pointer">
-                    <input
-                      type="checkbox"
-                      data-testid="include-search-index-checkbox"
-                      checked={includeSearchIndex}
-                      onChange={(e) => setIncludeSearchIndex(e.target.checked)}
-                      className="rounded border-slate-300 text-[#1E4D45] focus:ring-[#1E4D45]"
-                    />
-                    <span>Include offline search index (compressed .vade.json.gz)</span>
-                  </label>
-                  {includeSearchIndex && (
-                    <p className="pl-6 text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
-                      {totalIndexedPages > 0
-                        ? `Bundles ${totalIndexedPages.toLocaleString()} indexed pp. across ${
-                            books.filter(
-                              (b) => (storageHealth?.indexStatsByBook[b.id]?.total ?? 0) > 0
-                            ).length
-                          } textbook(s) into a compressed .vade.json.gz archive.`
-                        : 'No indexed textbook pages found yet — run Index All Books in Search Index & Storage first to include search text.'}
-                    </p>
-                  )}
-                </div>
+                <label className="flex items-center gap-2 min-h-[40px] text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSearchIndex}
+                    onChange={(e) => setIncludeSearchIndex(e.target.checked)}
+                    className="rounded border-slate-300 text-[#1E4D45] focus:ring-[#1E4D45]"
+                  />
+                  <span>Include extracted search text in backup (larger file)</span>
+                </label>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button

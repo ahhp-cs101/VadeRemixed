@@ -2,41 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   estimateUtteranceDurationMs,
-  resolveWebSpeechVoiceAndLang,
+  resolveWebSpeechVoice,
   splitTextIntoSpeechSegments,
-  startHybridSpeechSession,
+  startOfflineSpeechSession,
   stopAllActiveVadeSpeech,
-  type WebVoiceLike,
+  type SpeechStatusSnapshot,
 } from './hybridSpeechEngine.ts';
 import { buildPageSpeechChunks } from './clinicalSpeechNormalizer.ts';
 import { DEFAULT_SPEECH_PREFERENCES } from './speechPreferences.ts';
-
-test('resolveWebSpeechVoiceAndLang honors selected voice and falls back cleanly beyond US English', () => {
-  const voices: WebVoiceLike[] = [
-    { voiceURI: 'uri-es', name: 'Monica', lang: 'es-ES', localService: true },
-    { voiceURI: 'uri-gb-net', name: 'Google UK Network', lang: 'en-GB', localService: false },
-    { voiceURI: 'uri-gb-local', name: 'Daniel', lang: 'en-GB', localService: true },
-  ];
-
-  // 1. User-selected voice wins even if non-US
-  const pickedExplicit = resolveWebSpeechVoiceAndLang(voices, 'uri-es', 'en-US');
-  assert.equal(pickedExplicit.voice?.name, 'Monica');
-  assert.equal(pickedExplicit.lang, 'es-ES');
-
-  // 2. When US English is missing, falls back to local en-GB voice cleanly
-  const pickedFallbackEnglish = resolveWebSpeechVoiceAndLang(voices, null, 'es-ES');
-  assert.equal(pickedFallbackEnglish.voice?.name, 'Daniel');
-  assert.equal(pickedFallbackEnglish.lang, 'en-GB');
-
-  // 3. When only a non-English device locale voice is installed, selects it instead of failing
-  const pickedDeviceOnly = resolveWebSpeechVoiceAndLang(
-    [{ voiceURI: 'uri-es', name: 'Monica', lang: 'es-ES', localService: true }],
-    null,
-    'es-ES'
-  );
-  assert.equal(pickedDeviceOnly.voice?.name, 'Monica');
-  assert.equal(pickedDeviceOnly.lang, 'es-ES');
-});
 
 test('estimateUtteranceDurationMs scales accurately with playback rate and spaced acronyms', () => {
   const text = 'Check S P O 2 and give 250 milligrams.';
@@ -48,19 +21,65 @@ test('estimateUtteranceDurationMs scales accurately with playback rate and space
   assert.ok(dSlow > d1);
 });
 
-test('startHybridSpeechSession applies device voice & pitch, ignores sentence-only boundaries, and restarts on live speed/pitch changes', async () => {
-  const spokenUtterances: Array<{ text: string; rate: number; pitch: number; voiceName?: string }> = [];
+test('resolveWebSpeechVoice prioritizes explicit voiceId, local offline English voices, and falls back across locales', () => {
+  const voices = [
+    {
+      voiceURI: 'cloud-fr',
+      name: 'Cloud French',
+      lang: 'fr-FR',
+      localService: false,
+      default: false,
+    },
+    {
+      voiceURI: 'local-de',
+      name: 'Local German',
+      lang: 'de-DE',
+      localService: true,
+      default: false,
+    },
+    {
+      voiceURI: 'local-en-gb',
+      name: 'Daniel',
+      lang: 'en-GB',
+      localService: true,
+      default: false,
+    },
+  ] as unknown as SpeechSynthesisVoice[];
+
+  // Auto-picks local English over cloud or non-English
+  assert.equal(resolveWebSpeechVoice(voices, null)?.voiceURI, 'local-en-gb');
+  // Explicit voice selection wins
+  assert.equal(resolveWebSpeechVoice(voices, 'local-de')?.voiceURI, 'local-de');
+  // Missing explicit ID falls back cleanly instead of returning null
+  assert.equal(resolveWebSpeechVoice(voices, 'non-existent-id')?.voiceURI, 'local-en-gb');
+  // Non-English-only device still returns an available local voice
+  const nonEnOnly = voices.slice(0, 2);
+  assert.equal(resolveWebSpeechVoice(nonEnOnly, null)?.voiceURI, 'local-de');
+});
+
+test('startOfflineSpeechSession applies voice + pitch + rate, ignores sentence boundaries, and restarts from current word on live rate/pitch change', async () => {
+  const spokenUtterances: Array<{
+    text: string;
+    rate: number;
+    pitch: number;
+    voiceURI?: string;
+  }> = [];
   let cancelCount = 0;
 
-  const ukVoice = { voiceURI: 'uk-voice', name: 'Daniel', lang: 'en-GB', localService: true, default: false };
-  const auVoice = { voiceURI: 'au-voice', name: 'Karen', lang: 'en-AU', localService: true, default: false };
+  const mockVoiceA = {
+    voiceURI: 'offline-uk',
+    name: 'English UK Offline',
+    lang: 'en-GB',
+    localService: true,
+    default: false,
+  } as unknown as SpeechSynthesisVoice;
 
   class MockUtterance {
     text: string;
     rate = 1;
     pitch = 1;
     lang = '';
-    voice: WebVoiceLike | null = null;
+    voice: SpeechSynthesisVoice | null = null;
     onstart: (() => void) | null = null;
     onboundary: ((ev: { name?: string; charIndex: number }) => void) | null = null;
     onend: (() => void) | null = null;
@@ -83,15 +102,16 @@ test('startHybridSpeechSession applies device voice & pitch, ignores sentence-on
     speechSynthesis: {
       speaking: false,
       pending: false,
+      paused: false,
       getVoices() {
-        return [ukVoice, auVoice];
+        return [mockVoiceA];
       },
       speak(utt: MockUtterance) {
         spokenUtterances.push({
           text: utt.text,
           rate: utt.rate,
           pitch: utt.pitch,
-          voiceName: utt.voice?.name,
+          voiceURI: utt.voice?.voiceURI,
         });
         this.speaking = true;
         queueMicrotask(() => {
@@ -136,13 +156,13 @@ test('startHybridSpeechSession applies device voice & pitch, ignores sentence-on
     const chunks = buildPageSpeechChunks(1, tokens);
     const seenWords: number[] = [];
 
-    const session = startHybridSpeechSession({
+    const session = startOfflineSpeechSession({
       chunks,
       prefs: {
         ...DEFAULT_SPEECH_PREFERENCES,
-        voiceId: 'au-voice',
+        voiceId: 'offline-uk',
+        pitch: 1.15,
         rate: 1.0,
-        pitch: 1.1,
       },
       callbacks: {
         onWordChange: (_pg, idx) => {
@@ -153,15 +173,15 @@ test('startHybridSpeechSession applies device voice & pitch, ignores sentence-on
 
     await new Promise((r) => setTimeout(r, 35));
     assert.ok(seenWords.includes(4), `expected word index 4 in ${JSON.stringify(seenWords)}`);
-    assert.equal(spokenUtterances[0].voiceName, 'Karen');
-    assert.equal(spokenUtterances[0].pitch, 1.1);
+    assert.equal(spokenUtterances[0].pitch, 1.15);
+    assert.equal(spokenUtterances[0].voiceURI, 'offline-uk');
 
-    // Updating speed & pitch mid-sentence immediately re-speaks sliced remaining words
+    // Updating speed & pitch mid-sentence must immediately re-speak sliced remaining words
     session.updatePreferences({
       ...DEFAULT_SPEECH_PREFERENCES,
-      voiceId: 'uk-voice',
-      rate: 1.75,
+      voiceId: 'offline-uk',
       pitch: 0.9,
+      rate: 1.75,
     });
 
     await new Promise((r) => setTimeout(r, 45));
@@ -169,7 +189,6 @@ test('startHybridSpeechSession applies device voice & pitch, ignores sentence-on
     assert.equal(spokenUtterances.length, 2);
     assert.equal(spokenUtterances[1].rate, 1.75);
     assert.equal(spokenUtterances[1].pitch, 0.9);
-    assert.equal(spokenUtterances[1].voiceName, 'Daniel');
     assert.match(spokenUtterances[1].text, /^sepsis shock\.$/);
 
     session.stop();
@@ -190,6 +209,46 @@ test('startHybridSpeechSession applies device voice & pitch, ignores sentence-on
     }
     if (prevNav !== undefined) {
       Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true });
+    }
+  }
+});
+
+test('startOfflineSpeechSession reports unavailableReason cleanly when browser lacks speechSynthesis', async () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      location: { origin: 'https://localhost' },
+    },
+    configurable: true,
+  });
+
+  try {
+    const chunks = buildPageSpeechChunks(1, [{ text: 'Check airway.', isBodyContent: true }]);
+    const snapshots: SpeechStatusSnapshot[] = [];
+
+    const session = startOfflineSpeechSession({
+      chunks,
+      prefs: DEFAULT_SPEECH_PREFERENCES,
+      callbacks: {
+        onStatusChange: (snap) => snapshots.push(snap),
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    const last = snapshots[snapshots.length - 1];
+    assert.equal(last?.status, 'idle');
+    assert.ok(last?.unavailableReason);
+    session.stop();
+  } finally {
+    stopAllActiveVadeSpeech();
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
     }
   }
 });

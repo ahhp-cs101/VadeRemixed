@@ -140,7 +140,6 @@ import { ReaderFocusRuler } from './reader/ReaderFocusRuler';
 import { ReaderPdfBionicOverlay } from './reader/ReaderPdfBionicOverlay';
 import { ReaderPdfWordGlowOverlay } from './reader/ReaderPdfWordGlowOverlay';
 import { ReaderWordPacerDock } from './reader/ReaderWordPacerDock';
-import { ReaderSpeechRuleModal } from './reader/ReaderSpeechRuleModal';
 import {
   ReaderCardComposerModal,
   ReaderCompleteSectionModal,
@@ -187,12 +186,11 @@ import {
 import {
   openAndroidTtsSettings,
   speakClinicalPassage,
-  startHybridSpeechSession,
+  startOfflineSpeechSession,
   stopAllActiveVadeSpeech,
   type SpeechEngineSource,
   type SpeechPlaybackStatus,
   type SpeechSessionHandle,
-  type SpeechUnavailableInfo,
 } from '../lib/hybridSpeechEngine';
 import { extractPdfPageReflowContent } from '../lib/pdfReaderEngine';
 import { extractReflowPageWordTokens } from '../lib/pdfReflowEngine';
@@ -469,9 +467,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     [wordPacer, effectiveWordPacerChunkSize]
   );
   const [speechActiveSource, setSpeechActiveSource] = useState<SpeechEngineSource | null>(null);
+  const [speechUnavailableNotice, setSpeechUnavailableNotice] = useState<{
+    message: string;
+    canOpenAndroidSettings: boolean;
+  } | null>(null);
   const [isSpeakingSelection, setIsSpeakingSelection] = useState<boolean>(false);
-  const [showSpeechRuleModal, setShowSpeechRuleModal] = useState<boolean>(false);
-  const [speechRuleInitialTerm, setSpeechRuleInitialTerm] = useState<string>('');
   const speechSessionRef = useRef<SpeechSessionHandle | null>(null);
   const speechSessionChunksRef = useRef<SpeechSentenceChunk[]>([]);
   const speechSessionChunkIdxRef = useRef<number>(0);
@@ -748,8 +748,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     id: number;
     text: string;
     canUndo?: boolean;
-    actionLabel?: string;
-    onAction?: () => void;
   } | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const [activeAnnotNoteId, setActiveAnnotNoteId] = useState<string | null>(null);
@@ -1020,31 +1018,19 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     setChromeActivityNonce((n) => n + 1);
   }, []);
 
-  const flashNotice = useCallback(
-    (
-      msg: string,
-      opts?: { canUndo?: boolean; actionLabel?: string; onAction?: () => void }
-    ) => {
-      const id = Date.now() + Math.random();
-      setStatusNotice({
-        id,
-        text: msg,
-        canUndo: opts?.canUndo,
-        actionLabel: opts?.actionLabel,
-        onAction: opts?.onAction,
-      });
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
-      noticeTimerRef.current = window.setTimeout(
-        () => {
-          setStatusNotice((prev) => (prev?.id === id ? null : prev));
-        },
-        opts?.actionLabel ? 6500 : opts?.canUndo ? 4200 : 3400
-      );
-    },
-    []
-  );
+  const flashNotice = useCallback((msg: string, opts?: { canUndo?: boolean }) => {
+    const id = Date.now() + Math.random();
+    setStatusNotice({ id, text: msg, canUndo: opts?.canUndo });
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(
+      () => {
+        setStatusNotice((prev) => (prev?.id === id ? null : prev));
+      },
+      opts?.canUndo ? 4200 : 3400
+    );
+  }, []);
 
   const applyAnnotationHistoryMutation = useCallback(
     (action: AnnotationHistoryAction, direction: 'undo' | 'redo') => {
@@ -1749,6 +1735,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       preferLastChunk = false
     ) => {
       const runNonce = ++speechRunNonceRef.current;
+      setSpeechUnavailableNotice(null);
       stopSelectionSpeech();
       setPacerIsPlaying(false);
       if (speechSessionRef.current) {
@@ -1818,7 +1805,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       speechFallbackNotifiedRef.current = false;
 
       const pageTopic = findTopicForPage(bookTopicsRef.current, scanPg, activeTopicId)?.title;
-      const session = startHybridSpeechSession({
+      const session = startOfflineSpeechSession({
         chunks,
         startChunkIndex: startChunkIdx,
         prefs,
@@ -1832,7 +1819,13 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
             setSpeechStatus(snap.status);
             setSpeechActiveSource(snap.source);
             speechSessionChunkIdxRef.current = snap.chunkIndex;
-            if (snap.fallbackNotice && !speechFallbackNotifiedRef.current) {
+            if (snap.unavailableReason) {
+              speechSessionRef.current = null;
+              setSpeechUnavailableNotice({
+                message: snap.unavailableReason,
+                canOpenAndroidSettings: Boolean(snap.canOpenAndroidSettings),
+              });
+            } else if (snap.fallbackNotice && !speechFallbackNotifiedRef.current) {
               speechFallbackNotifiedRef.current = true;
               flashNotice(snap.fallbackNotice);
             }
@@ -1844,23 +1837,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           onChunkStart: (chunk) => {
             if (speechRunNonceRef.current !== runNonce) return;
             speechSessionChunkIdxRef.current = chunk.chunkIndex;
-          },
-          onSpeechUnavailable: (info: SpeechUnavailableInfo) => {
-            if (speechRunNonceRef.current !== runNonce) return;
-            speechSessionRef.current = null;
-            setSpeechStatus('idle');
-            setSpeechActiveSource(null);
-            flashNotice(
-              info.message,
-              info.platform === 'android'
-                ? {
-                    actionLabel: 'TTS Settings',
-                    onAction: () => {
-                      void openAndroidTtsSettings();
-                    },
-                  }
-                : undefined
-            );
           },
           onSequenceComplete: () => {
             if (speechRunNonceRef.current !== runNonce) return;
@@ -1961,6 +1937,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
       if (nextMode === 'speech') {
         setPacerIsPlaying(false);
       } else {
+        setSpeechUnavailableNotice(null);
         stopDockSpeech();
       }
       updateSpeechPrefs((prev) => ({ ...prev, dockMode: nextMode }));
@@ -1977,6 +1954,7 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         return;
       }
       setPacerIsPlaying(false);
+      setSpeechUnavailableNotice(null);
       stopDockSpeech();
       const selNonce = ++selectionSpeechNonceRef.current;
       setIsSpeakingSelection(true);
@@ -1988,21 +1966,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           title: bookTitleRef.current || book.title,
           subtitle: `Selected passage · p. ${pgNumber}`,
         },
-        onSpeechUnavailable: (info: SpeechUnavailableInfo) => {
+        onUnavailable: (reason) => {
           if (selectionSpeechNonceRef.current !== selNonce) return;
           selectionSpeechSessionRef.current = null;
           setIsSpeakingSelection(false);
-          flashNotice(
-            info.message,
-            info.platform === 'android'
-              ? {
-                  actionLabel: 'TTS Settings',
-                  onAction: () => {
-                    void openAndroidTtsSettings();
-                  },
-                }
-              : undefined
-          );
+          flashNotice(reason);
         },
         onComplete: () => {
           if (selectionSpeechNonceRef.current !== selNonce) return;
@@ -2039,55 +2007,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
     }
     selectionSpeechSessionRef.current?.updatePreferences(effectiveSpeechPrefs);
   }, [effectiveSpeechPrefs, pacerCursorStore, startSpeechFromPage]);
-
-  const handleOpenSpeechRuleComposer = useCallback(
-    (explicitTerm?: string) => {
-      let seed = (explicitTerm ?? '').replace(/\s+/g, ' ').trim();
-      if (!seed) {
-        const snap = pacerCursorStore.getSnapshot();
-        const words = pacerPageWordsRef.current.get(snap.activePage);
-        if (words && snap.wordIndex !== null && words[snap.wordIndex]) {
-          seed = words[snap.wordIndex].text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-        }
-      }
-      setSpeechRuleInitialTerm(seed.slice(0, 80));
-      setShowSpeechRuleModal(true);
-      keepChromeAwake();
-    },
-    [keepChromeAwake, pacerCursorStore]
-  );
-
-  const handleSaveSpeechRule = useCallback(
-    (rule: Omit<import('../lib/speechPreferences').CustomPronunciationRule, 'id'>) => {
-      const id = `pron_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      updateSpeechPrefs((prev) => ({
-        ...prev,
-        customPronunciations: [
-          { id, ...rule },
-          ...prev.customPronunciations.filter(
-            (r) =>
-              !(
-                (rule.matchCase ? r.pattern : r.pattern.toLowerCase()) ===
-                  (rule.matchCase ? rule.pattern : rule.pattern.toLowerCase()) &&
-                r.wholeWord === rule.wholeWord
-              )
-          ),
-        ],
-      }));
-      flashNotice(`Saved reading rule: ${rule.pattern}`);
-    },
-    [flashNotice, updateSpeechPrefs]
-  );
-
-  const handleDeleteSpeechRule = useCallback(
-    (ruleId: string) => {
-      updateSpeechPrefs((prev) => ({
-        ...prev,
-        customPronunciations: prev.customPronunciations.filter((r) => r.id !== ruleId),
-      }));
-    },
-    [updateSpeechPrefs]
-  );
 
   const handlePacerSelectWord = useCallback(
     (targetPage: number, wordIndex: number) => {
@@ -4790,19 +4709,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
                 Undo
               </button>
             )}
-            {statusNotice.actionLabel && statusNotice.onAction && (
-              <button
-                type="button"
-                data-testid="notice-action-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  statusNotice.onAction?.();
-                }}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/18 hover:bg-white/28 eink:bg-white eink:text-black eink-dark:bg-black eink-dark:text-white font-semibold text-[11px] shrink-0 transition-colors whitespace-nowrap"
-              >
-                {statusNotice.actionLabel}
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -5386,12 +5292,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
               handleListenSelection(selectionDraft.text, selectionDraft.pageNumber ?? pageNumber);
             }
           }}
-          onAddSpeechRule={() => {
-            const term = selectionDraft.text;
-            stopSelectionSpeech();
-            clearTextSelection();
-            handleOpenSpeechRuleComposer(term);
-          }}
           onCopy={() => {
             const textToCopy = selectionDraft.text;
             clearTextSelection();
@@ -5841,6 +5741,11 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           speechPrefs={effectiveSpeechPrefs}
           speechStatus={speechStatus}
           speechActiveSource={speechActiveSource}
+          speechUnavailableNotice={speechUnavailableNotice}
+          onDismissSpeechUnavailable={() => setSpeechUnavailableNotice(null)}
+          onOpenAndroidTtsSettings={() => {
+            void openAndroidTtsSettings();
+          }}
           onChangeDockMode={handleChangeDockMode}
           onToggleSpeechPlay={handleToggleSpeechPlay}
           onSpeechStepPrev={() => handleSpeechStepSentence(-1)}
@@ -5848,7 +5753,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
           onStepSpeechRate={() =>
             updateSpeechPrefs((prev) => ({ ...prev, rate: stepSpeechRate(prev.rate) }))
           }
-          onOpenRuleComposer={() => handleOpenSpeechRuleComposer(selectionDraft?.text)}
           onTogglePlay={handleTogglePacerPlay}
           onStepPrev={() => stepPacer(-1)}
           onStepNext={() => stepPacer(1)}
@@ -5920,16 +5824,6 @@ export const PdfReaderView: React.FC<PdfReaderViewProps> = ({
         onClose={() => setShowSaveSheet(false)}
         onEmbedAndExportPdf={() => void handleEmbedAndExportPdf()}
         onExportXfdf={() => void handleExportXfdf()}
-      />
-
-      {/* Quick In-Reader Pronunciation Rule Composer */}
-      <ReaderSpeechRuleModal
-        open={showSpeechRuleModal}
-        initialPattern={speechRuleInitialTerm}
-        speechPrefs={effectiveSpeechPrefs}
-        onSaveRule={handleSaveSpeechRule}
-        onDeleteRule={handleDeleteSpeechRule}
-        onClose={() => setShowSpeechRuleModal(false)}
       />
     </div>
   );

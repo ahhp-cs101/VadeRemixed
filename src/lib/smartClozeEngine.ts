@@ -54,7 +54,7 @@ const ANESTHESIA_DRUG_SPAN_RX =
   /\b(?:propofol|etomidate|ketamine|midazolam|dexmedetomidine|thiopental|sevoflurane|desflurane|isoflurane|nitrous oxide|halothane|rocuronium|vecuronium|cisatracurium|atracurium|succinylcholine|suxamethonium|sugammadex|neostigmine|glycopyrrolate|atropine|fentanyl|remifentanil|sufentanil|hydromorphone|morphine|methadone|naloxone|flumazenil|bupivacaine|ropivacaine|lidocaine|lignocaine|mepivacaine|chloroprocaine|tetracaine|epinephrine|adrenaline|norepinephrine|noradrenaline|phenylephrine|ephedrine|vasopressin|dobutamine|milrinone|esmolol|labetalol|nicardipine|clevidipine|nitroglycerin|sodium nitroprusside|dantrolene|ondansetron|dexamethasone|scopolamine|droperidol|heparin|protamine|warfarin|enoxaparin|apixaban|rivaroxaban|dabigatran|clopidogrel|aspirin|cefazolin|vancomycin|amiodarone|adenosine|magnesium sulfate|malignant hyperthermia|laryngospasm|bronchospasm|anaphylaxis|preeclampsia|eclampsia)\b/gi;
 
 export function extractClozeCandidates(rawText: string): ClozeCandidate[] {
-  const text = rawText.replace(/\s+/g, ' ').trim();
+  const text = rawText.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').trim();
   if (text.length < 8) return [];
 
   interface RawSpan {
@@ -150,7 +150,7 @@ export function resolveClozeContextPrefix(
     cleanClozeContextLabel(options?.contextBreadcrumb?.[options.contextBreadcrumb.length - 1]);
   if (!topicLabel) return '';
 
-  const text = rawText.replace(/\s+/g, ' ').trim();
+  const text = rawText.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').trim();
   const textLower = text.toLowerCase();
   const labelLower = topicLabel.toLowerCase();
 
@@ -177,7 +177,7 @@ export function buildClozeCard(
     contextBreadcrumb?: string[];
   }
 ): { front: string; back: string } {
-  const text = rawText.replace(/\s+/g, ' ').trim();
+  const text = rawText.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').trim();
   const contextPrefix = resolveClozeContextPrefix(text, contextOptions);
   const active = candidates
     .filter((c) => selectedIds.has(c.id))
@@ -218,7 +218,7 @@ export function buildStructuredQaCard(
   selectedIds: Set<string>,
   topicTitle?: string
 ): { front: string; back: string } {
-  const text = rawText.replace(/\s+/g, ' ').trim();
+  const text = rawText.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').trim();
   const active = candidates
     .filter((c) => selectedIds.has(c.id))
     .sort((a, b) => b.priority - a.priority);
@@ -275,10 +275,13 @@ export function parseClozeSegments(text: string): ClozeRenderSegment[] {
     if (m.index > lastIndex) {
       segments.push({ kind: 'text', text: text.slice(lastIndex, m.index) });
     }
+    const rawInner = m[2];
+    const hintIdx = rawInner.indexOf('::');
+    const answerText = (hintIdx >= 0 ? rawInner.slice(0, hintIdx) : rawInner).trim();
     segments.push({
       kind: 'cloze',
       clozeIndex: Number(m[1]) || 1,
-      text: m[2].trim(),
+      text: answerText,
     });
     lastIndex = m.index + m[0].length;
   }
@@ -291,7 +294,7 @@ export function parseClozeSegments(text: string): ClozeRenderSegment[] {
 }
 
 export function stripClozeSyntax(text: string): string {
-  return text.replace(/\{\{c\d+::([^}]+)\}\}/gi, '$1');
+  return text.replace(/\{\{c\d+::([^:}]+)(?:::[^}]+)?\}\}/gi, '$1');
 }
 
 export function detectSimilarExistingCards(

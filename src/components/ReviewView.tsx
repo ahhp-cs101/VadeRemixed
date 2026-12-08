@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  PenLine,
   Plus,
   Search,
   Square,
@@ -22,21 +23,18 @@ import {
   resolveReviewShortcutAction,
 } from '../lib/ergonomicsPreferences';
 import { CardDiagramView } from './CardDiagramView';
-import {
-  isClozeCardText,
-  parseClozeSegments,
-  stripClozeSyntax,
-} from '../lib/smartClozeEngine';
+import { isClozeCardText } from '../lib/smartClozeEngine';
+import { markdownToPlainText } from '../lib/clinicalMarkdown';
+import { MarkdownContent } from './MarkdownContent';
+import { MarkdownEditorField } from './MarkdownEditorField';
 import { saveTextFileWithAndroidSafFallback } from '../lib/nativeSafBridge';
 
 import type { EnqueueToastOptions } from '../lib/toastQueue';
 import { loadSpeechPreferences, type SpeechPreferences } from '../lib/speechPreferences';
 import {
-  openAndroidTtsSettings,
   speakClinicalPassage,
   stopAllActiveVadeSpeech,
   type SpeechSessionHandle,
-  type SpeechUnavailableInfo,
 } from '../lib/hybridSpeechEngine';
 
 interface ReviewViewProps {
@@ -45,6 +43,7 @@ interface ReviewViewProps {
   onDeleteCard: (cardId: string) => void;
   onJumpToSource: (bookId: string, pageNumber: number) => void;
   onAddManualCard: (front: string, back: string) => void;
+  onUpdateCard?: (cardId: string, front: string, back: string) => void;
   onOpenSmartCloze?: (initialText?: string) => void;
   onNotify?: (toast: EnqueueToastOptions) => void;
   speechPreferences?: SpeechPreferences;
@@ -99,6 +98,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onDeleteCard,
   onJumpToSource,
   onAddManualCard,
+  onUpdateCard,
   onOpenSmartCloze,
   onNotify,
   speechPreferences,
@@ -117,6 +117,10 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const [manualFront, setManualFront] = useState('');
   const [manualBack, setManualBack] = useState('');
   const [formError, setFormError] = useState('');
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [editFrontDraft, setEditFrontDraft] = useState('');
+  const [editBackDraft, setEditBackDraft] = useState('');
+  const [editError, setEditError] = useState('');
   const [earlyReviewCardId, setEarlyReviewCardId] = useState<string | null>(null);
   const [fallbackNow, setFallbackNow] = useState<number>(() => Date.now());
   const [speakingSection, setSpeakingSection] = useState<'front' | 'back' | null>(null);
@@ -200,20 +204,19 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   useEffect(() => {
     setRevealed(false);
+    setEditingCardId(null);
     stopCardSpeech();
   }, [activeCard?.id, stopCardSpeech]);
 
   useEffect(() => {
-    if (subMode !== 'queue' || showAddForm || shortcutsDisabled) {
+    if (subMode !== 'queue' || showAddForm || editingCardId !== null || shortcutsDisabled) {
       stopCardSpeech();
     }
-  }, [subMode, showAddForm, shortcutsDisabled, stopCardSpeech]);
+  }, [subMode, showAddForm, editingCardId, shortcutsDisabled, stopCardSpeech]);
 
   useEffect(() => {
     setArchiveVisibleLimit(ARCHIVE_PAGE_STEP);
   }, [subMode, deferredSearchQuery]);
-
-  const [ttsPrompt, setTtsPrompt] = useState<SpeechUnavailableInfo | null>(null);
 
   const speakCardSection = useCallback(
     (section: 'front' | 'back') => {
@@ -223,7 +226,6 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         return;
       }
       stopCardSpeech();
-      setTtsPrompt(null);
       const runNonce = ++speechRunNonceRef.current;
       const rawText = section === 'front' ? activeCard.front : activeCard.back;
       const shouldMaskCloze = section === 'front' && !revealed;
@@ -233,19 +235,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         pageNumber: activeCard.pageNumber,
         prefs: effectiveSpeechPrefs,
         maskCloze: shouldMaskCloze,
+        stripMarkdown: true,
         mediaContext: {
           title: activeCard.topicTitle || 'Spaced Recall',
           subtitle: activeCard.bookTitle || 'Clinical Flashcard',
         },
-        onSpeechUnavailable: (info) => {
+        onUnavailable: (reason) => {
           if (speechRunNonceRef.current !== runNonce) return;
           speechSessionRef.current = null;
           setSpeakingSection(null);
-          setTtsPrompt(info);
-          onNotify?.({
-            tone: 'warning',
-            message: info.message,
-          });
+          onNotify?.({ message: reason, tone: 'warning' });
         },
         onComplete: () => {
           if (speechRunNonceRef.current !== runNonce) return;
@@ -280,15 +279,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       pageNumber: activeCard.pageNumber,
       prefs: effectiveSpeechPrefs,
       maskCloze: true,
+      stripMarkdown: true,
       mediaContext: {
         title: activeCard.topicTitle || 'Spaced Recall',
         subtitle: activeCard.bookTitle || 'Clinical Flashcard',
       },
-      onSpeechUnavailable: (info) => {
+      onUnavailable: (reason) => {
         if (speechRunNonceRef.current !== runNonce) return;
         speechSessionRef.current = null;
         setSpeakingSection(null);
-        setTtsPrompt(info);
+        onNotify?.({ message: reason, tone: 'warning' });
       },
       onComplete: () => {
         if (speechRunNonceRef.current !== runNonce) return;
@@ -299,6 +299,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   }, [
     activeCard,
     effectiveSpeechPrefs,
+    onNotify,
     shortcutsDisabled,
     showAddForm,
     subMode,
@@ -341,7 +342,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   // Desktop & Bluetooth keyboard ergonomics: Space/Enter reveal, 1-4 FSRS grading, S open source, Z/Ctrl+Z undo
   useEffect(() => {
-    if (shortcutsDisabled || subMode !== 'queue' || showAddForm) return;
+    if (shortcutsDisabled || subMode !== 'queue' || showAddForm || editingCardId !== null) return;
     const undoAvailable = Boolean(canUndoGrade && onUndoGrade);
     if (!activeCard && !undoAvailable) return;
 
@@ -383,6 +384,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     shortcutsDisabled,
     subMode,
     showAddForm,
+    editingCardId,
     activeCard,
     revealed,
     canUndoGrade,
@@ -392,11 +394,23 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     stopCardSpeech,
   ]);
 
+  const formatExportField = (label: string, raw: string) => {
+    const normalized = raw.replace(/\r\n?/g, '\n').trim();
+    if (!normalized.includes('\n')) {
+      return `- **${label}:** ${normalized}`;
+    }
+    return [
+      `- **${label}:**`,
+      '',
+      ...normalized.split('\n').map((line) => (line.length > 0 ? `  ${line}` : '')),
+    ].join('\n');
+  };
+
   const handleExportMarkdown = () => {
     const md = cards
       .map(
         (c) =>
-          `### ${c.topicTitle} (${c.bookTitle}, p. ${c.pageNumber})\n- **Prompt:** ${c.front}\n- **Answer:** ${c.back}\n`
+          `### ${c.topicTitle} (${c.bookTitle}, p. ${c.pageNumber})\n${formatExportField('Prompt', c.front)}\n${formatExportField('Answer', c.back)}\n`
       )
       .join('\n');
     const fileName = `vade_clinical_pearls_${new Date().toISOString().slice(0, 10)}.md`;
@@ -530,44 +544,36 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               </button>
             </div>
           </div>
-          <div>
-            <label
-              htmlFor="manual-card-front"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
-            >
-              Clinical Question / Cue
-            </label>
-            <textarea
-              id="manual-card-front"
-              rows={2}
-              value={manualFront}
-              onChange={(e) => {
-                setManualFront(e.target.value);
-                setFormError('');
-              }}
-              placeholder="e.g. Initial dantrolene bolus dose in suspected malignant hyperthermia?"
-              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/40 dark:focus:ring-[#4DA897]/40 eink:focus:ring-black eink-dark:focus:ring-white"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="manual-card-back"
-              className="block text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
-            >
-              Answer / Mechanism
-            </label>
-            <textarea
-              id="manual-card-back"
-              rows={3}
-              value={manualBack}
-              onChange={(e) => {
-                setManualBack(e.target.value);
-                setFormError('');
-              }}
-              placeholder="e.g. 2.5 mg/kg IV rapid push, repeating every 5–10 min until EtCO2 and rigidity resolve."
-              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 eink:placeholder:text-neutral-600 eink-dark:placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/40 dark:focus:ring-[#4DA897]/40 eink:focus:ring-black eink-dark:focus:ring-white"
-            />
-          </div>
+          <MarkdownEditorField
+            id="manual-card-front"
+            label="Clinical Question / Cue (Markdown, Cloze & Tables)"
+            allowClozeInsert
+            rows={3}
+            value={manualFront}
+            onChange={(val) => {
+              setManualFront(val);
+              setFormError('');
+            }}
+            dataTestId="manual-card-front-input"
+            placeholder="e.g. Initial dantrolene bolus dose in suspected malignant hyperthermia? (or tap Table)"
+            previewVariant="card-front"
+            previewClozeMode="masked"
+          />
+          <MarkdownEditorField
+            id="manual-card-back"
+            label="Answer / Mechanism (Markdown & Tables)"
+            allowClozeInsert
+            rows={4}
+            value={manualBack}
+            onChange={(val) => {
+              setManualBack(val);
+              setFormError('');
+            }}
+            dataTestId="manual-card-back-input"
+            placeholder="e.g. **2.5 mg/kg IV** rapid push, repeating every 5–10 min—or insert a comparison table."
+            previewVariant="card-back"
+            previewClozeMode="revealed"
+          />
           {formError && (
             <p className="text-xs font-medium text-rose-600 dark:text-rose-400 eink:text-black eink-dark:text-white">
               {formError}
@@ -594,6 +600,23 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     {activeCard.bookTitle} · {activeCard.topicTitle}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {onUpdateCard && editingCardId !== activeCard.id && (
+                      <button
+                        type="button"
+                        data-testid="review-edit-card-btn"
+                        onClick={() => {
+                          setEditingCardId(activeCard.id);
+                          setEditFrontDraft(activeCard.front);
+                          setEditBackDraft(activeCard.back);
+                          setEditError('');
+                        }}
+                        aria-label="Edit flashcard Markdown"
+                        className="inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]"
+                      >
+                        <PenLine className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid="review-listen-front-btn"
@@ -631,123 +654,151 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   </div>
                 </div>
 
-                {ttsPrompt && (
-                  <div
-                    role="alert"
-                    data-testid="review-tts-setup-banner"
-                    className="mt-4 rounded-xl border border-amber-300 dark:border-amber-700/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-amber-50/80 dark:bg-amber-950/30 eink:bg-white eink-dark:bg-black px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                {editingCardId === activeCard.id && onUpdateCard ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (editFrontDraft.trim().length < 2 || editBackDraft.trim().length < 2) {
+                        setEditError('Enter both a front prompt and back answer.');
+                        return;
+                      }
+                      onUpdateCard(activeCard.id, editFrontDraft, editBackDraft);
+                      setEditingCardId(null);
+                      setEditError('');
+                      onNotify?.({ tone: 'success', message: 'Flashcard updated.' });
+                    }}
+                    className="mt-5 space-y-4"
                   >
-                    <span className="text-xs font-medium text-amber-950 dark:text-amber-100 eink:text-black eink-dark:text-white">
-                      {ttsPrompt.message}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {ttsPrompt.platform === 'android' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void openAndroidTtsSettings();
-                          }}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold whitespace-nowrap"
-                        >
-                          Open Android TTS Settings
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setTtsPrompt(null)}
-                        className="min-h-[36px] px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Front (supports both standard prompts and native {{c1::...}} Cloze Deletions) */}
-                <div className="mt-5 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-400">
-                      {isClozeCardText(activeCard.front) ? 'Cloze Recall' : 'Prompt'}
-                      {activeCard.lapses >= 2 ? ` · ${activeCard.lapses} lapses` : ''}
-                      {isEarlyReview && nextUpcomingMinutes !== null
-                        ? ` · Early learning review (due in ${nextUpcomingMinutes}m)`
-                        : ''}
-                    </p>
-                    {isEarlyReview && (
-                      <button
-                        type="button"
-                        data-testid="review-exit-early-btn"
-                        onClick={() => setEarlyReviewCardId(null)}
-                        className="text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
-                      >
-                        Wait until due
-                      </button>
-                    )}
-                  </div>
-                  <p
-                    data-testid="review-card-front"
-                    className="mt-2 font-display text-xl sm:text-2xl leading-snug text-[#14191F] dark:text-[#F1F5F9] eink:text-black eink-dark:text-white break-words"
-                  >
-                    {isClozeCardText(activeCard.front)
-                      ? parseClozeSegments(activeCard.front).map((seg, idx) =>
-                          seg.kind === 'cloze' ? (
-                            <span
-                              key={idx}
-                              data-testid={revealed ? 'cloze-revealed-blank' : 'cloze-hidden-blank'}
-                              className={`inline-block mx-0.5 px-2 py-0.5 rounded-lg font-mono-num text-[0.88em] font-semibold ${
-                                revealed
-                                  ? 'bg-[#1E4D45]/15 dark:bg-[#4DA897]/25 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
-                                  : 'bg-slate-200/80 dark:bg-[#232C37] eink:bg-neutral-200 eink-dark:bg-neutral-800 text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white'
-                              }`}
-                            >
-                              {revealed ? seg.text : '[ … ]'}
-                            </span>
-                          ) : (
-                            <React.Fragment key={idx}>{seg.text}</React.Fragment>
-                          )
-                        )
-                      : activeCard.front}
-                  </p>
-                </div>
-
-                {/* Optional Snipped Diagram / Table with Interactive Image Occlusion */}
-                {(activeCard.imageBlobId || activeCard.imageDataUrl) && (
-                  <CardDiagramView card={activeCard} revealedAll={revealed} />
-                )}
-
-                {/* Revealed Clinical Answer */}
-                {revealed && (
-                  <div
-                    data-testid="review-answer-section"
-                    className="mt-6 pt-6 border-t border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white min-w-0"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold">
-                        Clinical Answer
+                    <MarkdownEditorField
+                      compact
+                      allowClozeInsert
+                      rows={3}
+                      label="Prompt (Markdown, Cloze & Tables)"
+                      value={editFrontDraft}
+                      onChange={(val) => {
+                        setEditFrontDraft(val);
+                        setEditError('');
+                      }}
+                      previewVariant="card-front"
+                      previewClozeMode="masked"
+                    />
+                    <MarkdownEditorField
+                      compact
+                      allowClozeInsert
+                      rows={4}
+                      label="Answer (Markdown & Tables)"
+                      value={editBackDraft}
+                      onChange={(val) => {
+                        setEditBackDraft(val);
+                        setEditError('');
+                      }}
+                      previewVariant="card-back"
+                      previewClozeMode="revealed"
+                    />
+                    {editError && (
+                      <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                        {editError}
                       </p>
+                    )}
+                    <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
-                        data-testid="review-listen-back-btn"
-                        onClick={() => speakCardSection('back')}
-                        aria-label={speakingSection === 'back' ? 'Stop reading answer aloud' : 'Read clinical answer aloud'}
-                        className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
-                          speakingSection === 'back'
-                            ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
-                            : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
-                        }`}
+                        onClick={() => setEditingCardId(null)}
+                        className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:underline"
                       >
-                        {speakingSection === 'back' ? (
-                          <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        )}
-                        <span>{speakingSection === 'back' ? 'Stop' : 'Read Answer'}</span>
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="review-save-edit-btn"
+                        className="min-h-[40px] px-4 rounded-xl bg-[#1E4D45] dark:bg-[#4DA897] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold"
+                      >
+                        Save Changes
                       </button>
                     </div>
-                    <p className="mt-2 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 eink:text-black eink-dark:text-white whitespace-pre-wrap break-words">
-                      {activeCard.back}
-                    </p>
-                  </div>
+                  </form>
+                ) : (
+                  <>
+                    {/* Front (supports Markdown, GFM tables, and {{c1::...}} Cloze Deletions) */}
+                    <div className="mt-5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-slate-400 dark:text-slate-500 eink:text-neutral-700 eink-dark:text-neutral-400">
+                          {isClozeCardText(activeCard.front) ? 'Cloze Recall' : 'Prompt'}
+                          {activeCard.lapses >= 2 ? ` · ${activeCard.lapses} lapses` : ''}
+                          {isEarlyReview && nextUpcomingMinutes !== null
+                            ? ` · Early learning review (due in ${nextUpcomingMinutes}m)`
+                            : ''}
+                        </p>
+                        {isEarlyReview && (
+                          <button
+                            type="button"
+                            data-testid="review-exit-early-btn"
+                            onClick={() => setEarlyReviewCardId(null)}
+                            className="text-xs font-medium text-slate-500 dark:text-slate-400 eink:text-black eink-dark:text-white hover:underline"
+                          >
+                            Wait until due
+                          </button>
+                        )}
+                      </div>
+                      <MarkdownContent
+                        data-testid="review-card-front"
+                        text={activeCard.front}
+                        variant="card-front"
+                        clozeMode={
+                          isClozeCardText(activeCard.front)
+                            ? revealed
+                              ? 'revealed'
+                              : 'masked'
+                            : 'none'
+                        }
+                        includeClozeTestIds
+                        className="mt-2"
+                      />
+                    </div>
+
+                    {/* Optional Snipped Diagram / Table with Interactive Image Occlusion */}
+                    {(activeCard.imageBlobId || activeCard.imageDataUrl) && (
+                      <CardDiagramView card={activeCard} revealedAll={revealed} />
+                    )}
+
+                    {/* Revealed Clinical Answer */}
+                    {revealed && (
+                      <div
+                        data-testid="review-answer-section"
+                        className="mt-6 pt-6 border-t border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white min-w-0"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-[#1E4D45] dark:text-[#66BFAF] eink:text-black eink-dark:text-white eink:font-semibold eink-dark:font-semibold">
+                            Clinical Answer
+                          </p>
+                          <button
+                            type="button"
+                            data-testid="review-listen-back-btn"
+                            onClick={() => speakCardSection('back')}
+                            aria-label={speakingSection === 'back' ? 'Stop reading answer aloud' : 'Read clinical answer aloud'}
+                            className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                              speakingSection === 'back'
+                                ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-black eink-dark:border-white bg-[#1E4D45]/[0.08] dark:bg-[#4DA897]/20 eink:bg-black eink-dark:bg-white text-[#1E4D45] dark:text-[#7CD0BF] eink:text-white eink-dark:text-black'
+                                : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#1B222B]'
+                            }`}
+                          >
+                            {speakingSection === 'back' ? (
+                              <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{speakingSection === 'back' ? 'Stop' : 'Read Answer'}</span>
+                          </button>
+                        </div>
+                        <MarkdownContent
+                          text={activeCard.back}
+                          variant="card-back"
+                          clozeMode="revealed"
+                          className="mt-2"
+                        />
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -924,12 +975,18 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-num">p. {card.pageNumber}</span>
                       </div>
-                      <p className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white break-words">
-                        {stripClozeSyntax(card.front)}
-                      </p>
-                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200 leading-relaxed break-words">
-                        {stripClozeSyntax(card.back)}
-                      </p>
+                      <MarkdownContent
+                        text={card.front}
+                        variant="compact"
+                        clozeMode="revealed"
+                        className="mt-1.5 font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
+                      />
+                      <MarkdownContent
+                        text={card.back}
+                        variant="compact"
+                        clozeMode="revealed"
+                        className="mt-1.5 text-slate-600 dark:text-slate-300 eink:text-neutral-900 eink-dark:text-neutral-200"
+                      />
                       {(card.imageBlobId || card.imageDataUrl) && (
                         <CardDiagramView card={card} compact />
                       )}
@@ -949,7 +1006,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteCard(card.id)}
-                        aria-label={`Delete card "${card.front}"`}
+                        aria-label={`Delete card "${markdownToPlainText(card.front)}"`}
                         className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 eink:text-black eink-dark:text-white hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#1D252F] eink:hover:bg-neutral-100 eink-dark:hover:bg-neutral-900"
                       >
                         <Trash2 className="w-4 h-4" />

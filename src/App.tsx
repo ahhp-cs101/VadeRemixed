@@ -756,6 +756,8 @@ export default function App() {
                         onOpenLocation={workspace.handleOpenBook}
                         onCreateCardFromEntry={workspace.handleCreateCardFromNotebookEntry}
                         onOpenSmartClozeFromEntry={handleOpenSmartClozeFromEntry}
+                        onAddAnnotation={workspace.handleAddAnnotation}
+                        onUpdateAnnotation={workspace.handleUpdateAnnotation}
                         onDeleteAnnotation={workspace.handleDeleteAnnotation}
                         onNotify={addToast}
                       />
@@ -791,6 +793,7 @@ export default function App() {
                         onDeleteCard={workspace.handleDeleteCard}
                         onJumpToSource={handleJumpToSourceFromReview}
                         onAddManualCard={workspace.handleAddManualCard}
+                        onUpdateCard={workspace.handleUpdateCard}
                         onOpenSmartCloze={handleOpenManualSmartCloze}
                       />
                     </Suspense>

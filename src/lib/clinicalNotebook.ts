@@ -116,9 +116,11 @@ export function filterAndGroupNotebookEntries(params: NotebookQueryParams): {
     if (kind !== 'all' && ann.kind !== kind) continue;
 
     const book = bookMap.get(ann.bookId);
-    const bookTitle = book?.title ?? 'Imported Textbook';
+    const bookTitle =
+      book?.title ?? (ann.bookId === 'manual' ? 'Personal Clinical Notes' : 'Imported Textbook');
     const topic = book ? findTopicForPage(book.topics, ann.pageNumber) : null;
-    const chapterTitle = topic?.title ?? `Page ${ann.pageNumber}`;
+    const chapterTitle =
+      topic?.title ?? (ann.bookId === 'manual' ? 'Clinical Note' : `Page ${ann.pageNumber}`);
     const excerpt = (ann.selectedText ?? '').trim();
     const noteText = (ann.noteText ?? '').trim();
 
@@ -237,7 +239,15 @@ export function exportNotebookToMarkdown(
         lines.push(`  > ${entry.excerpt.replace(/\r?\n/g, '\n  > ')}`);
       }
       if (entry.noteText) {
-        lines.push(`  - **Clinical note:** ${entry.noteText.replace(/\r?\n/g, ' ')}`);
+        const normalizedNote = entry.noteText.replace(/\r\n?/g, '\n').trim();
+        if (normalizedNote.includes('\n')) {
+          lines.push('  - **Clinical note:**', '');
+          for (const noteLine of normalizedNote.split('\n')) {
+            lines.push(noteLine.length > 0 ? `    ${noteLine}` : '');
+          }
+        } else {
+          lines.push(`  - **Clinical note:** ${normalizedNote}`);
+        }
       }
       lines.push('');
     }

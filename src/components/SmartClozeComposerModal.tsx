@@ -6,9 +6,11 @@ import {
   buildStructuredQaCard,
   detectSimilarExistingCards,
   extractClozeCandidates,
-  parseClozeSegments,
   selectDefaultClozeIds,
 } from '../lib/smartClozeEngine';
+import { markdownToPlainText } from '../lib/clinicalMarkdown';
+import { MarkdownContent } from './MarkdownContent';
+import { MarkdownEditorField } from './MarkdownEditorField';
 import { useBackHandler } from '../lib/backNavigation';
 import { useDialogFocus } from '../lib/focusManagement';
 import { useScrollLock } from '../lib/scrollLock';
@@ -87,7 +89,7 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
       }
       return;
     }
-    const clean = seed.sourceText.replace(/\s+/g, ' ').trim();
+    const clean = seed.sourceText.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').trim();
     setSourceText(clean);
     setMode('cloze');
     setCustomFront(null);
@@ -133,11 +135,6 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
   const duplicateWarnings = useMemo(
     () => detectSimilarExistingCards(effectiveFront, effectiveBack, existingCards, 0.48, 2),
     [effectiveFront, effectiveBack, existingCards]
-  );
-
-  const clozePreviewSegments = useMemo(
-    () => parseClozeSegments(effectiveFront),
-    [effectiveFront]
   );
 
   if (!open || !seed) return null;
@@ -309,25 +306,12 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 eink:text-neutral-800 eink-dark:text-neutral-300">
               Recall Preview (Before Reveal)
             </div>
-            <p
+            <MarkdownContent
               data-testid="cloze-front-preview"
-              className="text-sm leading-relaxed text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white"
-            >
-              {mode === 'cloze'
-                ? clozePreviewSegments.map((seg, i) =>
-                    seg.kind === 'cloze' ? (
-                      <span
-                        key={i}
-                        className="inline-block mx-0.5 px-2 py-0.5 rounded-md bg-[#1E4D45]/15 dark:bg-[#4DA897]/25 eink:bg-neutral-200 eink-dark:bg-neutral-800 text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white font-mono-num font-semibold text-xs"
-                      >
-                        [ … ]
-                      </span>
-                    ) : (
-                      <React.Fragment key={i}>{seg.text}</React.Fragment>
-                    )
-                  )
-                : effectiveFront}
-            </p>
+              text={effectiveFront}
+              variant="compact"
+              clozeMode={mode === 'cloze' ? 'masked' : 'none'}
+            />
           </div>
 
           {/* Near-Duplicate Card Warning */}
@@ -346,37 +330,35 @@ export const SmartClozeComposerModal: React.FC<SmartClozeComposerModalProps> = (
                   className="text-[11px] text-slate-700 dark:text-slate-300 eink:text-black eink-dark:text-neutral-200 line-clamp-2"
                 >
                   <span className="font-mono-num font-semibold">{w.overlapPercent}% match:</span>{' '}
-                  {w.card.front}
+                  {markdownToPlainText(w.card.front)}
                 </p>
               ))}
             </div>
           )}
 
           {/* Direct Edit Fields */}
-          <div className="space-y-2.5">
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
-                Front Prompt {mode === 'cloze' ? '(uses {{c1::answer}} syntax)' : ''}
-              </span>
-              <textarea
-                rows={3}
-                value={effectiveFront}
-                onChange={(e) => setCustomFront(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white focus:outline-none focus:border-[#1E4D45]"
-              />
-            </label>
+          <div className="space-y-3">
+            <MarkdownEditorField
+              compact
+              allowClozeInsert
+              rows={3}
+              label={`Front Prompt ${mode === 'cloze' ? '(uses {{c1::answer}} syntax)' : ''}`}
+              value={effectiveFront}
+              onChange={setCustomFront}
+              previewVariant="card-front"
+              previewClozeMode={mode === 'cloze' ? 'masked' : 'none'}
+            />
 
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
-                Back Answer &amp; Context
-              </span>
-              <textarea
-                rows={3}
-                value={effectiveBack}
-                onChange={(e) => setCustomBack(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-[#26303B] eink:border eink:border-black eink-dark:border eink-dark:border-white bg-white dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white focus:outline-none focus:border-[#1E4D45]"
-              />
-            </label>
+            <MarkdownEditorField
+              compact
+              allowClozeInsert
+              rows={3}
+              label="Back Answer & Context"
+              value={effectiveBack}
+              onChange={setCustomBack}
+              previewVariant="card-back"
+              previewClozeMode="revealed"
+            />
           </div>
         </div>
 

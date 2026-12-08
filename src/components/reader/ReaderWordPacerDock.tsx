@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  AudioLines,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -9,6 +8,7 @@ import {
   Pause,
   Play,
   Plus,
+  Settings,
   SkipForward,
   Volume2,
   X,
@@ -35,17 +35,22 @@ interface ReaderWordPacerDockProps {
   totalPages: number;
   activePageWordCount: number;
   hasScannedNoWords: boolean;
-  // Smart Medical Speech state & controls
+  // Offline Device Speech state & controls
   dockMode: WordGlowDockMode;
   speechPrefs: SpeechPreferences;
   speechStatus: SpeechPlaybackStatus;
   speechActiveSource: SpeechEngineSource | null;
+  speechUnavailableNotice?: {
+    message: string;
+    canOpenAndroidSettings: boolean;
+  } | null;
+  onDismissSpeechUnavailable?: () => void;
+  onOpenAndroidTtsSettings?: () => void;
   onChangeDockMode: (mode: WordGlowDockMode) => void;
   onToggleSpeechPlay: () => void;
   onSpeechStepPrev: () => void;
   onSpeechStepNext: () => void;
   onStepSpeechRate: () => void;
-  onOpenRuleComposer?: () => void;
   onTogglePlay: () => void;
   onStepPrev: () => void;
   onStepNext: () => void;
@@ -55,9 +60,20 @@ interface ReaderWordPacerDockProps {
   onClose: () => void;
 }
 
+function formatCompactVoiceLabel(
+  voiceLabel: string | null | undefined,
+  source: SpeechEngineSource | null
+): string {
+  const cleaned = voiceLabel?.trim();
+  if (cleaned) {
+    return cleaned;
+  }
+  return source === 'android-native' ? 'Android Voice' : 'Device Voice';
+}
+
 /**
- * Unified thumb-zone Follow & Listen Dock supporting both silent Visual Pacer and
- * Smart Medical Read Aloud in a single compact floating bar across all 4 themes.
+ * Unified thumb-zone Word Glow Dock supporting both silent Visual Pacer and
+ * Offline Medical Read Aloud in a single compact floating bar across all 4 themes.
  */
 export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
   config,
@@ -72,12 +88,14 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
   speechPrefs,
   speechStatus,
   speechActiveSource,
+  speechUnavailableNotice,
+  onDismissSpeechUnavailable,
+  onOpenAndroidTtsSettings,
   onChangeDockMode,
   onToggleSpeechPlay,
   onSpeechStepPrev,
   onSpeechStepNext,
   onStepSpeechRate,
-  onOpenRuleComposer,
   onTogglePlay,
   onStepPrev,
   onStepNext,
@@ -160,18 +178,54 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
     3: '3W',
   };
 
+  const resolvedSourceLabel = formatCompactVoiceLabel(
+    speechPrefs.voiceLabel,
+    speechActiveSource
+  );
+
   return (
     <div
       role="region"
-      aria-label={
-        isSpeechMode
-          ? 'Follow & Listen read aloud controls'
-          : 'Follow & Listen reading pacer controls'
-      }
+      aria-label={isSpeechMode ? 'Read aloud and word glow controls' : 'Word glow reading pacer controls'}
       data-testid="reader-word-pacer-dock"
       onClick={(e) => e.stopPropagation()}
       className={`pointer-events-none fixed inset-x-2 sm:inset-x-4 ${bottomOffsetClass} z-40 flex flex-col items-center gap-2`}
     >
+      {speechUnavailableNotice && (
+        <div
+          role="alert"
+          data-testid="speech-unavailable-banner"
+          className={`pointer-events-auto max-w-md w-full sm:w-auto flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl text-xs ${surfaceClass}`}
+        >
+          <span className="flex-1 min-w-[180px] leading-snug">
+            {speechUnavailableNotice.message}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {speechUnavailableNotice.canOpenAndroidSettings && onOpenAndroidTtsSettings && (
+              <button
+                type="button"
+                data-testid="speech-open-android-tts-settings-btn"
+                onClick={onOpenAndroidTtsSettings}
+                className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${playBtnClass}`}
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>TTS Settings</span>
+              </button>
+            )}
+            {onDismissSpeechUnavailable && (
+              <button
+                type="button"
+                aria-label="Dismiss speech notice"
+                onClick={onDismissSpeechUnavailable}
+                className={`min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg ${ghostBtnClass}`}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {hasScannedNoWords && (
         <div
           data-testid="pacer-no-text-banner"
@@ -201,7 +255,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
         {/* Mode Selector: Visual Pace vs Read Aloud */}
         <div
           role="tablist"
-          aria-label="Follow & Listen mode"
+          aria-label="Word glow mode"
           className={`h-11 p-0.5 rounded-xl flex items-center gap-0.5 shrink-0 ${segmentTrackClass}`}
         >
           <button
@@ -223,7 +277,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
             role="tab"
             aria-selected={isSpeechMode}
             data-testid="pacer-mode-speech-btn"
-            aria-label="Smart medical read aloud mode"
+            aria-label="Offline medical read aloud mode"
             onClick={() => onChangeDockMode('speech')}
             className={`h-full min-w-[38px] px-2 flex items-center justify-center gap-1 rounded-[10px] text-[11px] font-semibold transition-colors whitespace-nowrap ${
               isSpeechMode ? modeActiveClass : 'opacity-70 hover:opacity-100'
@@ -268,7 +322,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
                 )}
                 <span className="hidden sm:inline">
                   {speechStatus === 'loading'
-                    ? 'Loading'
+                    ? 'Starting'
                     : speechStatus === 'playing'
                     ? 'Pause'
                     : 'Listen'}
@@ -289,7 +343,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
 
             <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerClass}`} />
 
-            {/* Playback Rate & Quick Pronunciation Rule */}
+            {/* Playback Rate & Device Voice Label */}
             <button
               type="button"
               data-testid="speech-rate-btn"
@@ -300,18 +354,13 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
               {speechPrefs.rate.toFixed(speechPrefs.rate % 1 === 0 ? 1 : 2).replace(/\.00$/, '.0')}×
             </button>
 
-            {onOpenRuleComposer && (
-              <button
-                type="button"
-                data-testid="dock-add-speech-rule-btn"
-                aria-label="Add pronunciation reading rule"
-                onClick={onOpenRuleComposer}
-                className={`h-11 min-w-[44px] px-2.5 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${subtlePillClass}`}
-              >
-                <AudioLines className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>+ Rule</span>
-              </button>
-            )}
+            <span
+              data-testid="speech-voice-source-label"
+              title={resolvedSourceLabel}
+              className="hidden sm:inline-block max-w-[120px] truncate text-[11px] font-medium opacity-75 px-1.5 whitespace-nowrap shrink-0"
+            >
+              {resolvedSourceLabel}
+            </span>
           </>
         ) : (
           <>
@@ -414,7 +463,7 @@ export const ReaderWordPacerDock: React.FC<ReaderWordPacerDockProps> = ({
         <button
           type="button"
           data-testid="pacer-close-btn"
-          aria-label="Turn off Follow & Listen dock"
+          aria-label="Turn off word glow dock"
           onClick={onClose}
           className={`h-11 min-w-[38px] sm:min-w-[42px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${ghostBtnClass}`}
         >

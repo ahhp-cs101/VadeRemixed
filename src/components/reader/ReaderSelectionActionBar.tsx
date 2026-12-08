@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  AudioLines,
   Check,
   Copy,
   Highlighter,
@@ -8,12 +7,14 @@ import {
   MessageSquarePlus,
   Square,
   StickyNote,
+  Table2,
   Underline as UnderlineIcon,
   Volume2,
   X,
 } from 'lucide-react';
 import type { HighlightColor } from '../../types/vade';
 import { HIGHLIGHT_STYLES } from './highlightPalette';
+import { MARKDOWN_TABLE_TEMPLATE } from '../../lib/clinicalMarkdown';
 
 interface ReaderSelectionActionBarProps {
   selectedText: string;
@@ -29,7 +30,6 @@ interface ReaderSelectionActionBarProps {
   onCreateCard: () => void;
   onCompare: () => void;
   onListen?: () => void;
-  onAddSpeechRule?: () => void;
   onCopy: () => void;
   onDismiss: () => void;
 }
@@ -56,7 +56,6 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
   onCreateCard,
   onCompare,
   onListen,
-  onAddSpeechRule,
   onCopy,
   onDismiss,
 }) => {
@@ -278,22 +277,6 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
           </button>
         )}
 
-        {onAddSpeechRule && (
-          <button
-            type="button"
-            data-testid="page-select-add-rule"
-            aria-label="Add pronunciation reading rule for selected text"
-            onClick={onAddSpeechRule}
-            className="inline-flex items-center gap-1 min-h-[42px] sm:min-h-[38px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink:hover:bg-black eink:hover:text-white eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white eink-dark:hover:bg-white eink-dark:hover:text-black text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-          >
-            <AudioLines
-              className="w-3.5 h-3.5 text-[#7CD0BF] eink:text-current eink-dark:text-current shrink-0"
-              aria-hidden="true"
-            />
-            <span>+ Rule</span>
-          </button>
-        )}
-
         <button
           type="button"
           aria-label="Copy selected text"
@@ -312,7 +295,7 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
         >
           <textarea
             ref={noteInputRef}
-            rows={2}
+            rows={3}
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -321,13 +304,28 @@ export const ReaderSelectionActionBar: React.FC<ReaderSelectionActionBarProps> =
                 handleSaveNoteHighlight();
               }
             }}
-            placeholder="Add a clinical takeaway, dose, or pearl…"
+            placeholder="Add Markdown note, list, or | table |..."
             className="w-full min-w-[min(240px,100%)] rounded-xl px-2.5 py-2 text-xs bg-white/10 dark:bg-black/35 eink:bg-white eink-dark:bg-black text-white eink:text-black eink-dark:text-white placeholder:text-slate-400 eink:placeholder:text-neutral-500 border border-white/15 eink:border-black eink-dark:border-white focus:outline-hidden focus:ring-1 focus:ring-[#4DA897]"
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
-              Saves highlight + note to page
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setNoteDraft((prev) =>
+                    prev.trim() ? `${prev.trimEnd()}\n\n${MARKDOWN_TABLE_TEMPLATE}` : MARKDOWN_TABLE_TEMPLATE
+                  );
+                  window.requestAnimationFrame(() => noteInputRef.current?.focus());
+                }}
+                className="inline-flex items-center gap-1 min-h-[32px] px-2 rounded-lg bg-white/10 hover:bg-white/20 eink:bg-white eink:border eink:border-black eink:text-black eink-dark:bg-black eink-dark:border eink-dark:border-white eink-dark:text-white text-[11px] font-medium whitespace-nowrap shrink-0"
+              >
+                <Table2 className="w-3 h-3" aria-hidden="true" />
+                <span>Table</span>
+              </button>
+              <span className="text-[10px] text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 truncate">
+                Markdown supported
+              </span>
+            </div>
             <button
               type="submit"
               data-testid="selection-save-note-btn"

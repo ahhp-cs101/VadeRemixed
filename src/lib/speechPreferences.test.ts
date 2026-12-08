@@ -5,7 +5,6 @@ import {
   clampSpeechRate,
   mergeCustomPronunciationLists,
   sanitizeSpeechPreferences,
-  stepSpeechPitch,
   stepSpeechRate,
 } from './speechPreferences.ts';
 import {
@@ -17,45 +16,38 @@ import {
   type VadeWorkspaceSnapshot,
 } from './backupRestore.ts';
 
-test('speechPreferences clamps rates & pitch, steps cleanly, and deduplicates merged custom pronunciation rules', () => {
+test('speechPreferences clamps rates & pitch, migrates legacy cloud fields cleanly, and deduplicates merged rules', () => {
   assert.equal(clampSpeechRate(0.2), 0.75);
   assert.equal(clampSpeechRate(3.4), 2.0);
+  assert.equal(clampSpeechPitch(0.3), 0.75);
+  assert.equal(clampSpeechPitch(2.4), 1.5);
   assert.equal(stepSpeechRate(1.0), 1.25);
   assert.equal(stepSpeechRate(2.0), 0.75);
 
-  assert.equal(clampSpeechPitch(0.1), 0.7);
-  assert.equal(clampSpeechPitch(2.8), 1.5);
-  assert.equal(stepSpeechPitch(1.0), 1.1);
-  assert.equal(stepSpeechPitch(1.4), 0.8);
-
+  // Legacy preferences with engineMode/neuralVoice migrate gracefully to offline-only fields
   const sanitized = sanitizeSpeechPreferences({
-    engineMode: 'offline-only', // legacy key safely ignored
-    neuralVoice: 'Kore', // legacy key safely ignored
-    voiceId: 'en-gb-x-gbb-local',
+    engineMode: 'hybrid',
+    neuralVoice: 'Kore',
     androidEnginePackage: 'com.google.android.tts',
+    voiceId: 'en-gb-x-gba-local',
+    voiceLabel: 'English (UK)',
+    pitch: 1.15,
     rate: 1.5,
-    pitch: 1.25,
     dockMode: 'speech',
     customPronunciations: [
       { id: '1', pattern: 'ROTEM', spoken: 'row-tem', matchCase: true, wholeWord: true },
       { id: '2', pattern: '  ', spoken: 'empty' },
     ],
   });
-  assert.equal(sanitized.voiceId, 'en-gb-x-gbb-local');
+  assert.equal('engineMode' in sanitized, false);
+  assert.equal('neuralVoice' in sanitized, false);
   assert.equal(sanitized.androidEnginePackage, 'com.google.android.tts');
+  assert.equal(sanitized.voiceId, 'en-gb-x-gba-local');
+  assert.equal(sanitized.voiceLabel, 'English (UK)');
+  assert.equal(sanitized.pitch, 1.15);
   assert.equal(sanitized.rate, 1.5);
-  assert.equal(sanitized.pitch, 1.25);
   assert.equal(sanitized.dockMode, 'speech');
   assert.equal(sanitized.customPronunciations.length, 1);
-
-  const sanitizedEmpty = sanitizeSpeechPreferences({
-    voiceId: '   ',
-    androidEnginePackage: '',
-    pitch: Number.NaN,
-  });
-  assert.equal(sanitizedEmpty.voiceId, null);
-  assert.equal(sanitizedEmpty.androidEnginePackage, null);
-  assert.equal(sanitizedEmpty.pitch, 1.0);
 
   const merged = mergeCustomPronunciationLists(
     [{ id: 'old', pattern: 'ROTEM', spoken: 'old', matchCase: true, wholeWord: true }],

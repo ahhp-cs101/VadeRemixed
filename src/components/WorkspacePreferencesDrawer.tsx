@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Contrast,
   Database,
+  Download,
   FileText,
   FolderOpen,
   Hand,
   Moon,
   Plus,
+  RefreshCw,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Square,
@@ -36,10 +40,11 @@ import {
 import { normalizeClinicalTextForSpeech } from '../lib/clinicalSpeechNormalizer';
 import {
   getDeviceSpeechCapabilities,
+  installAndroidTtsVoiceData,
   openAndroidTtsSettings,
   speakClinicalPassage,
   stopAllActiveVadeSpeech,
-  subscribeDeviceVoicesChanged,
+  switchAndroidTtsEngine,
   type DeviceSpeechCapabilities,
   type SpeechSessionHandle,
 } from '../lib/hybridSpeechEngine';
@@ -88,8 +93,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [speechCaps, setSpeechCaps] = useState<DeviceSpeechCapabilities | null>(null);
   const [loadingSpeechCaps, setLoadingSpeechCaps] = useState(false);
-  const [systemTtsNote, setSystemTtsNote] = useState<string | null>(null);
-  const [speechPreviewError, setSpeechPreviewError] = useState<string | null>(null);
+  const [speechErrorNotice, setSpeechErrorNotice] = useState<string | null>(null);
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleSpoken, setNewRuleSpoken] = useState('');
   const [newRuleMatchCase, setNewRuleMatchCase] = useState(true);
@@ -110,51 +114,47 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
     }
   };
 
-  const refreshDeviceSpeechCapabilities = async () => {
+  const refreshDeviceSpeechCaps = async (overrideEngine?: string | null) => {
     setLoadingSpeechCaps(true);
     try {
-      const caps = await getDeviceSpeechCapabilities();
+      const caps = await getDeviceSpeechCapabilities(
+        overrideEngine !== undefined ? overrideEngine : activeSpeechPrefs.androidEnginePackage
+      );
       setSpeechCaps(caps);
+      if (caps.available) {
+        setSpeechErrorNotice(null);
+      }
     } finally {
       setLoadingSpeechCaps(false);
     }
   };
 
   useEffect(() => {
-    if (!open) return;
-    setSpeechPreviewError(null);
-    setSystemTtsNote(null);
-    if (
-      activeSpeechPrefs.voiceId !== null ||
-      activeSpeechPrefs.androidEnginePackage !== null
-    ) {
-      updateSpeechPrefs((prev) => ({
-        ...prev,
-        voiceId: null,
-        androidEnginePackage: null,
-      }));
-    }
-    void refreshDeviceSpeechCapabilities();
-    const unsub = subscribeDeviceVoicesChanged(() => {
-      void refreshDeviceSpeechCapabilities();
-    });
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshDeviceSpeechCapabilities();
-      }
-    };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    return () => {
-      unsub();
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
-  }, [open]);
-
-  useEffect(() => {
     previewSessionRef.current?.updatePreferences(activeSpeechPrefs);
   }, [activeSpeechPrefs]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadingSpeechCaps(true);
+    void getDeviceSpeechCapabilities(activeSpeechPrefs.androidEnginePackage).then((caps) => {
+      if (cancelled) return;
+      setSpeechCaps(caps);
+      setLoadingSpeechCaps(false);
+    });
+    const handleFocusRefresh = () => {
+      if (cancelled) return;
+      void getDeviceSpeechCapabilities(activeSpeechPrefs.androidEnginePackage).then((caps) => {
+        if (cancelled) return;
+        setSpeechCaps(caps);
+      });
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleFocusRefresh);
+    };
+  }, [open, activeSpeechPrefs.androidEnginePackage]);
 
   useEffect(() => {
     if (!open && previewSessionRef.current) {
@@ -507,7 +507,7 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                 />
                 <span>Voice &amp; Read Aloud</span>
               </h3>
-                    <button
+              <button
                 type="button"
                 data-testid="pref-voice-preview-btn"
                 onClick={() => {
@@ -522,23 +522,24 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                   previewNonceRef.current += 1;
                   const runNonce = previewNonceRef.current;
                   previewSessionRef.current?.stop();
-                  setSpeechPreviewError(null);
                   const sampleText =
                     newRulePattern.trim() && newRuleSpoken.trim()
                       ? `${newRulePattern.trim()}. Administer 0.5–1.5 mcg/kg/min IV q4h PRN.`
                       : 'Start norepinephrine at 0.5–1.5 mcg/kg/min IV q4h for refractory septic shock.';
+                  setSpeechErrorNotice(null);
                   setIsPreviewingVoice(true);
                   previewSessionRef.current = speakClinicalPassage({
                     text: sampleText,
                     prefs: activeSpeechPrefs,
                     mediaContext: {
                       title: 'Vade Voice Preview',
-                      subtitle: 'On-Device Medical Voice',
+                      subtitle: activeSpeechPrefs.voiceLabel || 'Offline Device Voice',
                     },
-                    onSpeechUnavailable: (info) => {
+                    onUnavailable: (reason) => {
                       if (previewNonceRef.current !== runNonce) return;
-                      setSpeechPreviewError(info.message);
+                      previewSessionRef.current = null;
                       setIsPreviewingVoice(false);
+                      setSpeechErrorNotice(reason);
                     },
                     onComplete: () => {
                       if (previewNonceRef.current !== runNonce) return;
@@ -558,102 +559,277 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
               </button>
             </div>
 
-            {/* Missing Android TTS Setup Prompt */}
-            {(speechCaps?.needsTtsSetup || speechPreviewError) && (
+            {/* Missing / Unavailable TTS Recovery Prompt */}
+            {(speechErrorNotice || (speechCaps && !speechCaps.available)) && (
               <div
                 role="alert"
-                data-testid="android-tts-setup-banner"
-                className="rounded-xl border border-amber-300 dark:border-amber-700/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-amber-50/80 dark:bg-amber-950/30 eink:bg-white eink-dark:bg-black p-3 space-y-2"
+                data-testid="speech-missing-data-alert"
+                className="rounded-xl border border-amber-300/90 dark:border-amber-700/70 eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-amber-50/80 dark:bg-amber-950/30 eink:bg-white eink-dark:bg-black p-3 space-y-2.5"
               >
-                <p className="text-xs font-medium text-amber-950 dark:text-amber-100 eink:text-black eink-dark:text-white">
-                  {speechPreviewError ||
-                    (speechCaps?.errorReason === 'missing_engine'
-                      ? 'No Android text-to-speech engine was detected on this device.'
-                      : speechCaps?.errorReason === 'missing_voice_data'
-                      ? 'No usable speech voice pack is installed on this device yet.'
-                      : 'On-device speech synthesis needs system TTS setup.')}
-                </p>
-                {speechCaps?.platform === 'android' && (
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className="w-4 h-4 text-amber-700 dark:text-amber-400 eink:text-black eink-dark:text-white shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white">
+                      Offline voice data needs attention
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 eink:text-neutral-800 eink-dark:text-neutral-200 leading-relaxed">
+                      {speechErrorNotice ||
+                        speechCaps?.missingDataReason ||
+                        'No active offline speech voice was found on this device.'}
+                    </p>
+                  </div>
+                </div>
+                {speechCaps?.platform === 'android-native' && (
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      data-testid="open-android-tts-settings-btn"
+                      data-testid="pref-open-android-tts-settings-btn"
                       onClick={() => {
                         void openAndroidTtsSettings();
                       }}
-                      className="min-h-[40px] px-3 rounded-lg bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-xs font-semibold whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl bg-[#1E4D45] hover:bg-[#173D37] dark:bg-[#4DA897] dark:hover:bg-[#5DBBA9] eink:bg-black eink-dark:bg-white text-white dark:text-[#0B0E11] eink:text-white eink-dark:text-black text-[11px] font-semibold whitespace-nowrap"
                     >
-                      Open Android TTS Settings
+                      <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Open Android TTS Settings</span>
                     </button>
                     <button
                       type="button"
-                      data-testid="refresh-android-tts-btn"
+                      data-testid="pref-install-android-tts-data-btn"
                       onClick={() => {
-                        setSpeechPreviewError(null);
-                        void refreshDeviceSpeechCapabilities();
+                        void installAndroidTtsVoiceData();
                       }}
-                      className="min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-[#2B3540] eink:border-black eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-xs font-medium text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black text-slate-800 dark:text-slate-100 eink:text-black eink-dark:text-white text-[11px] font-semibold whitespace-nowrap"
                     >
-                      Refresh
+                      <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Install Voice Data</span>
                     </button>
                   </div>
                 )}
               </div>
             )}
 
-            {/* Delegate Speech Engine & Voice selection to OS System TTS Settings */}
-            <div className="rounded-xl border border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50/70 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black p-3 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white">
-                    System Speech Engine &amp; Voice
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300 leading-relaxed">
-                    Choose your preferred TTS engine and voice pack in your device&apos;s system settings.
-                    {speechCaps && !loadingSpeechCaps && speechCaps.activeLocale
-                      ? ` Active locale: ${speechCaps.activeLocale}.`
-                      : ''}
-                  </p>
+            {/* Android TTS Engine Selector (Native Android only when engines are enumerated) */}
+            {speechCaps?.platform === 'android-native' && speechCaps.engines.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                  <span className="font-medium">Android TTS Engine</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                    On-device
+                  </span>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Android text-to-speech engine"
+                  data-testid="android-tts-engine-selector"
+                  className="grid grid-cols-1 gap-1.5"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={activeSpeechPrefs.androidEnginePackage === null}
+                    data-testid="android-engine-system-default"
+                    onClick={() => {
+                      setLoadingSpeechCaps(true);
+                      void switchAndroidTtsEngine(null).then((nextCaps) => {
+                        setSpeechCaps(nextCaps);
+                        setLoadingSpeechCaps(false);
+                        setSpeechErrorNotice(nextCaps.available ? null : nextCaps.missingDataReason ?? null);
+                        updateSpeechPrefs((prev) => {
+                          const keepVoice = nextCaps.voices.some((v) => v.id === prev.voiceId);
+                          return {
+                            ...prev,
+                            androidEnginePackage: null,
+                            voiceId: keepVoice ? prev.voiceId : null,
+                            voiceLabel: keepVoice ? prev.voiceLabel : null,
+                          };
+                        });
+                      });
+                    }}
+                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                      activeSpeechPrefs.androidEnginePackage === null
+                        ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-[#1E4D45]/[0.07] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black'
+                        : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]'
+                    }`}
+                  >
+                    <span className="text-xs font-semibold truncate">System Default Engine</span>
+                    <span className="text-[11px] opacity-75 shrink-0">Auto</span>
+                  </button>
+                  {speechCaps.engines.map((eng) => {
+                    const active = activeSpeechPrefs.androidEnginePackage === eng.packageName;
+                    return (
+                      <button
+                        key={eng.packageName}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-testid={`android-engine-${eng.packageName}`}
+                        onClick={() => {
+                          setLoadingSpeechCaps(true);
+                          void switchAndroidTtsEngine(eng.packageName).then((nextCaps) => {
+                            setSpeechCaps(nextCaps);
+                            setLoadingSpeechCaps(false);
+                            setSpeechErrorNotice(
+                              nextCaps.available ? null : nextCaps.missingDataReason ?? null
+                            );
+                            updateSpeechPrefs((prev) => {
+                              const keepVoice = nextCaps.voices.some((v) => v.id === prev.voiceId);
+                              return {
+                                ...prev,
+                                androidEnginePackage: eng.packageName,
+                                voiceId: keepVoice ? prev.voiceId : null,
+                                voiceLabel: keepVoice ? prev.voiceLabel : null,
+                              };
+                            });
+                          });
+                        }}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-[#1E4D45]/[0.07] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black'
+                            : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]'
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold truncate">{eng.label}</span>
+                          <span className="block text-[10px] opacity-70 truncate">{eng.packageName}</span>
+                        </span>
+                        {eng.isDefault && (
+                          <span className="text-[11px] opacity-75 shrink-0">Default</span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
+            )}
 
-              <button
-                type="button"
-                data-testid="open-system-tts-settings-btn"
-                onClick={async () => {
-                  setSpeechPreviewError(null);
-                  setSystemTtsNote(null);
-                  if (
-                    activeSpeechPrefs.voiceId !== null ||
-                    activeSpeechPrefs.androidEnginePackage !== null
-                  ) {
+            {/* Installed Device Voice Selector */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                  Installed Device Voice
+                </span>
+                <button
+                  type="button"
+                  data-testid="refresh-device-voices-btn"
+                  onClick={() => {
+                    void refreshDeviceSpeechCaps();
+                  }}
+                  disabled={loadingSpeechCaps}
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg text-[11px] font-medium text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2630] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 shrink-0 ${loadingSpeechCaps ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{loadingSpeechCaps ? 'Checking' : 'Refresh'}</span>
+                </button>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Installed device voice selection"
+                data-testid="device-voice-selector"
+                className="max-h-56 overflow-y-auto overscroll-contain space-y-1.5 pr-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={activeSpeechPrefs.voiceId === null}
+                  data-testid="device-voice-auto"
+                  onClick={() =>
                     updateSpeechPrefs((prev) => ({
                       ...prev,
                       voiceId: null,
-                      androidEnginePackage: null,
-                    }));
+                      voiceLabel: null,
+                    }))
                   }
-                  const opened = await openAndroidTtsSettings();
-                  if (!opened) {
-                    setSystemTtsNote(
-                      'This browser cannot open OS settings directly. Choose your default voice in your device Accessibility or Text-to-Speech settings.'
-                    );
-                  }
-                }}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#14191F] eink:bg-white eink-dark:bg-black hover:bg-slate-100 dark:hover:bg-[#1C242E] flex items-center justify-center gap-2 text-xs font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white transition-colors"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Open System TTS Settings</span>
-              </button>
-
-              {systemTtsNote && (
-                <p
-                  role="status"
-                  className="text-[11px] text-slate-600 dark:text-slate-300 eink:text-neutral-800 eink-dark:text-neutral-200 leading-relaxed"
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-left transition-colors ${
+                    activeSpeechPrefs.voiceId === null
+                      ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-[#1E4D45]/[0.07] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black'
+                      : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]'
+                  }`}
                 >
-                  {systemTtsNote}
+                  <span className="block text-xs font-semibold">System Auto (Best Offline Voice)</span>
+                  <span className="block text-[10px] opacity-75 truncate">
+                    Matches your device locale and falls back across installed offline packs
+                  </span>
+                </button>
+
+                {(speechCaps?.voices ?? []).map((v) => {
+                  const active = activeSpeechPrefs.voiceId === v.id;
+                  const shortLabel = v.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || v.name;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`device-voice-option-${v.id}`}
+                      onClick={() =>
+                        updateSpeechPrefs((prev) => ({
+                          ...prev,
+                          voiceId: v.id,
+                          voiceLabel: shortLabel.slice(0, 40),
+                        }))
+                      }
+                      className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-left transition-colors ${
+                        active
+                          ? 'border-[#1E4D45] dark:border-[#4DA897] eink:border-2 eink:border-black eink-dark:border-2 eink-dark:border-white bg-[#1E4D45]/[0.07] dark:bg-[#4DA897]/15 eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black'
+                          : 'border-slate-200 dark:border-[#26303B] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-white dark:bg-[#10151B] eink:bg-white eink-dark:bg-black text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white hover:bg-slate-50 dark:hover:bg-[#192029]'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold truncate">{v.name}</span>
+                      <span className="block text-[10px] opacity-75 truncate">
+                        {v.lang} · {v.isOffline ? 'Offline' : 'System'}
+                        {v.isDefault ? ' · Default' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {speechCaps && speechCaps.supported && speechCaps.voices.length === 0 && speechCaps.available && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 eink:text-neutral-700 eink-dark:text-neutral-300">
+                  Using your system&apos;s default speech voice automatically.
                 </p>
               )}
+            </div>
+
+            {/* Voice Pitch Control */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
+                <span className="font-medium">Voice Pitch</span>
+                <span className="font-mono-num text-[11px]">{activeSpeechPrefs.pitch.toFixed(2)}×</span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Read aloud voice pitch"
+                data-testid="speech-pitch-selector"
+                className="grid grid-cols-6 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white"
+              >
+                {SPEECH_PITCH_OPTIONS.map((pitch) => {
+                  const active = Math.abs(activeSpeechPrefs.pitch - pitch) < 0.03;
+                  return (
+                    <button
+                      key={pitch}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`speech-pitch-${pitch}`}
+                      onClick={() => updateSpeechPrefs((prev) => ({ ...prev, pitch }))}
+                      className={`min-h-[38px] px-1 rounded-lg font-mono-num text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'
+                      }`}
+                    >
+                      {pitch}×
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Playback Speed */}
@@ -683,41 +859,6 @@ export const WorkspacePreferencesDrawer: React.FC<WorkspacePreferencesDrawerProp
                       }`}
                     >
                       {rate}×
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Voice Pitch */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 eink:text-black eink-dark:text-white">
-                <span className="font-medium">Voice Pitch</span>
-                <span className="font-mono-num text-[11px]">{activeSpeechPrefs.pitch.toFixed(2)}</span>
-              </div>
-              <div
-                role="radiogroup"
-                aria-label="Read aloud voice pitch"
-                data-testid="speech-pitch-selector"
-                className="grid grid-cols-6 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200 dark:border-[#232B35] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white"
-              >
-                {SPEECH_PITCH_OPTIONS.map((pitch) => {
-                  const active = Math.abs(activeSpeechPrefs.pitch - pitch) < 0.03;
-                  return (
-                    <button
-                      key={pitch}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      data-testid={`speech-pitch-${pitch}`}
-                      onClick={() => updateSpeechPrefs((prev) => ({ ...prev, pitch }))}
-                      className={`min-h-[38px] px-1 rounded-lg font-mono-num text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-white dark:bg-[#232C37] eink:bg-black eink-dark:bg-white text-[#14191F] dark:text-white eink:text-white eink-dark:text-black shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 eink:text-black eink-dark:text-white hover:text-slate-900'
-                      }`}
-                    >
-                      {pitch === 1 ? '1.0' : pitch}
                     </button>
                   );
                 })}

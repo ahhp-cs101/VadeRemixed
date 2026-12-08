@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, MessageSquarePlus, StickyNote, Trash2, X } from 'lucide-react';
 import type { HighlightColor, PdfAnnotation } from '../../types/vade';
 import { HIGHLIGHT_STYLES } from './highlightPalette';
+import { MarkdownContent } from '../MarkdownContent';
+import { MarkdownEditorField } from '../MarkdownEditorField';
 
 interface ReaderAnnotationInspectorProps {
   annotation: PdfAnnotation | null;
@@ -158,15 +160,16 @@ export const ReaderAnnotationInspector: React.FC<ReaderAnnotationInspectorProps>
         {/* Inline Clinical Note Display / Editor */}
         {editingNote && canEdit ? (
           <form onSubmit={handleSaveNote} className="space-y-2">
-            <textarea
-              ref={noteInputRef}
-              rows={2}
+            <MarkdownEditorField
+              compact
+              rows={3}
               value={noteDraft}
-              onChange={(e) => setNoteDraft(e.target.value)}
-              placeholder="Add clinical pearl, dosing caveat, or exam note..."
-              aria-label="Clinical note for highlight"
-              data-testid="inspector-note-input"
-              className="w-full rounded-xl border border-slate-200 dark:border-[#2A333E] eink:border-[1.5px] eink:border-black eink-dark:border-[1.5px] eink-dark:border-white bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black px-3 py-2 text-xs text-slate-900 dark:text-slate-100 eink:text-black eink-dark:text-white placeholder:text-slate-400 eink-dark:placeholder:text-white/50 focus:outline-hidden focus:ring-2 focus:ring-[#1E4D45]/35 eink-dark:focus:ring-white/40"
+              onChange={setNoteDraft}
+              textareaRef={noteInputRef}
+              ariaLabel="Clinical note for highlight"
+              dataTestId="inspector-note-input"
+              placeholder="Add clinical pearl, Markdown list, or table..."
+              previewVariant="compact"
             />
             <div className="flex items-center justify-end gap-2">
               <button
@@ -192,12 +195,12 @@ export const ReaderAnnotationInspector: React.FC<ReaderAnnotationInspectorProps>
         ) : annotation.noteText ? (
           <div
             data-testid="inspector-saved-note"
-            className="rounded-xl bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white px-3 py-2 text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white"
+            className="max-h-56 overflow-y-auto rounded-xl bg-slate-50 dark:bg-[#0E1217] eink:bg-white eink-dark:bg-black border border-slate-200/80 dark:border-[#232B35] eink:border-black eink-dark:border-white px-3 py-2 text-xs text-slate-700 dark:text-slate-200 eink:text-black eink-dark:text-white space-y-1"
           >
-            <span className="font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
-              Note:{' '}
-            </span>
-            {annotation.noteText}
+            <p className="text-[11px] font-semibold text-[#1E4D45] dark:text-[#7CD0BF] eink:text-black eink-dark:text-white">
+              Clinical Note
+            </p>
+            <MarkdownContent text={annotation.noteText} variant="compact" />
           </div>
         ) : null}
 

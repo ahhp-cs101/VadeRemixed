@@ -93,7 +93,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "8841af8d647d71fecca8f783e1e35f8b"
   }, {
     "url": "index.html",
-    "revision": "0ca30ae120d3b8f8f39183a85dd0f8c3"
+    "revision": "b91bc176f67f6f780c4be887da0ae7d7"
   }, {
     "url": "icon.svg",
     "revision": "96f47408bd0f889ff9a7180cdab2139f"
@@ -104,10 +104,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "9c795a921f4f03b90c6c2afddd1f8b36"
   }, {
-    "url": "assets/vadeStorage-B_6xg5zQ.js",
+    "url": "assets/vadeStorage-137vG26D.js",
     "revision": null
   }, {
-    "url": "assets/ui-vendor-H2sR6GS3.js",
+    "url": "assets/ui-vendor-7-NmDf9q.js",
     "revision": null
   }, {
     "url": "assets/topicEngine-BWFJswks.js",
@@ -116,7 +116,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/textTokenizer-DQeWFTh2.js",
     "revision": null
   }, {
-    "url": "assets/speechPreferences-CMoC6R2S.js",
+    "url": "assets/speechPreferences-DdBtSveo.js",
     "revision": null
   }, {
     "url": "assets/smartClozeEngine-BOUJ_2yY.js",
@@ -137,7 +137,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/pdfjs-vendor-cs6ujnXA.js",
     "revision": null
   }, {
-    "url": "assets/pdfReaderEngine-CpPAn-fQ.js",
+    "url": "assets/pdfReaderEngine-FPj0RJSE.js",
     "revision": null
   }, {
     "url": "assets/pdfCoordinateTransform-BXLve01c.js",
@@ -155,13 +155,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/intelligenceWorker-BfVlE0iu.js",
     "revision": null
   }, {
-    "url": "assets/index-BsyBqit0.js",
+    "url": "assets/index-DDL0sZtz.css",
     "revision": null
   }, {
-    "url": "assets/index-Bgf-Sw1G.css",
-    "revision": null
-  }, {
-    "url": "assets/hybridSpeechEngine-CcGzqi-u.js",
+    "url": "assets/index-CrzRGvkA.js",
     "revision": null
   }, {
     "url": "assets/dist-wACaRGcQ.js",
@@ -176,40 +173,40 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/annotationGeometry-Bb0hvoWf.js",
     "revision": null
   }, {
-    "url": "assets/WorkspacePreferencesDrawer-CKvomHku.js",
+    "url": "assets/WorkspacePreferencesDrawer-D_JVCDwV.js",
     "revision": null
   }, {
-    "url": "assets/SmartClozeComposerModal-BulFy5ra.js",
+    "url": "assets/SmartClozeComposerModal-1qDmzbRl.js",
     "revision": null
   }, {
-    "url": "assets/ReviewView-BJ6gmEzJ.js",
+    "url": "assets/ReviewView-priZek-5.js",
     "revision": null
   }, {
-    "url": "assets/PdfReaderView-et2_IKcR.js",
+    "url": "assets/PdfReaderView-D97zlxK8.js",
     "revision": null
   }, {
-    "url": "assets/NotebookView-CFT7oXXu.js",
+    "url": "assets/NotebookView-CLD4GC-5.js",
     "revision": null
   }, {
-    "url": "assets/LibraryView-C-rhVh8i.js",
+    "url": "assets/LibraryView-B4IutL6Q.js",
     "revision": null
   }, {
-    "url": "assets/JobAlertModal-BbPpzEgE.js",
+    "url": "assets/JobAlertModal-Czy-LBrv.js",
     "revision": null
   }, {
-    "url": "assets/GlobalSearchModal-CRGvr18p.js",
+    "url": "assets/GlobalSearchModal-B3ewQOka.js",
     "revision": null
   }, {
-    "url": "assets/FirstRunSetupView-CbW6uxOn.js",
+    "url": "assets/FirstRunSetupView-B-9TZTsP.js",
     "revision": null
   }, {
-    "url": "assets/DeleteBookModal-BDUOzu9V.js",
+    "url": "assets/DeleteBookModal-DyavxnNG.js",
     "revision": null
   }, {
-    "url": "assets/BookMetadataModal-BjYfPwiz.js",
+    "url": "assets/BookMetadataModal-BHsxKYLz.js",
     "revision": null
   }, {
-    "url": "assets/BackupRestoreModal-2KQsp7Z0.js",
+    "url": "assets/BackupRestoreModal-CrZtbZRd.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
